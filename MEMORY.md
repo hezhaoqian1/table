@@ -44,7 +44,7 @@
    - Zero watch modes, dev servers, or browsers; use `--scale=10k` for intermediate benchmark checks and reserve 100k for single serialized milestone runs.
 
 ## Commit Log & Current Round
-- **Round**: Round 3 active — PR-1 (`fix(table-core): harden memo, row cache invalidation, rowsById sync, and grouped row immutability`) approved & committing; dispatching PR-4 (100k Schwartzian sorting + `compareAlphanumeric`)
-- **Commits landed**: 2 (PR-0 `4795bd74`, PR-1 committing now)
-- **Hour-2 Focus**: Track A (100k multi-col sorting + multi-level grouping/aggregation hot-path allocation reduction & speedup) → Track B (irregular deep `subRows` + cross-page multi-selection + filter/faceting boundary hardening)
-- **Last `HOURLY_BRIEF.md` update**: `2026-11-27 16:05 +08:00` (Post-reset checkpoint; PR-0 `4795bd74` committed, PR-1 approved & landing)
+- **Round**: Round 4 active — PR-2 (`perf(table-core): accelerate global filtering with progressive text cache and incremental narrowing`) approved & committing; launching PR-4 (100k Multi-Column Sorting — Design B)
+- **Commits landed**: 3 (PR-0 `4795bd74`, PR-1 `321a37e1`, PR-2 committing now)
+- **Active Track**: PR-4 Multi-Column Sorting (Design B: Schwartzian PACKED_SMI + WeakMap per-col key cache + lockstep `compareAlphanumeric`) → PR-6 Multi-Level Grouping & Aggregation (Design 2) → PR-3/PR-7/PR-8 Pinning/Tree/Selection/Boundaries
+- **Last `HOURLY_BRIEF.md` update**: `2026-11-27 17:32 +08:00` (PR-2 committed + 10-char per-keystroke table)

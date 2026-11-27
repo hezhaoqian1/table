@@ -41,4 +41,25 @@ Host machine is running 10 concurrent projects (~93% commit memory, 100% CPU). A
 2. **Immediate sequence**: Finish the `reviewer-agent` surprise red-team audit (fix all ≥3 real findings with reproducer tests + `APPROVE` -> commit **PR-1**), then immediately execute **Track A** (**PR-4** 100k Schwartzian multi-column sorting + single-pass `compareAlphanumeric` → **PR-2** 2M-cell global filter storm fix → **PR-5** filtering/faceting GC overhaul → **PR-6** multi-level grouping/aggregation/row-pinning speedup) followed by **Track B** (**PR-3/PR-7/PR-8** irregular deep `subRows`, cross-page multi-selection, filter/facet/NaN/pagination boundaries).
 3. **Synced to all 3 persistent subagents** via `send_message`.
 
+## 2026-11-27 16:45 +08:00 — [PRIORITY PIVOT: PR-2 GLOBAL FILTERING FIRST]
+1. **PR-1 Closed**: Commit `321a37e1` (`fix(table-core): harden memo, row cache invalidation, rowsById sync, and grouped row immutability`) landed with 65/65 tests green & `reviewer-agent` `APPROVE`. No more additions to PR-1.
+2. **Immediate #1 Priority — Global Filtering (PR-2)**:
+   - Baseline pain point: `filter_global_default_auto` at 100k rows takes **1,888.2 ms & +373.8 MB heap**; `filter_global` takes **176.4 ms & +55.7 MB heap**.
+   - Architectural direction: Eliminate 2M-cell allocation storm in default `getColumnCanGlobalFilter`; eliminate per-cell repeated `String()` / `.toLowerCase()` and temporary arrays/closures/maps; precompute and cache per-row searchable text with automatic invalidation on `data` / `columns` / `defaultColumn` / `groupedColumnMode` changes; preserve early exit on first match.
+   - Target bar: **>= 3x faster** and **>= 50% memory allocation reduction** (expected 10x+ & >80% heap cut on `filter_global_default_auto` and 3x–10x+ on `filter_global` / incremental keystrokes), with **100% exact equivalence to oracle**.
+3. **Next Sequence After PR-2**: Multi-column sorting (PR-4) → Multi-level grouping & aggregation (PR-6) → Pinning/Tree/Selection/Boundary hardening.
+4. **Hard Guardrails Unchanged**: Public API, TypeScript generic inference, `size-limit` budgets (including `filterFn_includesString <= 300 B`), `eslint` feature isolation, and single-heavy-task mutex (`--maxWorkers=2`).
+5. **Synced to all 3 persistent subagents** via `send_message`.
+
+## 2026-11-27 17:15 +08:00 — [PR-2 INCREMENTAL TYPING REFINEMENT & 10-CHAR PER-KEYSTROKE BENCHMARK]
+1. **Incremental Prefix/Substring Narrowing (PR-2 Enhancement)**:
+   - When the user types char-by-char (`"app" -> "appl"`, or generally any monotonic refinement `nextQ.includes(prevQ)` for built-in `includesString`/`includesStringSensitive` without `'\0'`), narrow strictly over the previous matched row subset (`prevMatchedIndices`) instead of rescanning all 100k rows.
+   - Backspace, mid-string edits, or ANY change in `data`, `columns`, `defaultColumn`, `groupedColumnMode`, `getColumnCanGlobalFilter`, `globalFilterFn`, or `columnFilters` MUST invalidate and fall back cleanly to full-table filtering (keeping `row.columnFilters` and `getFacetedRowModel()` 100% oracle-exact).
+2. **Simulated 10-Char Typing Benchmark**:
+   - Add `filter_global_typing_10char` in `benchmarks/lab/run-bench.mjs`, typing a realistic 10-char search term char-by-char and reporting per-keystroke latency (keys 1..10), match counts, total time, and heap delta at 10k & 100k rows.
+3. **Parallel Sorting & Grouping Research**:
+   - `reviewer-agent` explores competing optimization schemes for upcoming PR-4 (multi-column sorting) and PR-6 (multi-level grouping/aggregation) in parallel while PR-2 finishes.
+4. **Hard Guardrails**: Keep public API, TypeScript generics, `size-limit` budgets (`30 kB / 6 kB / 300 B`), ESLint isolation, and `--maxWorkers=2` single-heavy-task mutex strictly intact.
+5. **Synced to all 3 persistent subagents** via `send_message` + updated `HOURLY_BRIEF.md`.
+
 *(Subsequent hourly human decisions will be appended here with timestamp and synced immediately to all 3 persistent subagents.)*

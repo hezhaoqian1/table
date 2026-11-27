@@ -32,9 +32,7 @@ function filterRowModelFromLeafs<
   TData extends RowData,
 >(
   rowsToFilter: Array<Row<TFeatures, TData>>,
-  filterRow: (
-    row: Row<TFeatures, TData>,
-  ) => Array<Row<TFeatures, TData>> | undefined,
+  filterRow: (row: Row<TFeatures, TData>) => any,
   table: Table_Internal<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
   const newFilteredFlatRows: Array<Row<TFeatures, TData>> = []
@@ -47,35 +45,33 @@ function filterRowModelFromLeafs<
     >,
     depth = 0,
   ) => {
-    const filteredRows: Array<Row<TFeatures, TData>> &
-      Partial<Row_ColumnFiltering<TFeatures, TData>> = []
+    const filteredRows: Array<Row<TFeatures, TData>> = []
 
-    // Filter from children up first
-    for (const row of rowsToFilter) {
-      const newRow = constructRow(
-        table,
-        row.id,
-        row.original,
-        row.index,
-        row.depth,
-        undefined,
-        row.parentId,
-      ) as Row<TFeatures, TData> &
-        Partial<Row_ColumnFiltering<TFeatures, TData>>
-      newRow.columnFilters = row.columnFilters
-      newRow.columnFiltersMeta = row.columnFiltersMeta
+    // Filter from children up first; only clone parent rows that survive
+    for (let i = 0; i < rowsToFilter.length; i++) {
+      const row = rowsToFilter[i]!
 
       if (row.subRows.length && depth < maxDepth) {
-        newRow.subRows = recurseFilterRows(row.subRows, depth + 1)
+        const subRows = recurseFilterRows(row.subRows, depth + 1)
 
-        if (newRow.subRows.length || filterRow(newRow)) {
+        if (subRows.length || filterRow(row)) {
+          const newRow = constructRow(
+            table,
+            row.id,
+            row.original,
+            row.index,
+            row.depth,
+            undefined,
+            row.parentId,
+          ) as Row<TFeatures, TData> &
+            Partial<Row_ColumnFiltering<TFeatures, TData>>
+          newRow.columnFilters = row.columnFilters
+          newRow.columnFiltersMeta = row.columnFiltersMeta
+          newRow.subRows = subRows
           filteredRows.push(newRow)
         }
-      } else {
-        if (filterRow(newRow)) {
-          newRow.subRows = row.subRows
-          filteredRows.push(newRow)
-        }
+      } else if (filterRow(row)) {
+        filteredRows.push(row)
       }
     }
 
@@ -114,7 +110,8 @@ function filterRowModelFromRoot<
     const filteredRows: Array<Row<TFeatures, TData>> = []
 
     // Apply the filter to any subRows
-    for (const row of rowsToFilter) {
+    for (let i = 0; i < rowsToFilter.length; i++) {
+      const row = rowsToFilter[i]!
       const pass = filterRow(row)
 
       if (pass) {
@@ -178,7 +175,8 @@ function addSubRowsToFlatArrays<
   flatRows: Array<Row<TFeatures, TData>>,
   rowsById: Record<string, Row<TFeatures, TData>>,
 ): void {
-  for (const subRow of subRows) {
+  for (let i = 0; i < subRows.length; i++) {
+    const subRow = subRows[i]!
     flatRows.push(subRow)
     rowsById[subRow.id] = subRow
     if (subRow.subRows.length) {

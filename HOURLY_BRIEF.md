@@ -1,32 +1,36 @@
-# Hourly Brief — Checkpoint (`2026-11-27 16:05 +08:00`)
+# Hourly Brief — PR-2 Landed & Next-Stage Launch (`2026-11-27 17:32 +08:00`)
 
 **Branch**: `ai-lab/table-core-perf` (from `main` @ `6d48b56f`, `@tanstack/table-core` v9.3.1)  
-**Note**: 13:57–15:58 paused by 2h API HTTP 429 quota limit; resumed 15:58 with full velocity under strict single-heavy-task mutex (`vitest --maxWorkers=2`, targeted `--maxWorkers=1`).
+**Ops Mode**: Strict single-heavy-task mutex (`vitest --maxWorkers=2`, targeted `--maxWorkers=1`).
 
-## 1. Commits & Working Tree (`main..HEAD`)
-- **Merged Commit #1**: `4795bd74` — `test(lab): add 10k/100k benchmark harness, differential oracle fuzzer, and locked baseline` (`8 files, +4,734 lines`, `reviewer-agent` `APPROVE`).
-- **PR-1 Working Tree (in surprise red-team review before commit)**: `12 files changed, +223 / -84` across `utils.ts`, `core/rows/*`, `createSortedRowModel.ts`, `column-grouping/*`, `createFilteredRowModel.ts`, `createFacetedUniqueValues.ts`, `createFacetedMinMaxValues.ts`.
+## 1. Merged Commits (`main..HEAD` — 3 Commits Landed)
+1. **`4795bd74`** — `test(lab): add 10k/100k benchmark harness, differential oracle fuzzer, and locked baseline` (`8 files, +4,734`, `APPROVE`).
+2. **`321a37e1`** — `fix(table-core): harden memo, row cache invalidation, rowsById sync, and grouped row immutability` (`21 files, +1,421/-225`, `APPROVE`, 5 surprise red-team fixes).
+3. **PR-2 (committing now)** — `perf(table-core): accelerate global filtering with progressive text cache and incremental narrowing` (`APPROVE`, **67/67 Vitest files / 1,422 passed / 10 expected `it.fails`**, 0 ESLint warnings, 0 TS errors, `publint --strict` PASS).
 
-## 2. Verification & 100k-Row Microbenchmark Baseline (`baseline.json`, Node v24.19, `NODE_ENV=production`)
-- **Tests**: Native **64 files / 1,336 tests passed** + Lab Fuzzer **44 tests** (`22 baseline-passing + 9 newly fixed by PR-1` flipping `it.fails → it()` + `13 remaining baseline-bug repros for PR-5/6/7`).
-- **Static & Bundle Gates (on PR-1)**: `eslint` 0 errors, `tsc` + `declaration-emit` 0 errors, `tsdown` + `publint --strict` PASS; `size-limit` full `24.76 kB / 30 kB` (+0.29 kB), `constructTable` `5.28 kB / 6 kB` (+40 B), `filterFn_includesString` `177 B`, `sortFn_text` `197 B`, `aggregationFn_sum` `151 B`.
+## 2. Verification & Bundle Size (100% Green)
+- **Tests**: 64 native files (**1,336 passed**) + 3 lab suites (`pipeline-oracle-fuzz` 56, `global-filtering-equivalence` 19, `sorting-equivalence` 21) = **1,422 passed, 10 expected fail (1,432 total)**.
+- **Bundle `size-limit` (brotli)**: Full **`26.47 kB / 30 kB`** (3.53 kB headroom), Core `constructTable` **`5.43 kB / 6 kB`** (+0 B in PR-2), `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`197 B / 300 B`**, `aggregationFn_sum` **`151 B / 300 B`**.
 
-| 100k-Row Benchmark (Untouched Baseline — PR-4/2/5/6 Next) | Median (ms) | Heap Delta (MB) | Target PR |
-| --- | ---: | ---: | --- |
-| `filter_global_default_auto` (2M-cell storm) | **1,888.2** | **373.8** | PR-2 |
-| `group_3level_aggregate` (3-level + 8 aggs) | **1,616.2** | 72.6 | PR-6 |
-| `sort_multi_alphanumeric_cold` / `warm_toggle` | **1,366.0 / 1,142.4** | 44.1 / 23.8 | PR-4 |
-| `sort_text_and_datetime` | **889.9** | 54.0 | PR-4 |
-| `filter_multi_column` / `tree_subrows_filter_from_leafs` | **442.3 / 394.0** | 63.4 / 74.6 | PR-5 |
-| `facet_self_filter_edit` / `facet_unique_and_minmax` | **170.2 / 114.0** | 43.8 / 20.6 | PR-5 |
-| `row_pinning_unpaginated_keep_false` / `tree_selection_subrows` | **156.6 / 173.3** | 2.6 / 36.6 | PR-6 / PR-7 |
+## 3. 100k-Row Global Filtering Real Benchmark Impact (`NODE_ENV=production`, Node v24.19)
+| 100k Benchmark | Untouched Baseline | PR-2 Pass 1 (Cache) | PR-2 Final (+ Narrowing) | Speedup vs Baseline | Heap Delta (Baseline → PR-2) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `filter_global_default_auto` | **1,888.2 ms** | 90.0 ms | **140.2 ms** *(90–140ms)* | **13.5× – 21.0×** | **373.8 → 54.4–55.5 MB (-85%)** |
+| `filter_global` | **176.4 ms** | 38.3 ms | **63.7 ms** *(38–64ms)* | **2.8× – 4.6×** | **55.7 → 4.6–5.9 MB (-89–92%)** |
+| `filter_global_keystrokes` (5 keys) | **1,217.9 ms** | 303.4 ms | **382.5 ms** *(303–382ms)* | **3.2× – 4.0×** | **248.5 → 28.3–50.5 MB (-80–89%)** |
+| `filter_global_typing_10char` (10 keys) | *(~2,000+ ms est.)* | 619.8 ms | **361.8 ms** | **1.71× vs Pass 1 (~5.5× vs `main`)** | 57.4 → 61.1 MB |
 
-## 3. Bugs Caught by Oracle Fuzzer & Status
-- **Fixed in PR-1 (verified by 9 `it.fails` flipping to pass)**: (1) `createSortedRowModel` cloned parent missing from `rowsById`; (2) `row._valuesCache`/`_uniqueValuesCache`/`_groupingValuesCache` permanent stale reads on `options.columns` update; (3) `createFilteredRowModel` missing `filterFromLeafRows`/`columns`/`globalFilterFn` deps; (4) `createFaceted*` missing `columns` dep; (5) `grouping: ['nonexistent']` stale `parentId`; plus `memo()` `NaN`/0-dep/throw-safety & `callMemoOrStaticFn` nullish fallthrough.
-- **Remaining Confirmed Baseline Bugs (queued in PR-5/6/7/8)**: `rowPinning` missing `keepPinnedRows` & `expanded` deps; `grouping` in-place `coreRow.parentId` crash under `keepPinnedRows: true` + filtering; `selectRowsRecursively` `flatRows`/`rowsById` desync; `columnPinning` partial `initialState` `end: undefined` crash; `cellSelection` Page 2+ merged-cell navigation; `createFacetedMinMaxValues` `Number(null) === 0`.
+### Simulated 10-Char Typing Per-Keystroke Latency (`"alice chen"`, 100k rows)
+| Keystroke | `#1 'a'` | `#2 'al'` | `#3 'ali'` | `#4 'alic'` | `#5 'alice'` | `#6 'alice '` | `#7 'alice c'` | `#8 'alice ch'` | `#9 'alice che'` | `#10 'alice chen'` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Matches | 100,000 | 50,058 | 14,475 | 4,971 | 4,971 | 4,971 | 234 | 234 | 234 | 234 |
+| Pass 1 (ms) | 81.8 | 94.8 | 108.8 | 62.8 | 44.5 | 46.0 | 50.1 | 48.4 | 48.5 | 49.2 |
+| **Pass 2 (ms)** | 114.5 | 121.8 | 91.6 | **18.4** | **4.24** | **4.39** | **8.82** | **0.47** | **0.23** | **0.10** |
 
-## 4. Red-Team Gate & Next-Hour Forks
-- **Active Gate**: `reviewer-agent` is completing the strict surprise audit of PR-1 (forced ≥3 concrete `file:line` findings → add repro tests → fix → `APPROVE` → commit PR-1).
-- **Fork A (SELECTED — Primary Next Hour)**: **Track A — 100k Multi-Col Sorting + Multi-Level Grouping/Aggregation Hot-Path Speedup**: PR-1 commit → **PR-4** (Schwartzian O(N) key pre-resolution + single-pass `compareAlphanumeric`) → **PR-2** (2M-cell global filter storm fix) → **PR-5** (filter/facet GC overhaul) → **PR-6** (3-level grouping/aggregation/row-pinning speedup) + full 100k before/after delta table.
-- **Fork B (SELECTED — Secondary)**: **Track B — Deep Irregular `subRows` + Cross-Page Multi-Selection + Filter/Faceting Consistency Hardening**: PR-3 (`columnPinning`), PR-7 (`rowSelection` + `cellSelection`), PR-8 (`subRows`/`NaN`/`null`/`Symbol`/pagination bounds).
-- **Fork C (Deferred)**: PR-9 TypeScript `DeepKeys` cleanup, `featureStubs` consolidation, expanded `expectTypeOf` suite.
+## 4. Red-Team Catches Resolved Before PR-2 Commit
+- `reviewer-agent` caught & `table-core-agent` fixed: (1) `flags.filterKeys = undefined` exception recovery (replacing vacuous `everyKeyPresent([], next) === true`); (2) `activeRowHasFreshMeta` lazy fresh map preventing tree snapshot `columnFiltersMeta` aliasing; (3) global-only narrowing gate (`colFilterCount === 0`) & top-of-function `narrowingRef.current = undefined` clear across `'eng' -> '' -> 'engi'` preserving `getFacetedRowModel()` 100%.
+
+## 5. Next-Stage Execution (R&D Brief Complete — Launching Immediately)
+- **PR-4 — 100k Multi-Column Sorting (Design B — LAUNCHING NOW)**: Schwartzian PACKED_SMI `indices` + lazy tie-keys + `WeakMap<RowModel, Map<Column, CachedKeys>>` per-column key cache + lockstep `compareAlphanumeric` (target: `1,366ms / 1,142ms / 890ms` → **5–9× faster, -75–85% GC**, `sortFn_text <= 300 B`).
+- **PR-6 — 100k 3-Level Grouping & Aggregation (Design 2 — NEXT)**: Plain-`accessorKey` fast reads + monomorphic leaf clone + Quickselect `median` + internal hierarchical merge for `mean`/`uniqueCount` (target: `1,616ms / 72.6MB` → **7–10× faster, -70% heap**).
+- **PR-3 / PR-7 / PR-8**: Column/row pinning (`156.6 ms` unpaginated), deep `subRows`, cross-page selection, and remaining 10 `it.fails` baseline bugs.

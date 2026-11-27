@@ -1,8 +1,10 @@
 import {
   assignPrototypeAPIs,
   assignTableAPIs,
+  hasOwn,
   makeStateUpdater,
 } from '../../utils'
+import { getTableColumnsVersion } from '../../core/internalCache'
 import {
   column_getCanGlobalFilter,
   table_getGlobalAutoFilterFn,
@@ -11,6 +13,11 @@ import {
   table_setGlobalFilter,
 } from './globalFilteringFeature.utils'
 import type { TableFeature } from '../../types/TableFeatures'
+
+const defaultCanGlobalFilterCache = new WeakMap<
+  object,
+  WeakMap<object, boolean>
+>()
 
 /**
  * Feature that adds global filtering state, defaults, and global filter APIs.
@@ -35,14 +42,64 @@ export const globalFilteringFeature: TableFeature = {
           return true
         }
 
-        const row = table
-          .getCoreRowModel()
-          .flatRows.find(
-            (row) => row.getAllCellsByColumnId()[column.id]?.getValue() != null,
-          )
-        const value = row?.getAllCellsByColumnId()[column.id]?.getValue()
+        if (!column.accessorFn) {
+          return false
+        }
 
-        return typeof value === 'string' || typeof value === 'number'
+        const coreRowModel = table.getCoreRowModel()
+        let colCache = defaultCanGlobalFilterCache.get(coreRowModel)
+        const cached = colCache?.get(column)
+        if (cached !== undefined) {
+          return cached
+        }
+
+        const flatRows = coreRowModel.flatRows
+        const columnId = column.id
+        const columnsVersion = getTableColumnsVersion(table)
+        const colDef = column.columnDef as {
+          accessorKey?: unknown
+          accessorFn?: unknown
+        }
+        const plainKey =
+          typeof colDef.accessorKey === 'string' &&
+          !colDef.accessorKey.includes('.') &&
+          !colDef.accessorFn
+            ? colDef.accessorKey
+            : undefined
+
+        let result = false
+        for (let i = 0; i < flatRows.length; i++) {
+          const row = flatRows[i]!
+          let value: unknown
+          if (plainKey !== undefined && !hasOwn(row, 'getValue')) {
+            if (
+              row._valuesCacheVersion === columnsVersion &&
+              hasOwn(row._valuesCache, columnId)
+            ) {
+              value = row._valuesCache[columnId]
+            } else {
+              const original = row.original as
+                | Record<string, unknown>
+                | null
+                | undefined
+              value = original?.[plainKey]
+            }
+          } else {
+            value = row.getValue(columnId)
+          }
+
+          if (value != null) {
+            result = typeof value === 'string' || typeof value === 'number'
+            break
+          }
+        }
+
+        if (!colCache) {
+          colCache = new WeakMap<object, boolean>()
+          defaultCanGlobalFilterCache.set(coreRowModel, colCache)
+        }
+        colCache.set(column, result)
+        return result
       },
     }
   },

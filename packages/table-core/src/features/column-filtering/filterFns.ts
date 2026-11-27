@@ -1,3 +1,5 @@
+import { FILTER_FN_KIND } from './filterFnKind'
+import type { BuiltInStringFilterMeta } from './filterFnKind'
 import type {
   CreatedFilterFn,
   ExtractFilterMeta,
@@ -91,6 +93,22 @@ export const filterFn_weakEquals = /* @__PURE__ */ constructFilterFn({
   autoRemove: (val: any) => testFalsy(val),
 })
 
+/* @__NO_SIDE_EFFECTS__ */
+function tagStringFilterFn<T extends CreatedFilterFn<any, any>>(
+  filterFn: T,
+  caseSensitive: boolean,
+): T {
+  Object.defineProperty(filterFn, FILTER_FN_KIND, {
+    value: {
+      caseSensitive,
+      filter: filterFn.filter,
+      resolveDataValue: filterFn.resolveDataValue,
+      resolveFilterValue: filterFn.resolveFilterValue,
+    } satisfies BuiltInStringFilterMeta,
+  })
+  return filterFn
+}
+
 // String filters
 
 /**
@@ -99,13 +117,16 @@ export const filterFn_weakEquals = /* @__PURE__ */ constructFilterFn({
  * Matching is case-sensitive and empty filter values are auto-removed.
  */
 export const filterFn_includesStringSensitive =
-  /* @__PURE__ */ constructFilterFn({
-    filter: (dataValue, filterValue) =>
-      Boolean(dataValue?.includes(filterValue)),
-    autoRemove: (val: any) => testFalsy(val),
-    resolveFilterValue: (val: any) => String(val),
-    resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
-  })
+  /* @__PURE__ */ tagStringFilterFn(
+    /* @__PURE__ */ constructFilterFn({
+      filter: (dataValue, filterValue) =>
+        Boolean(dataValue?.includes(filterValue)),
+      autoRemove: (val: any) => testFalsy(val),
+      resolveFilterValue: (val: any) => String(val),
+      resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
+    }),
+    true,
+  )
 
 /**
  * Keeps rows whose stringified column value includes the filter text.
@@ -113,13 +134,17 @@ export const filterFn_includesStringSensitive =
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_includesString = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue) => Boolean(dataValue?.includes(filterValue)),
-  autoRemove: (val: any) => testFalsy(val),
-  resolveFilterValue: (val: any) => String(val).toLowerCase(),
-  resolveDataValue: (val: any) =>
-    val == null ? undefined : String(val).toLowerCase(),
-})
+export const filterFn_includesString = /* @__PURE__ */ tagStringFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue, filterValue) =>
+      Boolean(dataValue?.includes(filterValue)),
+    autoRemove: (val: any) => testFalsy(val),
+    resolveFilterValue: (val: any) => String(val).toLowerCase(),
+    resolveDataValue: (val: any) =>
+      val == null ? undefined : String(val).toLowerCase(),
+  }),
+  false,
+)
 
 /**
  * Keeps rows whose stringified column value equals the filter text.

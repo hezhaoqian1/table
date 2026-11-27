@@ -656,6 +656,7 @@ async function measureBenchmark(spec, { warmup, iterations }) {
   const times = []
   const heapDeltasMb = []
   let expectedChecksum = null
+  let perKeystrokeBuckets = null
 
   for (let i = 0; i < iterations; i++) {
     let iterState = spec.beforeEach ? spec.beforeEach(ctx, i, false) : null
@@ -665,9 +666,15 @@ async function measureBenchmark(spec, { warmup, iterations }) {
     }
     const heapBefore = process.memoryUsage().heapUsed
     const t0 = performance.now()
-    const checksum = spec.run(ctx, iterState, i)
+    const rawResult = spec.run(ctx, iterState, i)
     const t1 = performance.now()
     const heapAfter = process.memoryUsage().heapUsed
+
+    const isStructured =
+      rawResult !== null &&
+      typeof rawResult === 'object' &&
+      'checksum' in rawResult
+    const checksum = isStructured ? rawResult.checksum : rawResult
 
     if (expectedChecksum === null) {
       expectedChecksum = checksum
@@ -675,6 +682,20 @@ async function measureBenchmark(spec, { warmup, iterations }) {
       throw new Error(
         `Benchmark "${spec.name}" checksum drifted between measured iterations: expected "${expectedChecksum}", got "${checksum}" at iteration ${i}`,
       )
+    }
+
+    if (isStructured && Array.isArray(rawResult.perKeystroke)) {
+      if (perKeystrokeBuckets === null) {
+        perKeystrokeBuckets = rawResult.perKeystroke.map((entry) => ({
+          keystroke: entry.keystroke,
+          prefix: entry.prefix,
+          matches: entry.matches,
+          times: [],
+        }))
+      }
+      for (let k = 0; k < rawResult.perKeystroke.length; k++) {
+        perKeystrokeBuckets[k].times.push(rawResult.perKeystroke[k].ms)
+      }
     }
 
     times.push(t1 - t0)
@@ -699,7 +720,7 @@ async function measureBenchmark(spec, { warmup, iterations }) {
   const opsPerSec = medMs > 0 ? 1000 / medMs : Infinity
   const heapDeltaMb = median(sortedHeaps)
 
-  return {
+  const record = {
     name: spec.name,
     description: spec.description,
     iterations,
@@ -713,6 +734,24 @@ async function measureBenchmark(spec, { warmup, iterations }) {
     heapDeltaMb: round3(heapDeltaMb),
     checksum: expectedChecksum,
   }
+
+  if (perKeystrokeBuckets !== null) {
+    record.extra = {
+      perKeystroke: perKeystrokeBuckets.map((bucket) => {
+        const sorted = bucket.times.slice().sort((a, b) => a - b)
+        return {
+          keystroke: bucket.keystroke,
+          prefix: bucket.prefix,
+          matches: bucket.matches,
+          medianMs: round3(median(sorted)),
+          p95Ms: round3(percentile(sorted, 95)),
+          minMs: round3(sorted[0]),
+        }
+      }),
+    }
+  }
+
+  return record
 }
 
 // ---------------------------------------------------------------------------
@@ -876,6 +915,8 @@ function buildBenchmarkGroups(scaleLabel, rowCount, seed) {
         'filter_multi_column_incremental',
         'filter_global',
         'filter_global_default_auto',
+        'filter_global_keystrokes',
+        'filter_global_typing_10char',
         'facet_unique_and_minmax',
         'facet_self_filter_edit',
         'row_pinning_unpaginated_keep_false',
@@ -1165,6 +1206,75 @@ function buildBenchmarkGroups(scaleLabel, rowCount, seed) {
               table.setGlobalFilter('eng')
               const filtered = table.getFilteredRowModel()
               return `auto-eng:${filtered.rows.length}:${filtered.rows[0]?.id ?? 'none'}`
+            },
+          },
+
+          // 6c. filter_global_keystrokes (5 consecutive realistic typing keystrokes on same table instance)
+          {
+            name: 'filter_global_keystrokes',
+            description: `5 consecutive global filter keystrokes ('e' -> 'en' -> 'eng' -> 'engi' -> 'zzzz') on same table instance (${scaleLabel})`,
+            scale100k: { warmup: 1, iterations: 2 },
+            beforeEach: () => {
+              const table = constructTable({
+                features: filterFeatures,
+                data: employeeData,
+                columns: EMPLOYEE_COLUMNS,
+                getRowId: (row) => row.id,
+                globalFilterFn: 'includesString',
+              })
+              table.getCoreRowModel()
+              return table
+            },
+            run: (_ctx, table) => {
+              const queries = ['e', 'en', 'eng', 'engi', 'zzzz']
+              const counts = new Array(queries.length)
+              for (let q = 0; q < queries.length; q++) {
+                table.setGlobalFilter(queries[q])
+                counts[q] = table.getFilteredRowModel().rows.length
+              }
+              return `ks:${counts.join(':')}`
+            },
+          },
+
+          // 6d. filter_global_typing_10char (10-char progressive typing with per-keystroke breakdown)
+          {
+            name: 'filter_global_typing_10char',
+            description: `Simulated 10-char typing ('alice chen' keystrokes #1..#10) with per-keystroke latency breakdown (${scaleLabel})`,
+            scale100k: { warmup: 1, iterations: 3 },
+            beforeEach: () => {
+              const table = constructTable({
+                features: filterFeatures,
+                data: employeeData,
+                columns: EMPLOYEE_COLUMNS,
+                getRowId: (row) => row.id,
+                globalFilterFn: 'includesString',
+              })
+              table.getCoreRowModel()
+              return table
+            },
+            run: (_ctx, table) => {
+              const term = 'alice chen'
+              const perKeystroke = new Array(term.length)
+              const counts = new Array(term.length)
+              for (let k = 0; k < term.length; k++) {
+                const prefix = term.slice(0, k + 1)
+                const kt0 = performance.now()
+                table.setGlobalFilter(prefix)
+                const filtered = table.getFilteredRowModel()
+                const kt1 = performance.now()
+                const matches = filtered.rows.length
+                counts[k] = matches
+                perKeystroke[k] = {
+                  keystroke: k + 1,
+                  prefix,
+                  matches,
+                  ms: kt1 - kt0,
+                }
+              }
+              return {
+                checksum: `type10:${counts.join(':')}`,
+                perKeystroke,
+              }
             },
           },
 
@@ -1624,6 +1734,25 @@ function formatMarkdownTable(scaleResults) {
       )
     }
     lines.push('')
+
+    for (const r of results) {
+      if (r.extra?.perKeystroke?.length) {
+        lines.push(
+          `#### Per-Keystroke Latency Breakdown: \`${r.name}\` (${scaleLabel})`,
+        )
+        lines.push('')
+        lines.push(
+          '| Keystroke # | Typed Prefix | Matches | Median (ms) | p95 (ms) |',
+        )
+        lines.push('| ---: | --- | ---: | ---: | ---: |')
+        for (const ks of r.extra.perKeystroke) {
+          lines.push(
+            `| ${ks.keystroke} | \`${ks.prefix}\` | ${ks.matches} | ${ks.medianMs.toFixed(3)} | ${ks.p95Ms.toFixed(3)} |`,
+          )
+        }
+        lines.push('')
+      }
+    }
   }
   return lines.join('\n')
 }
