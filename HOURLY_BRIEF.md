@@ -1,39 +1,52 @@
-# Hourly Brief — PR-4 & Surprise Audit #2 Closed (`2026-11-27 21:06 +08:00`)
+# Hourly Brief — Real-Browser 100k React E2E Verified & PR-6 Resuming (`2026-11-27 22:14 +08:00`)
 
-**Branch**: `ai-lab/table-core-perf` (from `main` @ `6d48b56f`, `@tanstack/table-core` v9.3.1)  
-**Ops Mode**: Strict single-heavy-task mutex (`vitest --maxWorkers=2`, targeted `--maxWorkers=1`).  
-**Note**: Quota pause (`18:10–20:58 +08:00`) recovered cleanly with zero lost work; all 3 persistent subagents reused on original `conversationId`s.
+**Branch**: `ai-lab/table-core-perf` (synced to `github/ai-lab/table-core-perf` after every commit)  
+**Ops Mode**: Strict single-heavy-task mutex (`vitest --maxWorkers=2`), zero lingering servers/browsers, `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Merged Commits (`main..HEAD` — 4 Commits Landed)
-1. **`4795bd74`** — `test(lab): add 10k/100k benchmark harness, differential oracle fuzzer, and locked baseline` (`8 files, +4,734`, `APPROVE`).
-2. **`321a37e1`** — `fix(table-core): harden memo, row cache invalidation, rowsById sync, and grouped row immutability` (`21 files, +1,421/-225`, `APPROVE`, 5 surprise red-team fixes).
-3. **`13b454fe`** — `perf(table-core): accelerate global filtering with progressive text cache and incremental narrowing` (`11 files, +2,849/-152`, `APPROVE`).
-4. **PR-4 (committing now)** — `perf(table-core): accelerate multi-column sorting with Schwartzian key cache and strict-weak-ordering comparators` (`APPROVE`, 5/5 Surprise Audit #2 red-team defects fixed + verified).
+## 1. Landed & Pushing Now (`main..HEAD` — 6 Commits Total)
+1. `4795bd74` — Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
+2. `321a37e1` — PR-1: `memo` / row cache / `rowsById` / grouped immutability hardening + 5 red-team fixes (`APPROVE`).
+3. `13b454fe` — PR-2: 100k global filtering progressive text cache + incremental subset narrowing (`APPROVE`).
+4. `140e0a93` — PR-4: 100k multi-column sorting Schwartzian cache + lockstep `compareAlphanumeric` + 5 Surprise Audit #2 fixes (`APPROVE`).
+5. **Commit 5 (committing & pushing now)** — `fix(table-core): preserve main null ordering under compareBasic desc sorts` (`sortFnKind.ts:52`, restores 100% `EMP-54900` / `EMP-42629` parity with `main` on `salary desc`, 0 B delta, `APPROVE`).
+6. **Commit 6 (committing & pushing now)** — `test(lab): add 100k virtualized React 19 Playwright E2E benchmark with 3-layer attribution` (`benchmarks/lab/react-e2e/`, `.gitignore`, `results-main.json`, `results-ai-lab.json`, `APPROVE`).
 
 ## 2. Verification & Bundle Size (100% Green)
-- **Tests**: **67/67 files passed** — **1,434 passed | 10 expected fail (1,444 total)** (`pipeline-oracle-fuzz` 56, `global-filtering-equivalence` 20, `sorting-equivalence` 32, plus all 64 native suites / 1,336 tests).
-- **Static & Build**: `eslint ./src` **0 errors, 0 warnings**; `tsc` + `declaration-emit` **0 errors**; `tsdown` + `publint --strict` **PASS**.
-- **Bundle `size-limit` (brotli)**: Full **`28.02 kB / 30 kB`** (`1.98 kB` headroom), `constructTable` **`5.43 kB / 6 kB`** (+0 B), `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`236 B / 300 B`**, `aggregationFn_sum` **`151 B / 300 B`**.
+- **Tests**: **67/67 Vitest files passed** — **1,434 passed | 10 expected fail (1,444 total)**; `eslint ./src` 0 errors/0 warnings; `tsc` + `declaration-emit` 0 errors; `publint --strict` PASS.
+- **`size-limit` (brotli)**: Full **`28.02 kB / 30 kB`**, `constructTable` **`5.43 kB / 6 kB`**, `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`236 B / 300 B`**, `aggregationFn_sum` **`151 B / 300 B`**.
 
-## 3. 100k-Row Production Benchmarks vs Locked Baseline (`NODE_ENV=production`, exact checksum parity)
-| 100k Benchmark | Baseline Median | Current Median | Speedup | Heap Delta (Base → Now) |
-| --- | ---: | ---: | ---: | ---: |
-| `filter_global_default_auto` | 1,888.2 ms | **107.0 ms** | **17.64×** | 373.8 → **55.6 MB (-85.1%)** |
-| `filter_global` | 176.4 ms | **56.2 ms** | **3.14×** | 55.7 → **5.9 MB (-89.4%)** |
-| `filter_global_keystrokes` (5 keys) | 1,217.9 ms | **268.3 ms** | **4.54×** | 248.5 → **50.6 MB (-79.7%)** |
-| `filter_global_typing_10char` (`"alice chen"`) | ~2,000+ ms est. | **280.5 ms** | **~7×** | 61.0 MB *(keys #8–10: 0.27/0.06/0.11 ms)* |
-| `sort_multi_alphanumeric_cold` | 1,366.0 ms | **102.3 ms** | **13.36×** | 44.1 → **9.2 MB (-79.0%)** |
-| `sort_multi_alphanumeric_warm_toggle` | 1,142.4 ms | **119.5 ms** | **9.56×** | 23.8 → **3.9 MB (-83.6%)** |
-| `sort_text_and_datetime` | 889.9 ms | **93.0 ms** | **9.57×** | 54.0 → **9.1 MB (-83.2%)** |
+## 3. Real-Browser 100k Virtualized React 19 E2E Comparison (`main` `6d48b56f` vs `ai-lab`, Same Machine & Window)
+*Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 rendered `<tr>` DOM nodes out of 100,000), headless Chromium `1400×900`, `rAF -> MessageChannel` unclamped INP paint timing, 1 warmup + 3 measured runs, 100% bit-for-bit identical DOM counts & `firstRowId`.*
 
-## 4. Surprise Audit #2 Red-Team Catches Resolved (5/5 `APPROVE`d)
-1. **Permanent `sortKeysCache` poisoning on secondary-to-primary promotion throw** (`createSortedRowModel.ts:375-396`) — latched `validCached.hasUndefined = true` immediately & restored on retry.
-2. **`compareBasic` strict-weak-ordering violation on `NaN`/`null`/`undefined` & `Symbol` crash** (`sortFnKind.ts:11-103`, `sortFns.ts:124-179`) — split fast `'text'` kind (`sortFn_text` 236 B) and hardened `compareBasic` with total SWO + `Symbol` guard.
-3. **Cross-cutting PR-2 + PR-4 `_valuesCacheVersion === undefined` divergence** (`internalCache.ts:63-98`, `createFilteredRowModel.ts:99`, `globalFilteringFeature.ts:74-79`, `createSortedRowModel.ts:376,494`) — unified `isRowValuesCacheValid` / `readRowPlainOrCachedValue`.
-4. **3.4M wasted `rows[i]` lookups + 12 `as any` casts + 256-line switch triplication** (`createSortedRowModel.ts:58-93,439-608`) — direct 2-arg `'alphanumeric'` call (pushed 100k cold sort from `219.6 ms` down to **`102.3 ms`**!) & 0 `as any`.
-5. **`sortFn_datetime` `Symbol` `TypeError`** (`sortFnKind.ts:105-118`) — guarded `Symbol` while preserving pinned `new Date(NaN)` vs `1000 === 0`.
+| Scenario / Interaction | `main` p50 Paint (p95) | `ai-lab` p50 Paint (p95) | Speedup (p50) | `ai-lab` Split: TableCore / React+Virt / Paint |
+| --- | ---: | ---: | ---: | --- |
+| Search Auto 10-char total (`"alice chen"`) | 2,731.1 ms *(3,382.3)* | **330.8 ms** *(351.0)* | **8.26×** | `248.3 / 36.4 / 44.8 ms` |
+| Search Auto worst single key | 769.7 ms *(860.7)* | **108.4 ms** *(122.4)* | **7.10×** | `94.2 / 5.5 / 7.3 ms` |
+| Search Explicit 10-char total | 1,276.7 ms *(1,808.7)* | **327.6 ms** *(392.7)* | **3.90×** | `226.3 / 35.2 / 60.5 ms` |
+| Header Sort `name` cold asc | 684.1 ms *(889.9)* | **186.1 ms** *(746.6)* | **3.68×** | `170.9 / 5.5 / 9.7 ms` |
+| Header Sort `name` warm desc | 552.8 ms *(977.2)* | **148.7 ms** *(166.6)* | **3.72×** | `136.2 / 4.3 / 8.2 ms` |
+| Header Sort 3-col Shift+Click total | 1,023.1 ms *(1,449.8)* | **277.5 ms** *(280.0)* | **3.69×** | `249.1 / 10.2 / 17.8 ms` |
+| Header Sort `createdAt` datetime cold | 326.1 ms *(430.3)* | **64.5 ms** *(65.5)* | **5.06×** | `52.7 / 3.2 / 7.7 ms` |
+| 3-Level Group Enable *(pre-PR-6!)* | 550.9 ms *(626.6)* | **633.9 ms** *(772.2)* | *PR-6 target!* | **`622.2` / 6.7 / 3.7 ms (98.2% TableCore!)** |
+| Group Expand L0 / L1 / L2 / Collapse | 20.8 / 14.6 / 15.5 / 12.4 ms | **22.1 / 14.4 / 15.7 / 13.3 ms** | ~1× (60fps) | `14.4..0.1 / 2.2..3.9 / 3.4..11.8 ms` |
 
-## 5. Next-Stage Execution (Launching Immediately, `1.98 kB` Full-Bundle Headroom)
-- **PR-6 (NOW)**: 100k 3-Level Grouping & Aggregation (**Design 2** — target `group_3level_aggregate` `1,635 ms / 117 MB` → **~160–240 ms / ~20 MB**, `aggregationFn_sum` stays `151 B / 300 B`, public `mean.merge === undefined` preserved).
-- **PR-3 (NEXT)**: Row Pinning + Column Pinning (`~+120–220 B` brotli pre-audited: fixes 2 remaining `rowPinning` `it.fails` + P0 `columnPinning` crash + cuts `row_pinning_unpaginated_keep_false` `155.2 ms → ~1.5 ms`).
-- **PR-7 / PR-8 / PR-9**: `row-selection`/`cell-selection` tree & Page 2+ bugs (flips remaining `it.fails`), `row-expanding`/`row-pagination`/`column-resizing` boundaries, and TS generics.
+### Per-Keystroke p50 / p95 Input-to-Paint & 3-Layer Split — Default Auto (`"alice chen"`, 100k rows)
+| Key | Prefix | Matches | `main` p50 (p95) ms | `ai-lab` p50 (p95) ms | Speedup | `ai-lab` TableCore / React+Virt / Paint |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | `a` | 100,000 | 710.6 *(860.7)* | **85.3** *(89.4)* | **8.3×** | `78.9 / 3.8 / 2.2 ms` |
+| 2 | `al` | 50,058 | 287.5 *(323.4)* | **108.4** *(122.4)* | **2.7×** | `94.2 / 5.5 / 7.3 ms` |
+| 3 | `ali` | 14,475 | 248.5 *(250.6)* | **59.2** *(65.4)* | **4.2×** | `46.8 / 4.6 / 7.7 ms` |
+| 4 | `alic` | 4,971 | 224.3 *(234.3)* | **25.9** *(26.6)* | **8.7×** | `13.1 / 4.5 / 8.2 ms` |
+| 5 | `alice` | 4,971 | 196.3 *(235.8)* | **7.8** *(7.8)* | **25.2×** | `3.3 / 2.4 / 1.7 ms` |
+| 6 | `alice ` | 4,971 | 181.2 *(221.7)* | **7.6** *(10.0)* | **23.8×** | `3.1 / 2.2 / 1.9 ms` |
+| 7 | `alice c` | 234 | 181.5 *(223.2)* | **19.5** *(21.8)* | **9.3×** | `6.6 / 4.4 / 8.1 ms` |
+| 8 | `alice ch` | 234 | 177.9 *(218.3)* | **4.4** *(5.8)* | **40.4×** | `0.4 / 2.3 / 1.7 ms` |
+| 9 | `alice che` | 234 | 166.1 *(769.7)* | **4.7** *(9.6)* | **35.3×** | `0.3 / 2.2 / 1.7 ms` |
+| 10 | `alice chen` | 234 | 170.7 *(243.0)* | **5.2** *(13.1)* | **32.8×** | `0.3 / 3.1 / 1.9 ms` |
+
+## 4. >50ms Bottleneck Attribution Verdict & Immediate Next Steps
+- **React 19 + TanStack Virtual is NOT the bottleneck**: only `2.1–6.7 ms` across ALL 100k interactions (`BrowserPaint` `1.7–11.8 ms`).
+- **Every >50ms stall is 80–98% inside `table-core`**:
+  1. Keys #1–#3 (`78.9 / 94.2 / 46.8 ms` in `TableCore`) are cold population of remaining 6–7 columns + `100k`/`50k` filtered-row array construction (once narrowed at Key #4+, `TableCore` drops to `13.1 → 3.3 → 0.3 ms`!).
+  2. **`group_3level_enable` (`633.9 ms`, `622.2 ms` = 98.2% in `TableCore`)** is now the #1 user-visible freeze!
+- **Resuming Immediately**: Pop `wip-pr6-grouping-aggregation` → fix `leafRows` original-order bug, cut PR-6 brotli delta from `+840 B` to `<= +450 B`, replace hot-loop `hasOwnProperty.call` with pointer/null-proto fast reads to push `group_3level_aggregate` from `707 ms` toward `~200–350 ms`, re-run Playwright E2E on `group_3level_enable`, commit & push! Next: PR-3 (Row/Column Pinning — fixes all 10 remaining `it.fails`!) → PR-7 (Selection) → PR-8 (Boundaries).

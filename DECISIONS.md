@@ -67,4 +67,26 @@ Host machine is running 10 concurrent projects (~93% commit memory, 100% CPU). A
 2. **Mandatory Red-Team Gate**: Dispatched `reviewer-agent` for strict surprise review of PR-2 (`13b454fe`) + PR-4 (`row-sorting/`) forcing ≥3 real, concrete `file:line` defects (focusing on `memo`/cache staleness, sort stability, `NaN`/`null`/`undefined`/`Symbol` mixed-column comparisons, hidden O(n²) loops, and TS generic inference).
 3. **Closure Rule**: Add deterministic reproducer tests and thoroughly fix all ≥3 findings + re-pass `reviewer-agent` `APPROVE` before committing PR-4 and moving on to PR-6 (3-level grouping & aggregation).
 
+## 2026-11-27 21:33 +08:00 — [PUSH POLICY + REAL 100K VIRTUALIZED REACT PLAYWRIGHT E2E VERIFICATION]
+1. **GitHub Push Policy**: Immediately run `git push github ai-lab/table-core-perf`, and **push to `github ai-lab/table-core-perf` after EVERY subsequent commit**.
+2. **PR-4 Multi-Column Sorting**: All 5 Surprise Audit #2 defects fixed, verified (67/67 Vitest, 1,434 passed, 32 sorting equivalence/stability/`NaN`/`null`/`undefined`/`Symbol` tests, `reviewer-agent` `APPROVE`), committed as `140e0a93`, and pushed to GitHub.
+3. **Real User-Perspective Browser Verification (Before PR-6)**:
+   - Spin up a real 100k-row virtualized React example (`@tanstack/react-table` + `@tanstack/react-virtual`, production build) and use Playwright in a real browser to measure true **input-to-paint** user latency:
+     1. Typing char-by-char in the global search box (keydown → DOM update + paint per keystroke);
+     2. Clicking column headers to sort (cold multi-column sort, direction toggle, text/datetime);
+     3. Enabling/expanding multi-level grouping rows (click → DOM update + paint).
+   - Always shut down browser + preview server immediately in `try/finally` (strict zero-lingering-process ops rule).
+4. **PR-6 Sequencing**: Temporarily stashed PR-6 WIP (`wip-pr6-grouping-aggregation`) so E2E measurements run on clean committed `140e0a93`; resume, polish (`leafRows` order fix + `size-limit` trim + hot-path aggregation speedup), commit, push, and re-measure grouping E2E immediately afterward.
+5. **Synced to all 3 persistent subagents** via `send_message`.
+
+## 2026-11-27 22:02 +08:00 — [E2E HYGIENE, MAIN-VS-AILAB P50/P95 & >50MS LAYER ATTRIBUTION]
+1. **No Built Artifacts Committed**: Added `benchmarks/lab/react-e2e/.gitignore` ignoring `dist/` and `dist-*/`; all Vite build outputs stay in scratch/ignored paths, committing only source code, runner scripts, and benchmark results.
+2. **Same-Machine Same-Window Baseline Comparison**: Compare `main` (`6d48b56f`) vs `ai-lab` (`140e0a93`) on the exact same `benchmarks/lab/react-e2e/run-e2e-bench.mjs` harness with per-keystroke p50/p95 input-to-paint latency.
+3. **>50ms Layer Attribution Breakdown**: Whenever any 100k typing keystroke (or sort/group interaction) exceeds `50 ms`, split total `inputToPaintMs` into three exact layers:
+   - `tableCoreMs` (`table.getRowModel()` computation time inside `@tanstack/table-core`),
+   - `reactVirtualMs` (`commitMs - tableCoreMs`: React reconciliation + `@tanstack/react-virtual` measurement),
+   - `browserPaintMs` (`inputToPaintMs - commitMs`: Chromium style/layout/composite paint).
+4. **Sequencing & Push**: Record full E2E results + attribution in `HOURLY_BRIEF.md`, commit & `git push github ai-lab/table-core-perf`, then immediately resume PR-6 multi-level grouping & aggregation.
+5. **Synced to all 3 persistent subagents** via `send_message`.
+
 *(Subsequent hourly human decisions will be appended here with timestamp and synced immediately to all 3 persistent subagents.)*

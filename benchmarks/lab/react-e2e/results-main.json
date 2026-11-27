@@ -1,0 +1,1627 @@
+{
+  "label": "main-6d48b56f",
+  "timestamp": "2026-11-27T14:12:37.868Z",
+  "rows": 100000,
+  "seed": 20260401,
+  "runs": 3,
+  "warmup": 1,
+  "distDir": "C:\\Users\\hezha\\.gemini\\antigravity-cli\\brain\\e26a9791-401f-4e78-bcd0-919634e2f637\\scratch\\dist-main",
+  "scenarios": {
+    "searchAuto": {
+      "total": {
+        "runs": 3,
+        "medianPaintMs": 2731.1,
+        "p95PaintMs": 3382.3,
+        "medianCommitMs": 2691.4,
+        "p95CommitMs": 3327.9,
+        "medianRowModelMs": 2657.2,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 2657.2,
+        "p95TableCoreMs": 3278.9,
+        "medianReactVirtualMs": 38,
+        "p95ReactVirtualMs": 49,
+        "medianBrowserPaintMs": 47.8,
+        "p95BrowserPaintMs": 54.4,
+        "rawPaintMs": [
+          2731.1,
+          2251.7,
+          3382.3
+        ],
+        "rawCommitMs": [
+          2691.4,
+          2203.9,
+          3327.9
+        ],
+        "rawTableCoreMs": [
+          2657.2,
+          2165.9,
+          3278.9
+        ],
+        "rawReactVirtualMs": [
+          34.2,
+          38,
+          49
+        ],
+        "rawBrowserPaintMs": [
+          39.7,
+          47.8,
+          54.4
+        ]
+      },
+      "worstKeystroke": {
+        "runs": 3,
+        "medianPaintMs": 769.7,
+        "p95PaintMs": 860.7,
+        "medianCommitMs": 767.3,
+        "p95CommitMs": 858.3,
+        "medianRowModelMs": 763.5,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 763.5,
+        "p95TableCoreMs": 854.4,
+        "medianReactVirtualMs": 3.8,
+        "p95ReactVirtualMs": 3.9,
+        "medianBrowserPaintMs": 2.4,
+        "p95BrowserPaintMs": 2.4,
+        "rawPaintMs": [
+          860.7,
+          519,
+          769.7
+        ],
+        "rawCommitMs": [
+          858.3,
+          516.6,
+          767.3
+        ],
+        "rawTableCoreMs": [
+          854.4,
+          512.8,
+          763.5
+        ],
+        "rawReactVirtualMs": [
+          3.9,
+          3.8,
+          3.8
+        ],
+        "rawBrowserPaintMs": [
+          2.4,
+          2.4,
+          2.4
+        ]
+      },
+      "perKeystroke": [
+        {
+          "keystroke": 1,
+          "char": "a",
+          "prefix": "a",
+          "matchedRows": 100000,
+          "firstRowId": "EMP-0",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 710.6,
+          "p95PaintMs": 860.7,
+          "medianCommitMs": 707.6,
+          "p95CommitMs": 858.3,
+          "medianRowModelMs": 701.7,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 701.7,
+          "p95TableCoreMs": 854.4,
+          "medianReactVirtualMs": 3.9,
+          "p95ReactVirtualMs": 5.9,
+          "medianBrowserPaintMs": 2.4,
+          "p95BrowserPaintMs": 3,
+          "rawPaintMs": [
+            860.7,
+            519,
+            710.6
+          ],
+          "rawCommitMs": [
+            858.3,
+            516.6,
+            707.6
+          ],
+          "rawTableCoreMs": [
+            854.4,
+            512.8,
+            701.7
+          ],
+          "rawReactVirtualMs": [
+            3.9,
+            3.8,
+            5.9
+          ],
+          "rawBrowserPaintMs": [
+            2.4,
+            2.4,
+            3
+          ]
+        },
+        {
+          "keystroke": 2,
+          "char": "l",
+          "prefix": "al",
+          "matchedRows": 50058,
+          "firstRowId": "EMP-2",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 287.5,
+          "p95PaintMs": 323.4,
+          "medianCommitMs": 278.9,
+          "p95CommitMs": 316.5,
+          "medianRowModelMs": 270.6,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 270.6,
+          "p95TableCoreMs": 309.2,
+          "medianReactVirtualMs": 7.3,
+          "p95ReactVirtualMs": 8.3,
+          "medianBrowserPaintMs": 7.6,
+          "p95BrowserPaintMs": 8.6,
+          "rawPaintMs": [
+            323.4,
+            225.3,
+            287.5
+          ],
+          "rawCommitMs": [
+            316.5,
+            217.7,
+            278.9
+          ],
+          "rawTableCoreMs": [
+            309.2,
+            211.3,
+            270.6
+          ],
+          "rawReactVirtualMs": [
+            7.3,
+            6.4,
+            8.3
+          ],
+          "rawBrowserPaintMs": [
+            6.9,
+            7.6,
+            8.6
+          ]
+        },
+        {
+          "keystroke": 3,
+          "char": "i",
+          "prefix": "ali",
+          "matchedRows": 14475,
+          "firstRowId": "EMP-4",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 248.5,
+          "p95PaintMs": 250.6,
+          "medianCommitMs": 238,
+          "p95CommitMs": 242.7,
+          "medianRowModelMs": 231.1,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 231.1,
+          "p95TableCoreMs": 238.1,
+          "medianReactVirtualMs": 6.5,
+          "p95ReactVirtualMs": 6.9,
+          "medianBrowserPaintMs": 10.5,
+          "p95BrowserPaintMs": 11.5,
+          "rawPaintMs": [
+            250.6,
+            235.1,
+            248.5
+          ],
+          "rawCommitMs": [
+            242.7,
+            223.6,
+            238
+          ],
+          "rawTableCoreMs": [
+            238.1,
+            217.1,
+            231.1
+          ],
+          "rawReactVirtualMs": [
+            4.6,
+            6.5,
+            6.9
+          ],
+          "rawBrowserPaintMs": [
+            7.9,
+            11.5,
+            10.5
+          ]
+        },
+        {
+          "keystroke": 4,
+          "char": "c",
+          "prefix": "alic",
+          "matchedRows": 4971,
+          "firstRowId": "EMP-19",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 224.3,
+          "p95PaintMs": 234.3,
+          "medianCommitMs": 214.7,
+          "p95CommitMs": 226.8,
+          "medianRowModelMs": 209.1,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 209.1,
+          "p95TableCoreMs": 222.7,
+          "medianReactVirtualMs": 5.6,
+          "p95ReactVirtualMs": 5.7,
+          "medianBrowserPaintMs": 9.4,
+          "p95BrowserPaintMs": 9.6,
+          "rawPaintMs": [
+            234.3,
+            224.3,
+            224
+          ],
+          "rawCommitMs": [
+            226.8,
+            214.7,
+            214.6
+          ],
+          "rawTableCoreMs": [
+            222.7,
+            209.1,
+            208.9
+          ],
+          "rawReactVirtualMs": [
+            4.1,
+            5.6,
+            5.7
+          ],
+          "rawBrowserPaintMs": [
+            7.5,
+            9.6,
+            9.4
+          ]
+        },
+        {
+          "keystroke": 5,
+          "char": "e",
+          "prefix": "alice",
+          "matchedRows": 4971,
+          "firstRowId": "EMP-19",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 196.3,
+          "p95PaintMs": 235.8,
+          "medianCommitMs": 194.5,
+          "p95CommitMs": 233.4,
+          "medianRowModelMs": 192.3,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 192.3,
+          "p95TableCoreMs": 229.8,
+          "medianReactVirtualMs": 2.9,
+          "p95ReactVirtualMs": 3.6,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.4,
+          "rawPaintMs": [
+            196.3,
+            184,
+            235.8
+          ],
+          "rawCommitMs": [
+            194.5,
+            182.1,
+            233.4
+          ],
+          "rawTableCoreMs": [
+            192.3,
+            179.2,
+            229.8
+          ],
+          "rawReactVirtualMs": [
+            2.2,
+            2.9,
+            3.6
+          ],
+          "rawBrowserPaintMs": [
+            1.8,
+            1.9,
+            2.4
+          ]
+        },
+        {
+          "keystroke": 6,
+          "char": " ",
+          "prefix": "alice ",
+          "matchedRows": 4971,
+          "firstRowId": "EMP-19",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 181.2,
+          "p95PaintMs": 221.7,
+          "medianCommitMs": 179.3,
+          "p95CommitMs": 219.5,
+          "medianRowModelMs": 176.9,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 176.9,
+          "p95TableCoreMs": 216.4,
+          "medianReactVirtualMs": 2.7,
+          "p95ReactVirtualMs": 3.1,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.2,
+          "rawPaintMs": [
+            181.2,
+            178.4,
+            221.7
+          ],
+          "rawCommitMs": [
+            179.3,
+            176.9,
+            219.5
+          ],
+          "rawTableCoreMs": [
+            176.9,
+            174.2,
+            216.4
+          ],
+          "rawReactVirtualMs": [
+            2.4,
+            2.7,
+            3.1
+          ],
+          "rawBrowserPaintMs": [
+            1.9,
+            1.5,
+            2.2
+          ]
+        },
+        {
+          "keystroke": 7,
+          "char": "c",
+          "prefix": "alice c",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 181.5,
+          "p95PaintMs": 223.2,
+          "medianCommitMs": 175.3,
+          "p95CommitMs": 211.4,
+          "medianRowModelMs": 172.2,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 172.2,
+          "p95TableCoreMs": 205.3,
+          "medianReactVirtualMs": 3.5,
+          "p95ReactVirtualMs": 6.1,
+          "medianBrowserPaintMs": 8,
+          "p95BrowserPaintMs": 11.8,
+          "rawPaintMs": [
+            181.5,
+            177.5,
+            223.2
+          ],
+          "rawCommitMs": [
+            175.3,
+            169.5,
+            211.4
+          ],
+          "rawTableCoreMs": [
+            172.2,
+            166,
+            205.3
+          ],
+          "rawReactVirtualMs": [
+            3.1,
+            3.5,
+            6.1
+          ],
+          "rawBrowserPaintMs": [
+            6.2,
+            8,
+            11.8
+          ]
+        },
+        {
+          "keystroke": 8,
+          "char": "h",
+          "prefix": "alice ch",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 177.9,
+          "p95PaintMs": 218.3,
+          "medianCommitMs": 176.3,
+          "p95CommitMs": 216.4,
+          "medianRowModelMs": 174.1,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 174.1,
+          "p95TableCoreMs": 213.4,
+          "medianReactVirtualMs": 2.5,
+          "p95ReactVirtualMs": 3,
+          "medianBrowserPaintMs": 1.7,
+          "p95BrowserPaintMs": 1.9,
+          "rawPaintMs": [
+            166.3,
+            177.9,
+            218.3
+          ],
+          "rawCommitMs": [
+            164.6,
+            176.3,
+            216.4
+          ],
+          "rawTableCoreMs": [
+            162.1,
+            174.1,
+            213.4
+          ],
+          "rawReactVirtualMs": [
+            2.5,
+            2.2,
+            3
+          ],
+          "rawBrowserPaintMs": [
+            1.7,
+            1.6,
+            1.9
+          ]
+        },
+        {
+          "keystroke": 9,
+          "char": "e",
+          "prefix": "alice che",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 166.1,
+          "p95PaintMs": 769.7,
+          "medianCommitMs": 164.6,
+          "p95CommitMs": 767.3,
+          "medianRowModelMs": 162.6,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 162.6,
+          "p95TableCoreMs": 763.5,
+          "medianReactVirtualMs": 2.5,
+          "p95ReactVirtualMs": 3.8,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.4,
+          "rawPaintMs": [
+            166.1,
+            165.1,
+            769.7
+          ],
+          "rawCommitMs": [
+            164.6,
+            163.2,
+            767.3
+          ],
+          "rawTableCoreMs": [
+            162.6,
+            160.7,
+            763.5
+          ],
+          "rawReactVirtualMs": [
+            2,
+            2.5,
+            3.8
+          ],
+          "rawBrowserPaintMs": [
+            1.5,
+            1.9,
+            2.4
+          ]
+        },
+        {
+          "keystroke": 10,
+          "char": "n",
+          "prefix": "alice chen",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 170.7,
+          "p95PaintMs": 243,
+          "medianCommitMs": 168.8,
+          "p95CommitMs": 240.8,
+          "medianRowModelMs": 166.7,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 166.7,
+          "p95TableCoreMs": 238.2,
+          "medianReactVirtualMs": 2.1,
+          "p95ReactVirtualMs": 2.6,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.2,
+          "rawPaintMs": [
+            170.7,
+            165.1,
+            243
+          ],
+          "rawCommitMs": [
+            168.8,
+            163.3,
+            240.8
+          ],
+          "rawTableCoreMs": [
+            166.7,
+            161.4,
+            238.2
+          ],
+          "rawReactVirtualMs": [
+            2.1,
+            1.9,
+            2.6
+          ],
+          "rawBrowserPaintMs": [
+            1.9,
+            1.8,
+            2.2
+          ]
+        }
+      ]
+    },
+    "searchExplicit": {
+      "total": {
+        "runs": 3,
+        "medianPaintMs": 1276.7,
+        "p95PaintMs": 1808.7,
+        "medianCommitMs": 1235.5,
+        "p95CommitMs": 1744.7,
+        "medianRowModelMs": 1200.2,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 1200.2,
+        "p95TableCoreMs": 1692,
+        "medianReactVirtualMs": 35.3,
+        "p95ReactVirtualMs": 52.7,
+        "medianBrowserPaintMs": 41.2,
+        "p95BrowserPaintMs": 64,
+        "rawPaintMs": [
+          935.7,
+          1276.7,
+          1808.7
+        ],
+        "rawCommitMs": [
+          895.9,
+          1235.5,
+          1744.7
+        ],
+        "rawTableCoreMs": [
+          865.3,
+          1200.2,
+          1692
+        ],
+        "rawReactVirtualMs": [
+          30.6,
+          35.3,
+          52.7
+        ],
+        "rawBrowserPaintMs": [
+          39.8,
+          41.2,
+          64
+        ]
+      },
+      "worstKeystroke": {
+        "runs": 3,
+        "medianPaintMs": 182.1,
+        "p95PaintMs": 248.6,
+        "medianCommitMs": 175.5,
+        "p95CommitMs": 229.9,
+        "medianRowModelMs": 171.2,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 171.2,
+        "p95TableCoreMs": 222.4,
+        "medianReactVirtualMs": 5.4,
+        "p95ReactVirtualMs": 7.5,
+        "medianBrowserPaintMs": 9,
+        "p95BrowserPaintMs": 18.7,
+        "rawPaintMs": [
+          121.6,
+          182.1,
+          248.6
+        ],
+        "rawCommitMs": [
+          112.6,
+          175.5,
+          229.9
+        ],
+        "rawTableCoreMs": [
+          107.2,
+          171.2,
+          222.4
+        ],
+        "rawReactVirtualMs": [
+          5.4,
+          4.3,
+          7.5
+        ],
+        "rawBrowserPaintMs": [
+          9,
+          6.6,
+          18.7
+        ]
+      },
+      "perKeystroke": [
+        {
+          "keystroke": 1,
+          "char": "a",
+          "prefix": "a",
+          "matchedRows": 100000,
+          "firstRowId": "EMP-0",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 130.5,
+          "p95PaintMs": 165.5,
+          "medianCommitMs": 128.6,
+          "p95CommitMs": 162.9,
+          "medianRowModelMs": 125.2,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 125.2,
+          "p95TableCoreMs": 157.5,
+          "medianReactVirtualMs": 3.4,
+          "p95ReactVirtualMs": 5.4,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.6,
+          "rawPaintMs": [
+            80.4,
+            130.5,
+            165.5
+          ],
+          "rawCommitMs": [
+            78.5,
+            128.6,
+            162.9
+          ],
+          "rawTableCoreMs": [
+            75.8,
+            125.2,
+            157.5
+          ],
+          "rawReactVirtualMs": [
+            2.7,
+            3.4,
+            5.4
+          ],
+          "rawBrowserPaintMs": [
+            1.9,
+            1.9,
+            2.6
+          ]
+        },
+        {
+          "keystroke": 2,
+          "char": "l",
+          "prefix": "al",
+          "matchedRows": 50058,
+          "firstRowId": "EMP-2",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 182.1,
+          "p95PaintMs": 223.1,
+          "medianCommitMs": 175.5,
+          "p95CommitMs": 215.2,
+          "medianRowModelMs": 171.2,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 171.2,
+          "p95TableCoreMs": 207.5,
+          "medianReactVirtualMs": 4.3,
+          "p95ReactVirtualMs": 7.7,
+          "medianBrowserPaintMs": 6.6,
+          "p95BrowserPaintMs": 7.9,
+          "rawPaintMs": [
+            116.8,
+            182.1,
+            223.1
+          ],
+          "rawCommitMs": [
+            112.2,
+            175.5,
+            215.2
+          ],
+          "rawTableCoreMs": [
+            108.6,
+            171.2,
+            207.5
+          ],
+          "rawReactVirtualMs": [
+            3.6,
+            4.3,
+            7.7
+          ],
+          "rawBrowserPaintMs": [
+            4.6,
+            6.6,
+            7.9
+          ]
+        },
+        {
+          "keystroke": 3,
+          "char": "i",
+          "prefix": "ali",
+          "matchedRows": 14475,
+          "firstRowId": "EMP-4",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 145.4,
+          "p95PaintMs": 248.6,
+          "medianCommitMs": 137.5,
+          "p95CommitMs": 229.9,
+          "medianRowModelMs": 133.3,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 133.3,
+          "p95TableCoreMs": 222.4,
+          "medianReactVirtualMs": 5.4,
+          "p95ReactVirtualMs": 7.5,
+          "medianBrowserPaintMs": 9,
+          "p95BrowserPaintMs": 18.7,
+          "rawPaintMs": [
+            121.6,
+            145.4,
+            248.6
+          ],
+          "rawCommitMs": [
+            112.6,
+            137.5,
+            229.9
+          ],
+          "rawTableCoreMs": [
+            107.2,
+            133.3,
+            222.4
+          ],
+          "rawReactVirtualMs": [
+            5.4,
+            4.2,
+            7.5
+          ],
+          "rawBrowserPaintMs": [
+            9,
+            7.9,
+            18.7
+          ]
+        },
+        {
+          "keystroke": 4,
+          "char": "c",
+          "prefix": "alic",
+          "matchedRows": 4971,
+          "firstRowId": "EMP-19",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 124.5,
+          "p95PaintMs": 223.1,
+          "medianCommitMs": 117.1,
+          "p95CommitMs": 209.9,
+          "medianRowModelMs": 113.3,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 113.3,
+          "p95TableCoreMs": 203.7,
+          "medianReactVirtualMs": 3.8,
+          "p95ReactVirtualMs": 6.2,
+          "medianBrowserPaintMs": 7.4,
+          "p95BrowserPaintMs": 13.2,
+          "rawPaintMs": [
+            101.7,
+            124.5,
+            223.1
+          ],
+          "rawCommitMs": [
+            95.8,
+            117.1,
+            209.9
+          ],
+          "rawTableCoreMs": [
+            92.3,
+            113.3,
+            203.7
+          ],
+          "rawReactVirtualMs": [
+            3.5,
+            3.8,
+            6.2
+          ],
+          "rawBrowserPaintMs": [
+            5.9,
+            7.4,
+            13.2
+          ]
+        },
+        {
+          "keystroke": 5,
+          "char": "e",
+          "prefix": "alice",
+          "matchedRows": 4971,
+          "firstRowId": "EMP-19",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 120.6,
+          "p95PaintMs": 164.4,
+          "medianCommitMs": 118.5,
+          "p95CommitMs": 162.3,
+          "medianRowModelMs": 115.7,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 115.7,
+          "p95TableCoreMs": 157.7,
+          "medianReactVirtualMs": 2.8,
+          "p95ReactVirtualMs": 4.6,
+          "medianBrowserPaintMs": 2.1,
+          "p95BrowserPaintMs": 2.1,
+          "rawPaintMs": [
+            84.8,
+            120.6,
+            164.4
+          ],
+          "rawCommitMs": [
+            83.1,
+            118.5,
+            162.3
+          ],
+          "rawTableCoreMs": [
+            80.6,
+            115.7,
+            157.7
+          ],
+          "rawReactVirtualMs": [
+            2.5,
+            2.8,
+            4.6
+          ],
+          "rawBrowserPaintMs": [
+            1.7,
+            2.1,
+            2.1
+          ]
+        },
+        {
+          "keystroke": 6,
+          "char": " ",
+          "prefix": "alice ",
+          "matchedRows": 4971,
+          "firstRowId": "EMP-19",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 115.1,
+          "p95PaintMs": 152.1,
+          "medianCommitMs": 113.2,
+          "p95CommitMs": 149.9,
+          "medianRowModelMs": 109.5,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 109.5,
+          "p95TableCoreMs": 145.9,
+          "medianReactVirtualMs": 3.7,
+          "p95ReactVirtualMs": 4,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.2,
+          "rawPaintMs": [
+            93.7,
+            115.1,
+            152.1
+          ],
+          "rawCommitMs": [
+            91.9,
+            113.2,
+            149.9
+          ],
+          "rawTableCoreMs": [
+            89.7,
+            109.5,
+            145.9
+          ],
+          "rawReactVirtualMs": [
+            2.2,
+            3.7,
+            4
+          ],
+          "rawBrowserPaintMs": [
+            1.8,
+            1.9,
+            2.2
+          ]
+        },
+        {
+          "keystroke": 7,
+          "char": "c",
+          "prefix": "alice c",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 127.5,
+          "p95PaintMs": 170.4,
+          "medianCommitMs": 119.7,
+          "p95CommitMs": 159.8,
+          "medianRowModelMs": 114.6,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 114.6,
+          "p95TableCoreMs": 154.7,
+          "medianReactVirtualMs": 5.1,
+          "p95ReactVirtualMs": 5.1,
+          "medianBrowserPaintMs": 10,
+          "p95BrowserPaintMs": 10.6,
+          "rawPaintMs": [
+            96.8,
+            127.5,
+            170.4
+          ],
+          "rawCommitMs": [
+            86.8,
+            119.7,
+            159.8
+          ],
+          "rawTableCoreMs": [
+            82.5,
+            114.6,
+            154.7
+          ],
+          "rawReactVirtualMs": [
+            4.3,
+            5.1,
+            5.1
+          ],
+          "rawBrowserPaintMs": [
+            10,
+            7.8,
+            10.6
+          ]
+        },
+        {
+          "keystroke": 8,
+          "char": "h",
+          "prefix": "alice ch",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 110.3,
+          "p95PaintMs": 155.8,
+          "medianCommitMs": 108.5,
+          "p95CommitMs": 153.6,
+          "medianRowModelMs": 105.3,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 105.3,
+          "p95TableCoreMs": 149.3,
+          "medianReactVirtualMs": 3.2,
+          "p95ReactVirtualMs": 4.3,
+          "medianBrowserPaintMs": 1.8,
+          "p95BrowserPaintMs": 2.2,
+          "rawPaintMs": [
+            81.6,
+            110.3,
+            155.8
+          ],
+          "rawCommitMs": [
+            80,
+            108.5,
+            153.6
+          ],
+          "rawTableCoreMs": [
+            77.8,
+            105.3,
+            149.3
+          ],
+          "rawReactVirtualMs": [
+            2.2,
+            3.2,
+            4.3
+          ],
+          "rawBrowserPaintMs": [
+            1.6,
+            1.8,
+            2.2
+          ]
+        },
+        {
+          "keystroke": 9,
+          "char": "e",
+          "prefix": "alice che",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 117.8,
+          "p95PaintMs": 144.5,
+          "medianCommitMs": 116,
+          "p95CommitMs": 142.2,
+          "medianRowModelMs": 113.6,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 113.6,
+          "p95TableCoreMs": 138.2,
+          "medianReactVirtualMs": 2.4,
+          "p95ReactVirtualMs": 4,
+          "medianBrowserPaintMs": 1.8,
+          "p95BrowserPaintMs": 2.3,
+          "rawPaintMs": [
+            79.8,
+            117.8,
+            144.5
+          ],
+          "rawCommitMs": [
+            78.2,
+            116,
+            142.2
+          ],
+          "rawTableCoreMs": [
+            76.1,
+            113.6,
+            138.2
+          ],
+          "rawReactVirtualMs": [
+            2.1,
+            2.4,
+            4
+          ],
+          "rawBrowserPaintMs": [
+            1.6,
+            1.8,
+            2.3
+          ]
+        },
+        {
+          "keystroke": 10,
+          "char": "n",
+          "prefix": "alice chen",
+          "matchedRows": 234,
+          "firstRowId": "EMP-484",
+          "renderedDomRows": 26,
+          "runs": 3,
+          "medianPaintMs": 102.9,
+          "p95PaintMs": 161.2,
+          "medianCommitMs": 100.9,
+          "p95CommitMs": 159,
+          "medianRowModelMs": 98.5,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 98.5,
+          "p95TableCoreMs": 155.1,
+          "medianReactVirtualMs": 2.4,
+          "p95ReactVirtualMs": 3.9,
+          "medianBrowserPaintMs": 2,
+          "p95BrowserPaintMs": 2.2,
+          "rawPaintMs": [
+            78.5,
+            102.9,
+            161.2
+          ],
+          "rawCommitMs": [
+            76.8,
+            100.9,
+            159
+          ],
+          "rawTableCoreMs": [
+            74.7,
+            98.5,
+            155.1
+          ],
+          "rawReactVirtualMs": [
+            2.1,
+            2.4,
+            3.9
+          ],
+          "rawBrowserPaintMs": [
+            1.7,
+            2,
+            2.2
+          ]
+        }
+      ]
+    },
+    "sorting": {
+      "sort_name_cold_asc": {
+        "runs": 3,
+        "medianPaintMs": 684.1,
+        "p95PaintMs": 889.9,
+        "medianCommitMs": 671.3,
+        "p95CommitMs": 875.7,
+        "medianRowModelMs": 664.3,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 664.3,
+        "p95TableCoreMs": 867.9,
+        "medianReactVirtualMs": 7,
+        "p95ReactVirtualMs": 7.8,
+        "medianBrowserPaintMs": 12.8,
+        "p95BrowserPaintMs": 14.2,
+        "rawPaintMs": [
+          637.4,
+          684.1,
+          889.9
+        ],
+        "rawCommitMs": [
+          626.7,
+          671.3,
+          875.7
+        ],
+        "rawTableCoreMs": [
+          620.8,
+          664.3,
+          867.9
+        ],
+        "rawReactVirtualMs": [
+          5.9,
+          7,
+          7.8
+        ],
+        "rawBrowserPaintMs": [
+          10.7,
+          12.8,
+          14.2
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-30481",
+        "verifiedDomRows": 26
+      },
+      "sort_name_warm_desc": {
+        "runs": 3,
+        "medianPaintMs": 552.8,
+        "p95PaintMs": 977.2,
+        "medianCommitMs": 544.7,
+        "p95CommitMs": 962.2,
+        "medianRowModelMs": 540,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 540,
+        "p95TableCoreMs": 955.8,
+        "medianReactVirtualMs": 4.7,
+        "p95ReactVirtualMs": 6.4,
+        "medianBrowserPaintMs": 10.8,
+        "p95BrowserPaintMs": 15,
+        "rawPaintMs": [
+          487.5,
+          552.8,
+          977.2
+        ],
+        "rawCommitMs": [
+          476.7,
+          544.7,
+          962.2
+        ],
+        "rawTableCoreMs": [
+          472.7,
+          540,
+          955.8
+        ],
+        "rawReactVirtualMs": [
+          4,
+          4.7,
+          6.4
+        ],
+        "rawBrowserPaintMs": [
+          10.8,
+          8.1,
+          15
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-87270",
+        "verifiedDomRows": 26
+      },
+      "sort_multi_step1_dept": {
+        "runs": 3,
+        "medianPaintMs": 128.2,
+        "p95PaintMs": 248.7,
+        "medianCommitMs": 120.9,
+        "p95CommitMs": 234.1,
+        "medianRowModelMs": 117.7,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 117.7,
+        "p95TableCoreMs": 226.9,
+        "medianReactVirtualMs": 3.2,
+        "p95ReactVirtualMs": 7.2,
+        "medianBrowserPaintMs": 7.4,
+        "p95BrowserPaintMs": 14.6,
+        "rawPaintMs": [
+          124.9,
+          128.2,
+          248.7
+        ],
+        "rawCommitMs": [
+          117.5,
+          120.9,
+          234.1
+        ],
+        "rawTableCoreMs": [
+          114.6,
+          117.7,
+          226.9
+        ],
+        "rawReactVirtualMs": [
+          2.9,
+          3.2,
+          7.2
+        ],
+        "rawBrowserPaintMs": [
+          7.4,
+          7.3,
+          14.6
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-15",
+        "verifiedDomRows": 26
+      },
+      "sort_multi_step2_salary": {
+        "runs": 3,
+        "medianPaintMs": 415.3,
+        "p95PaintMs": 653.1,
+        "medianCommitMs": 408.3,
+        "p95CommitMs": 642.1,
+        "medianRowModelMs": 405,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 405,
+        "p95TableCoreMs": 637.4,
+        "medianReactVirtualMs": 4.7,
+        "p95ReactVirtualMs": 5.5,
+        "medianBrowserPaintMs": 7.8,
+        "p95BrowserPaintMs": 11,
+        "rawPaintMs": [
+          413.4,
+          415.3,
+          653.1
+        ],
+        "rawCommitMs": [
+          405.6,
+          408.3,
+          642.1
+        ],
+        "rawTableCoreMs": [
+          400.1,
+          405,
+          637.4
+        ],
+        "rawReactVirtualMs": [
+          5.5,
+          3.3,
+          4.7
+        ],
+        "rawBrowserPaintMs": [
+          7.8,
+          7,
+          11
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-42629",
+        "verifiedDomRows": 26
+      },
+      "sort_multi_step3_name": {
+        "runs": 3,
+        "medianPaintMs": 484.8,
+        "p95PaintMs": 548,
+        "medianCommitMs": 481.9,
+        "p95CommitMs": 544.5,
+        "medianRowModelMs": 479.6,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 479.6,
+        "p95TableCoreMs": 542.1,
+        "medianReactVirtualMs": 2.3,
+        "p95ReactVirtualMs": 2.4,
+        "medianBrowserPaintMs": 2.9,
+        "p95BrowserPaintMs": 3.5,
+        "rawPaintMs": [
+          484.8,
+          438.4,
+          548
+        ],
+        "rawCommitMs": [
+          481.9,
+          436.2,
+          544.5
+        ],
+        "rawTableCoreMs": [
+          479.6,
+          433.9,
+          542.1
+        ],
+        "rawReactVirtualMs": [
+          2.3,
+          2.3,
+          2.4
+        ],
+        "rawBrowserPaintMs": [
+          2.9,
+          2.2,
+          3.5
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-54900",
+        "verifiedDomRows": 26
+      },
+      "sort_multi_3col_total": {
+        "runs": 3,
+        "medianPaintMs": 1023.1,
+        "p95PaintMs": 1449.8,
+        "medianCommitMs": 1005,
+        "p95CommitMs": 1420.7,
+        "medianRowModelMs": 994.3,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 994.3,
+        "p95TableCoreMs": 1406.4,
+        "medianReactVirtualMs": 10.7,
+        "p95ReactVirtualMs": 14.3,
+        "medianBrowserPaintMs": 18.1,
+        "p95BrowserPaintMs": 29.1,
+        "rawPaintMs": [
+          1023.1,
+          981.9,
+          1449.8
+        ],
+        "rawCommitMs": [
+          1005,
+          965.4,
+          1420.7
+        ],
+        "rawTableCoreMs": [
+          994.3,
+          956.6,
+          1406.4
+        ],
+        "rawReactVirtualMs": [
+          10.7,
+          8.8,
+          14.3
+        ],
+        "rawBrowserPaintMs": [
+          18.1,
+          16.5,
+          29.1
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-54900",
+        "verifiedDomRows": 26
+      },
+      "sort_datetime_cold": {
+        "runs": 3,
+        "medianPaintMs": 326.1,
+        "p95PaintMs": 430.3,
+        "medianCommitMs": 318.8,
+        "p95CommitMs": 419.3,
+        "medianRowModelMs": 315.3,
+        "medianCellEvalMs": 0,
+        "medianTableCoreMs": 315.3,
+        "p95TableCoreMs": 414.2,
+        "medianReactVirtualMs": 4.5,
+        "p95ReactVirtualMs": 5.1,
+        "medianBrowserPaintMs": 7.4,
+        "p95BrowserPaintMs": 11,
+        "rawPaintMs": [
+          326.1,
+          322.6,
+          430.3
+        ],
+        "rawCommitMs": [
+          318.8,
+          315.2,
+          419.3
+        ],
+        "rawTableCoreMs": [
+          315.3,
+          310.7,
+          414.2
+        ],
+        "rawReactVirtualMs": [
+          3.5,
+          4.5,
+          5.1
+        ],
+        "rawBrowserPaintMs": [
+          7.3,
+          7.4,
+          11
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-35108",
+        "verifiedDomRows": 26
+      }
+    },
+    "grouping": {
+      "verifiedIds": {
+        "firstRegionId": "region:NA",
+        "firstDeptId": "region:NA>department:Engineering 10",
+        "firstRoleId": "region:NA>department:Engineering 10>role:Director",
+        "expandedLeafCount": 252
+      },
+      "metrics": {
+        "group_3level_enable": {
+          "runs": 3,
+          "medianPaintMs": 550.9,
+          "p95PaintMs": 626.6,
+          "medianCommitMs": 546.6,
+          "p95CommitMs": 621.3,
+          "medianRowModelMs": 152.3,
+          "medianCellEvalMs": 375.5,
+          "medianTableCoreMs": 538.5,
+          "p95TableCoreMs": 613,
+          "medianReactVirtualMs": 8.1,
+          "p95ReactVirtualMs": 8.3,
+          "medianBrowserPaintMs": 4.5,
+          "p95BrowserPaintMs": 5.3,
+          "rawPaintMs": [
+            468.8,
+            550.9,
+            626.6
+          ],
+          "rawCommitMs": [
+            464.3,
+            546.6,
+            621.3
+          ],
+          "rawTableCoreMs": [
+            457.9,
+            538.5,
+            613
+          ],
+          "rawReactVirtualMs": [
+            6.4,
+            8.1,
+            8.3
+          ],
+          "rawBrowserPaintMs": [
+            4.5,
+            4.3,
+            5.3
+          ],
+          "verifiedRowCount": 5,
+          "verifiedFirstRowId": "region:NA",
+          "verifiedDomRows": 5
+        },
+        "group_expand_level0": {
+          "runs": 3,
+          "medianPaintMs": 20.8,
+          "p95PaintMs": 23.2,
+          "medianCommitMs": 15.6,
+          "p95CommitMs": 17.6,
+          "medianRowModelMs": 0,
+          "medianCellEvalMs": 11.5,
+          "medianTableCoreMs": 11.5,
+          "p95TableCoreMs": 12.3,
+          "medianReactVirtualMs": 4.1,
+          "p95ReactVirtualMs": 5.3,
+          "medianBrowserPaintMs": 5.2,
+          "p95BrowserPaintMs": 5.6,
+          "rawPaintMs": [
+            16,
+            20.8,
+            23.2
+          ],
+          "rawCommitMs": [
+            11.8,
+            15.6,
+            17.6
+          ],
+          "rawTableCoreMs": [
+            8.5,
+            11.5,
+            12.3
+          ],
+          "rawReactVirtualMs": [
+            3.3,
+            4.1,
+            5.3
+          ],
+          "rawBrowserPaintMs": [
+            4.2,
+            5.2,
+            5.6
+          ],
+          "verifiedRowCount": 13,
+          "verifiedFirstRowId": "region:NA",
+          "verifiedDomRows": 13
+        },
+        "group_expand_level1": {
+          "runs": 3,
+          "medianPaintMs": 14.6,
+          "p95PaintMs": 15.3,
+          "medianCommitMs": 6.3,
+          "p95CommitMs": 7.3,
+          "medianRowModelMs": 0,
+          "medianCellEvalMs": 1.6,
+          "medianTableCoreMs": 1.7,
+          "p95TableCoreMs": 1.8,
+          "medianReactVirtualMs": 5.1,
+          "p95ReactVirtualMs": 5.5,
+          "medianBrowserPaintMs": 7.3,
+          "p95BrowserPaintMs": 9.3,
+          "rawPaintMs": [
+            15.3,
+            14.6,
+            12.8
+          ],
+          "rawCommitMs": [
+            6,
+            7.3,
+            6.3
+          ],
+          "rawTableCoreMs": [
+            1.7,
+            1.8,
+            1.2
+          ],
+          "rawReactVirtualMs": [
+            4.3,
+            5.5,
+            5.1
+          ],
+          "rawBrowserPaintMs": [
+            9.3,
+            7.3,
+            6.5
+          ],
+          "verifiedRowCount": 23,
+          "verifiedFirstRowId": "region:NA",
+          "verifiedDomRows": 23
+        },
+        "group_expand_level2": {
+          "runs": 3,
+          "medianPaintMs": 15.5,
+          "p95PaintMs": 16.6,
+          "medianCommitMs": 4.8,
+          "p95CommitMs": 5.8,
+          "medianRowModelMs": 0,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 0.1,
+          "p95TableCoreMs": 0.2,
+          "medianReactVirtualMs": 4.7,
+          "p95ReactVirtualMs": 5.6,
+          "medianBrowserPaintMs": 10.7,
+          "p95BrowserPaintMs": 13.1,
+          "rawPaintMs": [
+            16.6,
+            15.5,
+            15.4
+          ],
+          "rawCommitMs": [
+            3.5,
+            4.8,
+            5.8
+          ],
+          "rawTableCoreMs": [
+            0,
+            0.1,
+            0.2
+          ],
+          "rawReactVirtualMs": [
+            3.5,
+            4.7,
+            5.6
+          ],
+          "rawBrowserPaintMs": [
+            13.1,
+            10.7,
+            9.6
+          ],
+          "verifiedRowCount": 275,
+          "verifiedFirstRowId": "region:NA",
+          "verifiedDomRows": 26
+        },
+        "group_collapse_level0": {
+          "runs": 3,
+          "medianPaintMs": 12.4,
+          "p95PaintMs": 13.2,
+          "medianCommitMs": 2.5,
+          "p95CommitMs": 3,
+          "medianRowModelMs": 0.1,
+          "medianCellEvalMs": 0,
+          "medianTableCoreMs": 0.1,
+          "p95TableCoreMs": 0.1,
+          "medianReactVirtualMs": 2.4,
+          "p95ReactVirtualMs": 2.9,
+          "medianBrowserPaintMs": 9.4,
+          "p95BrowserPaintMs": 10.8,
+          "rawPaintMs": [
+            12.4,
+            13.2,
+            5.8
+          ],
+          "rawCommitMs": [
+            3,
+            2.4,
+            2.5
+          ],
+          "rawTableCoreMs": [
+            0.1,
+            0.1,
+            0.1
+          ],
+          "rawReactVirtualMs": [
+            2.9,
+            2.3,
+            2.4
+          ],
+          "rawBrowserPaintMs": [
+            9.4,
+            10.8,
+            3.3
+          ],
+          "verifiedRowCount": 5,
+          "verifiedFirstRowId": "region:NA",
+          "verifiedDomRows": 5
+        }
+      }
+    }
+  }
+}
