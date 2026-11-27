@@ -33,6 +33,8 @@ export function createFacetedRowModel<
         table.atoms.columnFilters?.get(),
         table.atoms.globalFilter?.get(),
         table.getFilteredRowModel(),
+        table.options.filterFromLeafRows,
+        table.options.maxLeafRowFilterDepth,
       ],
       fn: (preRowModel, columnFilters, globalFilter) =>
         _createFacetedRowModel(

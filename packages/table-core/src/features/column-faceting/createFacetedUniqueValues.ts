@@ -28,24 +28,31 @@ export function createFacetedUniqueValues<
       table,
       fnName: 'table.getFacetedUniqueValues',
       memoDeps: () => {
-        if (columnId === '__global__') {
-          return [
-            callMemoOrStaticFn(
+        const isGlobal = columnId === '__global__'
+        const column = isGlobal ? undefined : table.getColumn(columnId)
+        const flatRows = isGlobal
+          ? callMemoOrStaticFn(
               table,
               'getGlobalFacetedRowModel',
               table_getGlobalFacetedRowModel,
-            ).flatRows,
-          ]
-        }
-        const column = table.getColumn(columnId)
-        if (!column) return [table.getPreFilteredRowModel().flatRows]
+            ).flatRows
+          : column
+            ? callMemoOrStaticFn(
+                column,
+                'getFacetedRowModel',
+                column_getFacetedRowModel,
+                table,
+              ).flatRows
+            : table.getPreFilteredRowModel().flatRows
+
         return [
-          callMemoOrStaticFn(
-            column,
-            'getFacetedRowModel',
-            column_getFacetedRowModel,
-            table,
-          ).flatRows,
+          flatRows,
+          table.options.columns,
+          table.options.defaultColumn,
+          isGlobal ? table.options.enableGlobalFilter : undefined,
+          isGlobal ? table.options.enableFilters : undefined,
+          isGlobal ? table.options.getColumnCanGlobalFilter : undefined,
+          isGlobal ? table.getAllLeafColumns() : undefined,
         ]
       },
       fn: (flatRows) => _createFacetedUniqueValues(table, columnId, flatRows),

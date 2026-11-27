@@ -1,9 +1,14 @@
 import {
   copyInstancePropertiesWithoutMemos,
-  skipFirstRun,
+  makeObjectMap,
   tableMemo,
 } from '../../utils'
 import { autoResetPageIndex } from '../../core/featureStubs'
+import {
+  createRowModelRevision,
+  getRowModelRevision,
+  setRowModelRevision,
+} from '../../core/internalCache'
 import { column_getCanSort, column_getSortFn } from './rowSortingFeature.utils'
 import type { Column_Internal } from '../../types/Column'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -27,20 +32,72 @@ import type { RowData } from '../../types/type-utils'
  */
 export function createSortedRowModel<
   TFeatures extends TableFeatures,
-  TData extends RowData,
+  TData extends RowData = any,
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
+    let hasRun = false
+    let pendingAutoReset = false
+    let outputRevision = 0
+    let prevUpstreamKey: unknown
+    let prevSorting: unknown
+    let prevEnableSorting: unknown
+
     return tableMemo({
       feature: 'rowSortingFeature',
       table,
       fnName: 'table.getSortedRowModel',
-      memoDeps: () => [
-        table.atoms.sorting?.get(),
-        table.getPreSortedRowModel(),
-      ],
-      fn: () => _createSortedRowModel(table),
-      onAfterUpdate: skipFirstRun(() => autoResetPageIndex(table)),
+      memoDeps: () => {
+        const sorting = table.atoms.sorting?.get()
+        const hasSorting = Boolean(sorting?.length)
+        return [
+          sorting,
+          table.getPreSortedRowModel(),
+          hasSorting ? table.options.columns : undefined,
+          hasSorting ? table.options.defaultColumn : undefined,
+          hasSorting ? table.options.enableSorting : undefined,
+        ]
+      },
+      fn: (
+        sorting,
+        preSortedRowModel,
+        _columns,
+        _defaultColumn,
+        enableSorting,
+      ) => {
+        const upstreamKey =
+          getRowModelRevision(preSortedRowModel) ?? preSortedRowModel
+        const rowInputsChanged =
+          hasRun &&
+          (sorting !== prevSorting ||
+            upstreamKey !== prevUpstreamKey ||
+            enableSorting !== prevEnableSorting)
+
+        const rowModel = _createSortedRowModel(table)
+
+        prevSorting = sorting
+        prevUpstreamKey = upstreamKey
+        prevEnableSorting = enableSorting
+        hasRun = true
+
+        if (rowModel !== preSortedRowModel) {
+          if (!outputRevision || rowInputsChanged) {
+            outputRevision = createRowModelRevision(rowModel)
+          } else {
+            setRowModelRevision(rowModel, outputRevision)
+          }
+        }
+        if (rowInputsChanged) {
+          pendingAutoReset = true
+        }
+        return rowModel
+      },
+      onAfterUpdate: () => {
+        if (pendingAutoReset) {
+          pendingAutoReset = false
+          autoResetPageIndex(table)
+        }
+      },
     })
   }
 }
@@ -57,6 +114,7 @@ function _createSortedRowModel<
   }
 
   const sortedFlatRows: Array<Row<TFeatures, TData>> = []
+  let sortedRowsById: Record<string, Row<TFeatures, TData>> | undefined
 
   // Filter out sortings that correspond to non existing columns
   const availableSorting = sorting.filter((sort) => {
@@ -178,6 +236,13 @@ function _createSortedRowModel<
           cloned.subRows = sortedSubRows.rows
           sortedData[i] = cloned
           sortedFlatRows[flatIndex] = cloned
+          if (!sortedRowsById) {
+            sortedRowsById = Object.assign(
+              makeObjectMap<Row<TFeatures, TData>>(),
+              preSortedRowModel.rowsById,
+            )
+          }
+          sortedRowsById[cloned.id] = cloned
           changed = true
         }
       }
@@ -189,6 +254,6 @@ function _createSortedRowModel<
   return {
     rows: sortData(preSortedRowModel.rows).rows,
     flatRows: sortedFlatRows,
-    rowsById: preSortedRowModel.rowsById,
+    rowsById: sortedRowsById ?? preSortedRowModel.rowsById,
   }
 }

@@ -28,24 +28,31 @@ export function createFacetedMinMaxValues<
       fn: (flatRows) => _createFacetedMinMaxValues(table, columnId, flatRows),
       fnName: 'table.getFacetedMinMaxValues',
       memoDeps: () => {
-        if (columnId === '__global__') {
-          return [
-            callMemoOrStaticFn(
+        const isGlobal = columnId === '__global__'
+        const column = isGlobal ? undefined : table.getColumn(columnId)
+        const flatRows = isGlobal
+          ? callMemoOrStaticFn(
               table,
               'getGlobalFacetedRowModel',
               table_getGlobalFacetedRowModel,
-            ).flatRows,
-          ]
-        }
-        const column = table.getColumn(columnId)
-        if (!column) return [table.getPreFilteredRowModel().flatRows]
+            ).flatRows
+          : column
+            ? callMemoOrStaticFn(
+                column,
+                'getFacetedRowModel',
+                column_getFacetedRowModel,
+                table,
+              ).flatRows
+            : table.getPreFilteredRowModel().flatRows
+
         return [
-          callMemoOrStaticFn(
-            column,
-            'getFacetedRowModel',
-            column_getFacetedRowModel,
-            table,
-          ).flatRows,
+          flatRows,
+          table.options.columns,
+          table.options.defaultColumn,
+          isGlobal ? table.options.enableGlobalFilter : undefined,
+          isGlobal ? table.options.enableFilters : undefined,
+          isGlobal ? table.options.getColumnCanGlobalFilter : undefined,
+          isGlobal ? table.getAllLeafColumns() : undefined,
         ]
       },
       table,
@@ -79,7 +86,9 @@ function _createFacetedMinMaxValues<
 
   for (let i = 0; i < flatRows.length; i++) {
     for (let c = 0; c < columnIds.length; c++) {
-      const value = Number(flatRows[i]!.getValue(columnIds[c]!))
+      const raw = flatRows[i]!.getValue(columnIds[c]!)
+      if (typeof raw === 'symbol') continue
+      const value = Number(raw)
       if (Number.isNaN(value)) continue
       foundAny = true
       if (value < facetedMinValue) facetedMinValue = value

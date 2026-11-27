@@ -1,6 +1,7 @@
 import { flattenBy, hasOwn, makeObjectMap } from '../../utils'
 import { constructCell } from '../cells/constructCell'
 import { expandRowModel } from '../featureStubs'
+import { getTableColumnsVersion } from '../internalCache'
 import type { Table_Internal } from '../../types/Table'
 import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -49,6 +50,20 @@ export function table_getRowsInDisplayOrder<
   return rows
 }
 
+function syncRowValueCaches<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(row: Row<TFeatures, TData>) {
+  const columnsVersion = getTableColumnsVersion(row.table)
+  if (row._valuesCacheVersion !== columnsVersion) {
+    if (row._valuesCacheVersion !== undefined) {
+      row._valuesCache = makeObjectMap()
+      row._uniqueValuesCache = makeObjectMap()
+    }
+    row._valuesCacheVersion = columnsVersion
+  }
+}
+
 /**
  * Reads and caches this row's value for a column.
  *
@@ -64,6 +79,8 @@ export function row_getValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, columnId: string) {
+  syncRowValueCaches(row)
+
   if (hasOwn(row._valuesCache, columnId)) {
     return row._valuesCache[columnId]
   }
@@ -94,6 +111,8 @@ export function row_getUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, columnId: string) {
+  syncRowValueCaches(row)
+
   if (hasOwn(row._uniqueValuesCache, columnId)) {
     return row._uniqueValuesCache[columnId]
   }

@@ -4,6 +4,7 @@ import {
   makeObjectMap,
   makeStateUpdater,
 } from '../../utils'
+import { getTableColumnsVersion } from '../../core/internalCache'
 import { orderColumns } from '../column-ordering/columnOrderingFeature.utils'
 import {
   cell_getIsGrouped,
@@ -20,6 +21,7 @@ import {
   table_setGrouping,
 } from './columnGroupingFeature.utils'
 import type { TableFeature } from '../../types/TableFeatures'
+import type { Row_ColumnGrouping } from './columnGroupingFeature.types'
 
 /**
  * Feature that adds column grouping state and grouped row APIs.
@@ -82,7 +84,9 @@ export const columnGroupingFeature: TableFeature = {
   },
 
   initRowInstanceData: (row) => {
-    ;(row as any)._groupingValuesCache = makeObjectMap()
+    const groupingRow = row as typeof row & Partial<Row_ColumnGrouping>
+    groupingRow._groupingValuesCache = makeObjectMap()
+    groupingRow._groupingValuesCacheVersion = getTableColumnsVersion(row.table)
   },
 
   constructTableAPIs: (table) => {

@@ -8,12 +8,13 @@
 - [x] **PR-0 (Lab Harness Commit)**: Commit deterministic 10k/100k microbenchmark suite (`benchmarks/lab/`) + differential oracle fuzzer (`packages/table-core/tests/lab/`) + locked `BASELINE.md` / `HOURLY_BRIEF.md`
 
 ## Phase 2: P0 Correctness, Cache Consistency & Catastrophic Perf Fixes
-- [ ] **PR-1 (`memo` & core row cache consistency + `rowsById`/grouping guards)**:
-  - `utils.ts`: Fix `memo()` (`NaN` thrashing via `Object.is`, initial `deps = undefined` so `memoDeps: () => []` runs, throw-safe `deps = newDeps` after `fn` succeeds), `callMemoOrStaticFn` nullish fallthrough, and wire `tableMemo` `debugCache` + `logTime` cache label.
-  - `core/rows/`: Column-generation cache invalidation (`_valuesCacheColumns`) for `_valuesCache` & `_uniqueValuesCache` when `options.columns` changes with stable `data`.
-  - `row-sorting`: Copy-on-write `sortedRowsById` when nested `subRows` clone parents; add gated `options.columns` / `enableSorting` to `memoDeps` with `autoReset`-safe `onAfterUpdate`.
-  - `column-grouping`: Guard missing column in grouped row `getValue()` & `row_getGroupingValue()`, fix undefined `_groupingValuesCache` dropping `getGroupingValue`, invalidate `_groupingValuesCache` on column changes.
-  - `column-filtering`: Complete gated `memoDeps` (`columns`, `filterFromLeafRows`, `maxLeafRowFilterDepth`, `globalFilterFn`, `enableGlobalFilter`, `enableFilters`, `getColumnCanGlobalFilter`) with `autoReset`-safe `onAfterUpdate`.
+- [x] **PR-1 (`memo` & core row cache consistency + `rowsById`/grouping immutability + 5 surprise red-team fixes)**:
+  - `utils.ts`: Fixed `memo()` (`NaN` via `Object.is`, initial `deps = undefined` for 0-dep `[]`, throw-safe & re-entrancy-safe assignment order), `callMemoOrStaticFn` nullish fallthrough with `this` binding, `tableMemo` `debugCache` + `runCount`, and `copyInstancePropertiesWithoutMemos` omitting `_aggregationValuesCache`.
+  - `core/internalCache.ts` (internal-only, zero public export creep): WeakMap causal row-model revisions (fixing same-tick microtask `autoReset` race & chained inline-`columns` cascade) + `untrack`-backed `getTableColumnsVersion` (tracking `columns` + `defaultColumn` with 0 `optionsStore` subscriptions).
+  - `core/rows/` & `core/columns/`: Column-generation cache invalidation (`_valuesCacheVersion`) for `_valuesCache` & `_uniqueValuesCache`; `defaultColumn` added to `coreColumnsFeature`.
+  - `row-sorting`: Copy-on-write `sortedRowsById` when nested `subRows` clone parents; synchronous causal `autoReset` + gated `columns`/`defaultColumn`/`enableSorting`; `TData extends RowData = any`.
+  - `column-grouping`: Eliminated in-place core/filtered row mutation (fixes Bug #7 crash + `seed=3001`/`seed=6001`); `this`-bound grouped `getValue` + missing-column guard; `_groupingValuesCacheVersion` sync & undefined-cache fallback.
+  - `column-filtering` & `column-faceting`: Gated `memoDeps` incl. `groupedColumnMode: 'remove'` (`getAllLeafColumns()`), `filterFromLeafRows`/`maxLeafRowFilterDepth` on `createFacetedRowModel`, `Symbol` guard in `createFacetedMinMaxValues`.
 - [ ] **PR-2 (`global-filtering` 2M-Cell allocation storm fix)**:
   - `globalFilteringFeature.ts`: Replace `row.getAllCellsByColumnId()[column.id]?.getValue()` in default `getColumnCanGlobalFilter` with `if (!column.accessorFn) return false` + direct `rows[i]!.getValue(column.id)` loop (1000x faster, eliminates >250 MB heap spike on 100k rows, shrinks bundle).
 - [ ] **PR-3 (`column-pinning` P0 crash fix + O(1) pinning & visible cells speedup)**:

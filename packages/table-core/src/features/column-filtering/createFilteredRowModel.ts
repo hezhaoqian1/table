@@ -1,10 +1,15 @@
-import { makeObjectMap, skipFirstRun, tableMemo } from '../../utils'
+import { makeObjectMap, tableMemo } from '../../utils'
 import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
   autoResetPageIndex,
   getCanGlobalFilter,
   getGlobalFilterFn,
 } from '../../core/featureStubs'
+import {
+  createRowModelRevision,
+  getRowModelRevision,
+  setRowModelRevision,
+} from '../../core/internalCache'
 import { filterRows } from './filterRowsUtils'
 import { column_getFilterFn } from './columnFilteringFeature.utils'
 import type { RowData } from '../../types/type-utils'
@@ -35,17 +40,99 @@ export function createFilteredRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
+    let hasRun = false
+    let pendingAutoReset = false
+    let outputRevision = 0
+    let prevUpstreamKey: unknown
+    let prevColumnFilters: unknown
+    let prevGlobalFilter: unknown
+    let prevFilterFromLeafRows: unknown
+    let prevMaxLeafRowFilterDepth: unknown
+    let prevEnableGlobalFilter: unknown
+    let prevEnableFilters: unknown
+
     return tableMemo({
       feature: 'columnFilteringFeature',
       table,
       fnName: 'table.getFilteredRowModel',
-      memoDeps: () => [
-        table.getPreFilteredRowModel(),
-        table.atoms.columnFilters?.get(),
-        table.atoms.globalFilter?.get(),
-      ],
-      fn: () => _createFilteredRowModel(table),
-      onAfterUpdate: skipFirstRun(() => autoResetPageIndex(table)),
+      memoDeps: () => {
+        const preFilteredRowModel = table.getPreFilteredRowModel()
+        const columnFilters = table.atoms.columnFilters?.get()
+        const globalFilter = table.atoms.globalFilter?.get()
+        const hasGlobalFilter =
+          globalFilter !== undefined &&
+          globalFilter !== null &&
+          globalFilter !== ''
+        const hasFilters = Boolean(columnFilters?.length || hasGlobalFilter)
+
+        return [
+          preFilteredRowModel,
+          columnFilters,
+          globalFilter,
+          hasFilters ? table.options.columns : undefined,
+          hasFilters ? table.options.defaultColumn : undefined,
+          hasFilters ? table.options.filterFromLeafRows : undefined,
+          hasFilters ? table.options.maxLeafRowFilterDepth : undefined,
+          hasGlobalFilter ? table.options.globalFilterFn : undefined,
+          hasGlobalFilter ? table.options.enableGlobalFilter : undefined,
+          hasGlobalFilter ? table.options.enableFilters : undefined,
+          hasGlobalFilter ? table.options.getColumnCanGlobalFilter : undefined,
+          hasGlobalFilter ? table.getAllLeafColumns() : undefined,
+        ]
+      },
+      fn: (
+        preFilteredRowModel,
+        columnFilters,
+        globalFilter,
+        _columns,
+        _defaultColumn,
+        filterFromLeafRows,
+        maxLeafRowFilterDepth,
+        _globalFilterFn,
+        enableGlobalFilter,
+        enableFilters,
+      ) => {
+        const upstreamKey =
+          getRowModelRevision(preFilteredRowModel) ?? preFilteredRowModel
+        const rowInputsChanged =
+          hasRun &&
+          (upstreamKey !== prevUpstreamKey ||
+            columnFilters !== prevColumnFilters ||
+            !Object.is(globalFilter, prevGlobalFilter) ||
+            filterFromLeafRows !== prevFilterFromLeafRows ||
+            !Object.is(maxLeafRowFilterDepth, prevMaxLeafRowFilterDepth) ||
+            enableGlobalFilter !== prevEnableGlobalFilter ||
+            enableFilters !== prevEnableFilters)
+
+        const rowModel = _createFilteredRowModel(table)
+
+        prevUpstreamKey = upstreamKey
+        prevColumnFilters = columnFilters
+        prevGlobalFilter = globalFilter
+        prevFilterFromLeafRows = filterFromLeafRows
+        prevMaxLeafRowFilterDepth = maxLeafRowFilterDepth
+        prevEnableGlobalFilter = enableGlobalFilter
+        prevEnableFilters = enableFilters
+        hasRun = true
+
+        if (rowModel !== preFilteredRowModel) {
+          if (!outputRevision || rowInputsChanged) {
+            outputRevision = createRowModelRevision(rowModel)
+          } else {
+            setRowModelRevision(rowModel, outputRevision)
+          }
+        }
+        if (rowInputsChanged) {
+          pendingAutoReset = true
+        }
+        return rowModel
+      },
+      onAfterUpdate: () => {
+        if (pendingAutoReset) {
+          pendingAutoReset = false
+          autoResetPageIndex(table)
+        }
+      },
     })
   }
 }

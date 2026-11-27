@@ -64,7 +64,11 @@ export function copyInstancePropertiesWithoutMemos<
 
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]!
-    if (!key.startsWith('_memo_') && key !== '_cellsCache') {
+    if (
+      !key.startsWith('_memo_') &&
+      key !== '_cellsCache' &&
+      key !== '_aggregationValuesCache'
+    ) {
       targetRecord[key] = source[key]
     }
   }
@@ -306,7 +310,7 @@ export const memo = <TDeps extends ReadonlyArray<any>, TDepArgs, TResult>({
 }: MemoOptions<TDeps, TDepArgs, TResult>): ((
   depArgs?: TDepArgs,
 ) => TResult) => {
-  let deps: Array<any> | undefined = []
+  let deps: Array<any> | undefined
   let result: TResult | undefined
 
   const memoizedFn = (depArgs?: TDepArgs): TResult => {
@@ -315,7 +319,7 @@ export const memo = <TDeps extends ReadonlyArray<any>, TDepArgs, TResult>({
     let depsChanged = !newDeps || newDeps.length !== deps?.length
     if (!depsChanged && newDeps) {
       for (let i = 0; i < newDeps.length; i++) {
-        if (newDeps[i] !== deps![i]) {
+        if (!Object.is(newDeps[i], deps![i])) {
           depsChanged = true
           break
         }
@@ -327,10 +331,10 @@ export const memo = <TDeps extends ReadonlyArray<any>, TDepArgs, TResult>({
       return result!
     }
 
-    deps = newDeps
-
     onBeforeUpdate?.()
-    result = fn(...(newDeps ?? ([] as any)))
+    const nextResult = fn(...(newDeps ?? ([] as any)))
+    deps = newDeps
+    result = nextResult
     onAfterUpdate?.(result)
 
     return result
@@ -425,16 +429,18 @@ export function tableMemo<
       : false
 
     debug = debugAll || debugByParent || debugByFeature
+    debugCache = table.options.debugCache
   }
 
   function logTime(time: number, depsChanged: boolean) {
-    const runType =
-      runCount === 0
+    const runType = !depsChanged
+      ? '(cache)'
+      : runCount === 0
         ? '(1st run)'
-        : depsChanged
-          ? '(rerun #' + runCount + ')'
-          : '(cache)'
-    runCount++
+        : '(rerun #' + runCount + ')'
+    if (depsChanged) {
+      runCount++
+    }
 
     console.groupCollapsed(
       `%c⏱ ${pad(`${time.toFixed(1)} ms`, 12)} %c${runType}%c ${fnName}%c ${objectId ? `(${fnName.split('.')[0]}Id: ${objectId})` : ''}`,
@@ -637,7 +643,8 @@ export function callMemoOrStaticFn<
   staticFn: (obj: TObject, ...args: TArgs) => TReturn,
   ...args: TArgs
 ): TReturn {
-  return (
-    (obj[fnKey] as Function | undefined)?.(...args) ?? staticFn(obj, ...args)
-  )
+  const fn = obj[fnKey]
+  return typeof fn === 'function'
+    ? (fn as (...callArgs: TArgs) => TReturn).apply(obj, args)
+    : staticFn(obj, ...args)
 }

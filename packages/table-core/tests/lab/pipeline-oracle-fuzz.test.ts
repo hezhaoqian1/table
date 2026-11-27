@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
   aggregationFns,
+  callMemoOrStaticFn,
   cloneState,
   columnFacetingFeature,
   columnFilteringFeature,
@@ -9,6 +10,7 @@ import {
   columnPinningFeature,
   columnVisibilityFeature,
   constructTable,
+  coreFeatures,
   createColumnHelper,
   createCoreRowModel,
   createExpandedRowModel,
@@ -21,6 +23,7 @@ import {
   createSortedRowModel,
   filterFns,
   globalFilteringFeature,
+  memo,
   rowAggregationFeature,
   rowExpandingFeature,
   rowPaginationFeature,
@@ -29,7 +32,12 @@ import {
   rowSortingFeature,
   sortFns,
 } from '../../src'
+import { storeReactivityBindings } from '../../src/store-reactivity-bindings'
 import { testFeatures } from '../fixtures/features'
+import type {
+  TableAtomOptions,
+  TableReactivityBindings,
+} from '../../src/reactivity'
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -1235,18 +1243,20 @@ describe('differential oracle fuzz: baseline-passing state pipeline vs fresh ora
 })
 
 // ---------------------------------------------------------------------------
-// 2. Full-Spectrum & Strict rowsById Differential Fuzzers (Baseline Bugs)
-//    Marked `it.fails` on untouched main to prove the bugs exist without
-//    weakening assertions or using `.skip`. Flipped to `it()` as PR-1 / PR-5 /
-//    PR-6 land.
+// 2. Full-Spectrum & Strict rowsById Differential Fuzzers
+//    Seeds fixed by PR-1 now run as `it()`; remaining baseline bugs stay
+//    `it.fails()` without weakening assertions or using `.skip`, and will
+//    flip to `it()` as PR-6 / PR-7 land.
 // ---------------------------------------------------------------------------
 
-describe('differential oracle fuzz: full-spectrum & strict rowsById (known baseline bugs)', () => {
-  const flatReproSeeds = [1001, 1002, 1003, 1004, 1005] as const
-  const treeReproSeeds = [2001, 2002, 2003, 2004, 2005] as const
+describe('differential oracle fuzz: full-spectrum & strict rowsById', () => {
+  const flatPassingSeeds = [1003, 1005] as const
+  const flatRemainingBugSeeds = [1001, 1002, 1004] as const
+  const treePassingSeeds = [2003, 2005] as const
+  const treeRemainingBugSeeds = [2001, 2002, 2004] as const
 
-  // Baseline bugs (PR-1 / PR-5 / PR-6): flip to it.each() once all 8 baseline bugs are fixed.
-  it.fails.each(flatReproSeeds)(
+  // Fixed in PR-1 (rowsById desync, stale _valuesCache, filterFromLeafRows, nonexistent-col grouping, global facet columns dep)
+  it.each(flatPassingSeeds)(
     'flat table full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
     (seed) => {
       runDifferentialFuzzSeed({
@@ -1260,8 +1270,38 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById (known basel
     },
   )
 
-  // Baseline bugs (PR-1 / PR-5 / PR-6): flip to it.each() once all 8 baseline bugs are fixed.
-  it.fails.each(treeReproSeeds)(
+  // Remaining baseline bugs (PR-6 / PR-7: keepPinnedRows / rowPinning / expanded deps): flip to it.each() once fixed.
+  it.fails.each(flatRemainingBugSeeds)(
+    'flat table full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
+    (seed) => {
+      runDifferentialFuzzSeed({
+        seed,
+        steps: 45,
+        isTree: false,
+        allowedOps: ALL_OPS,
+        strictRowsById: true,
+        allowNonexistentGrouping: true,
+      })
+    },
+  )
+
+  // Fixed in PR-1 (rowsById desync, stale _valuesCache, filterFromLeafRows, nonexistent-col grouping, global facet columns dep)
+  it.each(treePassingSeeds)(
+    'irregular subRows tree full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
+    (seed) => {
+      runDifferentialFuzzSeed({
+        seed,
+        steps: 45,
+        isTree: true,
+        allowedOps: ALL_OPS,
+        strictRowsById: true,
+        allowNonexistentGrouping: true,
+      })
+    },
+  )
+
+  // Remaining baseline bugs (PR-6 / PR-7: keepPinnedRows / rowPinning / expanded deps): flip to it.each() once fixed.
+  it.fails.each(treeRemainingBugSeeds)(
     'irregular subRows tree full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
     (seed) => {
       runDifferentialFuzzSeed({
@@ -1290,8 +1330,8 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById (known basel
     'rowSelection',
   ]
 
-  // Baseline bug (PR-1 / PR-5): nonexistent-column grouping leaves stale parentId on previously grouped rows.
-  it.fails(
+  // Fixed in PR-1 (nonexistent-column grouping reset + strict rowsById + unmutated core rows)
+  it(
     'flat table pure state transitions with nonexistent-col grouping & strict rowsById (seed=3001)',
     () => {
       runDifferentialFuzzSeed({
@@ -1305,7 +1345,7 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById (known basel
     },
   )
 
-  // Baseline bug (PR-1): createSortedRowModel leaves rowsById pointing to uncloned preSorted parent rows.
+  // Remaining baseline bug (PR-6: rowPinning + expanded on tree rows): flip to it() once PR-6 lands.
   it.fails(
     'irregular subRows tree pure state transitions with strict rowsById (seed=3002)',
     () => {
@@ -1336,8 +1376,8 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById (known basel
     'paginateExpandedRows',
   ]
 
-  // Baseline bug #7 (PR-1 / PR-6): rowPinning + grouping + filtering crashes in table_getRow via stale mutated coreRow.parentId.
-  it.fails(
+  // Fixed in PR-1 (Red-Team #4: createGroupedRowModel no longer mutates coreRow.parentId in-place)
+  it(
     'flat table pure state transitions with rowPinning + grouping + filtering (seed=6001)',
     () => {
       runDifferentialFuzzSeed({
@@ -1368,14 +1408,14 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById (known basel
 })
 
 // ---------------------------------------------------------------------------
-// 3. Minimal Focused Invariant Probes (each isolates 1 untouched baseline bug)
-//    All 6 are marked `it.fails` so PR-0 stays 100% green while proving each
-//    bug exists on baseline. Each probe names the exact PR that flips it to it().
+// 3. Minimal Focused Invariant Probes (isolating each individual cache boundary)
+//    5 probes fixed by PR-1 now run as `it()`; the remaining 3 rowPinning
+//    probes stay `it.fails()` until PR-6 lands.
 // ---------------------------------------------------------------------------
 
-describe('minimal cache-coherence & row-model consistency probes (known baseline bugs)', () => {
-  // Baseline bug: flip to it() in PR-1 (createSortedRowModel rowsById desync on cloned parent rows)
-  it.fails(
+describe('minimal cache-coherence & row-model consistency probes', () => {
+  // Fixed in PR-1 (createSortedRowModel rowsById desync on cloned parent rows)
+  it(
     'getSortedRowModel().rowsById stays consistent with cloned parent rows when subRows reorder',
     () => {
     const data: Array<FuzzRow> = [
@@ -1435,8 +1475,8 @@ describe('minimal cache-coherence & row-model consistency probes (known baseline
     ])
   })
 
-  // Baseline bug: flip to it() in PR-5 (row._valuesCache stale read on columns accessorFn update)
-  it.fails(
+  // Fixed in PR-1 (row._valuesCache stale read on columns accessorFn update)
+  it(
     'updating columns accessorFn via setOptions invalidates row._valuesCache and derived models',
     () => {
     const data = generateFlatDataset(4001, 6)
@@ -1476,8 +1516,8 @@ describe('minimal cache-coherence & row-model consistency probes (known baseline
     )
   })
 
-  // Baseline bug: flip to it() in PR-5 (createFilteredRowModel missing filterFromLeafRows dep)
-  it.fails(
+  // Fixed in PR-1 (createFilteredRowModel missing filterFromLeafRows dep)
+  it(
     'toggling filterFromLeafRows via setOptions recomputes getFilteredRowModel()',
     () => {
     const data: Array<FuzzRow> = [
@@ -1553,8 +1593,8 @@ describe('minimal cache-coherence & row-model consistency probes (known baseline
     expect(table.getBottomRows().map((r) => r.id)).toEqual([])
   })
 
-  // Baseline bug: flip to it() in PR-1 / PR-5 (createGroupedRowModel does not reset parentId when grouping has only nonexistent columns)
-  it.fails(
+  // Fixed in PR-1 (createGroupedRowModel now resets parentId when grouping has only nonexistent columns)
+  it(
     'switching grouping to a non-existent column resets prior grouped row depths and parentIds',
     () => {
     const data = generateFlatDataset(4003, 6)
@@ -1601,8 +1641,8 @@ describe('minimal cache-coherence & row-model consistency probes (known baseline
     )
   })
 
-  // Baseline bug: flip to it() in PR-5 (createFacetedUniqueValues/MinMaxValues missing columns dep for global context)
-  it.fails(
+  // Fixed in PR-1 (createFacetedUniqueValues/MinMaxValues now track columns dep for global context)
+  it(
     'updating columns via setOptions recomputes getGlobalFacetedUniqueValues() and getGlobalFacetedMinMaxValues()',
     () => {
     const data = generateFlatDataset(4004, 8)
@@ -1641,8 +1681,8 @@ describe('minimal cache-coherence & row-model consistency probes (known baseline
     ).toEqual(canonicalizeValue(oracle.getGlobalFacetedMinMaxValues()))
   })
 
-  // Baseline bug #7: flip to it() in PR-1 / PR-6 (grouping mutates coreRow.parentId in-place, causing getTopRows/getBottomRows to throw in table_getRow once that row is filtered out)
-  it.fails(
+  // Fixed in PR-1 (Red-Team #4: createGroupedRowModel no longer mutates coreRow.parentId in-place)
+  it(
     'getTopRows() does not throw when a previously grouped pinned row is filtered out under keepPinnedRows: true',
     () => {
       const data: Array<FuzzRow> = [
@@ -2175,5 +2215,844 @@ describe('strict TypeScript type-level regressions', () => {
 
     // Runtime smoke check so test executes cleanly
     expect(table.getRowModel().rows.length).toBe(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 7. PR-1 Core Utility & Grouped-Row Correctness Regressions
+// ---------------------------------------------------------------------------
+
+describe('PR-1 core utility & grouped-row correctness regressions', () => {
+  it('memo() treats NaN deps as equal via Object.is and distinguishes -0 from +0', () => {
+    let depValue = Number.NaN
+    let runs = 0
+
+    const fn = memo({
+      memoDeps: (): [number, string] => [depValue, 'stable'],
+      fn: (val, tag) => {
+        runs++
+        return `${Object.is(val, -0) ? '-0' : String(val)}:${tag}:${runs}`
+      },
+    })
+
+    expect(fn()).toBe('NaN:stable:1')
+    expect(fn()).toBe('NaN:stable:1')
+    expect(runs).toBe(1)
+
+    depValue = -0
+    expect(fn()).toBe('-0:stable:2')
+    expect(fn()).toBe('-0:stable:2')
+    expect(runs).toBe(2)
+
+    depValue = 0
+    expect(fn()).toBe('0:stable:3')
+    expect(fn()).toBe('0:stable:3')
+    expect(runs).toBe(3)
+  })
+
+  it('memo() executes fn on first run when memoDeps returns an empty 0-dep tuple', () => {
+    let runs = 0
+    const fn = memo({
+      memoDeps: (): [] => [],
+      fn: () => {
+        runs++
+        return 'zero-dep-value'
+      },
+    })
+
+    expect(fn()).toBe('zero-dep-value')
+    expect(runs).toBe(1)
+    expect(fn()).toBe('zero-dep-value')
+    expect(runs).toBe(1)
+  })
+
+  it('memo() is throw-safe and never poisons cached deps/result on initial or subsequent failure', () => {
+    let key = 'initial'
+    let shouldThrow = true
+    let runs = 0
+
+    const fn = memo({
+      memoDeps: (): [string] => [key],
+      fn: (k) => {
+        runs++
+        if (shouldThrow) {
+          throw new Error(`boom:${k}`)
+        }
+        return `ok:${k}:${runs}`
+      },
+    })
+
+    // First-run throw must not cache undefined or lock in deps
+    expect(() => fn()).toThrow('boom:initial')
+    expect(runs).toBe(1)
+
+    shouldThrow = false
+    expect(fn()).toBe('ok:initial:2')
+    expect(fn()).toBe('ok:initial:2')
+    expect(runs).toBe(2)
+
+    // Subsequent throw on new dep must preserve previous valid cache and retry on next call
+    key = 'broken'
+    shouldThrow = true
+    expect(() => fn()).toThrow('boom:broken')
+    expect(runs).toBe(3)
+    expect(() => fn()).toThrow('boom:broken')
+    expect(runs).toBe(4)
+
+    // Returning to prior dep still hits intact cache
+    key = 'initial'
+    expect(fn()).toBe('ok:initial:2')
+    expect(runs).toBe(4)
+
+    // Once fixed, calling with 'broken' succeeds and caches cleanly
+    key = 'broken'
+    shouldThrow = false
+    expect(fn()).toBe('ok:broken:5')
+    expect(fn()).toBe('ok:broken:5')
+    expect(runs).toBe(5)
+  })
+
+  it('callMemoOrStaticFn does not double-call or fall back to staticFn on nullish/falsy returns', () => {
+    const cases: ReadonlyArray<unknown> = [undefined, null, false, 0, '']
+
+    for (const returnValue of cases) {
+      let instanceCalls = 0
+      let staticCalls = 0
+
+      const obj = {
+        tag: 'bound',
+        getVal(this: { tag: string }, arg: string): unknown {
+          instanceCalls++
+          expect(this.tag).toBe('bound')
+          expect(arg).toBe('payload')
+          return returnValue
+        },
+      }
+
+      const result = callMemoOrStaticFn(
+        obj,
+        'getVal',
+        (target, arg: string): unknown => {
+          staticCalls++
+          return `static:${target.tag}:${arg}`
+        },
+        'payload',
+      )
+
+      expect(result).toBe(returnValue)
+      expect(instanceCalls).toBe(1)
+      expect(staticCalls).toBe(0)
+    }
+
+    // Missing instance method cleanly delegates to staticFn once
+    let staticCalls = 0
+    const missingObj: Record<string, unknown> = { id: 'plain' }
+    const fallbackResult = callMemoOrStaticFn(
+      missingObj,
+      'getVal',
+      (target, suffix: string) => {
+        staticCalls++
+        return `${String(target.id)}:${suffix}`
+      },
+      'ok',
+    )
+    expect(fallbackResult).toBe('plain:ok')
+    expect(staticCalls).toBe(1)
+  })
+
+  it('groupedRow.getValue returns undefined without crashing for missing, display, or prototype-key columns', () => {
+    const data: Array<FuzzRow> = [
+      {
+        id: 'g-1',
+        name: 'Alice',
+        category: 'eng',
+        subCategory: 'tier1',
+        amount: 100,
+        score: 50,
+        createdAt: new Date(Date.UTC(2024, 0, 1)),
+        tags: ['alpha'],
+      },
+      {
+        id: 'g-2',
+        name: 'Bob',
+        category: 'eng',
+        subCategory: 'tier2',
+        amount: 200,
+        score: 75,
+        createdAt: new Date(Date.UTC(2024, 0, 2)),
+        tags: ['beta'],
+      },
+    ]
+
+    const columnsWithDisplay: Array<ColumnDef<FullFeatures, FuzzRow, unknown>> = [
+      ...makeColumnDefsVariant(0),
+      { id: 'actions', header: 'Actions' },
+    ]
+
+    const table = constructTable<FullFeatures, FuzzRow>({
+      features: fullFeatures,
+      data,
+      columns: columnsWithDisplay,
+      getRowId: (r) => r.id,
+      initialState: {
+        grouping: ['category'],
+      },
+    })
+
+    const groupedRow = table.getGroupedRowModel().rows[0]!
+    expect(groupedRow.getIsGrouped()).toBe(true)
+    expect(groupedRow.getValue('category')).toBe('eng')
+    expect(groupedRow.getValue('amount')).toBe(300)
+
+    // Missing column IDs, display columns, and prototype keys must never throw
+    expect(() => groupedRow.getValue('missingCol')).not.toThrow()
+    expect(groupedRow.getValue('missingCol')).toBeUndefined()
+    expect(() => groupedRow.getValue('actions')).not.toThrow()
+    expect(groupedRow.getValue('actions')).toBeUndefined()
+    for (const protoKey of PROTO_KEYS) {
+      expect(() => groupedRow.getValue(protoKey)).not.toThrow()
+      expect(groupedRow.getValue(protoKey)).toBeUndefined()
+    }
+  })
+
+  // -------------------------------------------------------------------------
+  // PR-1 Red-Team Audit Regression Tests (#1 - #5)
+  // -------------------------------------------------------------------------
+
+  async function flushMicrotasks() {
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  interface RedTeamRow {
+    id: string
+    name: string
+    category: string
+    subCategory: string
+    age: number
+    amount: number
+    subRows?: Array<RedTeamRow>
+  }
+
+  function makeRedTeamRows(count: number): Array<RedTeamRow> {
+    const categories = ['eng', 'eng', 'sales', 'ops', 'fin', 'hr'] as const
+    const subCategories = ['tier1', 'tier2'] as const
+    return Array.from({ length: count }, (_, i) => ({
+      id: String(i),
+      name: `User ${i}`,
+      category: categories[i % categories.length]!,
+      subCategory: subCategories[i % subCategories.length]!,
+      age: 20 + ((i * 7) % 45),
+      amount: (i + 1) * 10,
+    }))
+  }
+
+  function makeRedTeamColumns(): Array<
+    ColumnDef<FullFeatures, RedTeamRow, unknown>
+  > {
+    return [
+      {
+        id: 'name',
+        accessorKey: 'name',
+        header: 'Name',
+        sortFn: 'alphanumeric',
+        filterFn: 'includesString',
+        enableGlobalFilter: true,
+      },
+      {
+        id: 'category',
+        accessorKey: 'category',
+        header: 'Category',
+        sortFn: 'text',
+        filterFn: 'equalsString',
+        enableGlobalFilter: true,
+      },
+      {
+        id: 'subCategory',
+        accessorKey: 'subCategory',
+        header: 'SubCategory',
+        sortFn: 'text',
+        filterFn: 'equalsString',
+        enableGlobalFilter: true,
+      },
+      {
+        id: 'age',
+        accessorKey: 'age',
+        header: 'Age',
+        sortFn: 'basic',
+        aggregationFn: 'mean',
+      },
+      {
+        id: 'amount',
+        accessorKey: 'amount',
+        header: 'Amount',
+        sortFn: 'basic',
+        aggregationFn: 'sum',
+      },
+    ]
+  }
+
+  it('Red-Team #1: same-tick microtask onAfterUpdate race still fires autoResetPageIndex & autoResetExpanded', async () => {
+    const data = makeRedTeamRows(30)
+
+    // 1a. Same-tick sorting mutation after initial getRowModel()
+    const sortTable = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: makeRedTeamColumns(),
+      getRowId: (r) => r.id,
+      autoResetPageIndex: true,
+      autoResetExpanded: true,
+      initialState: {
+        pagination: { pageIndex: 0, pageSize: 10 },
+      },
+    })
+    sortTable.getRowModel() // Run #1 (schedules M1)
+    sortTable.setPageIndex(2)
+    sortTable.setSorting([{ id: 'age', desc: true }])
+    sortTable.getRowModel() // Run #2 in same tick (schedules M2)
+    await flushMicrotasks()
+    expect(sortTable.store.state.pagination.pageIndex).toBe(0)
+
+    // 1b. Same-tick columnFilters mutation after initial getRowModel()
+    const filterTable = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: makeRedTeamColumns(),
+      getRowId: (r) => r.id,
+      autoResetPageIndex: true,
+      autoResetExpanded: true,
+      initialState: {
+        pagination: { pageIndex: 0, pageSize: 5 },
+      },
+    })
+    filterTable.getRowModel()
+    filterTable.setPageIndex(2)
+    filterTable.setColumnFilters([{ id: 'category', value: 'eng' }])
+    filterTable.getRowModel()
+    await flushMicrotasks()
+    expect(filterTable.store.state.pagination.pageIndex).toBe(0)
+
+    // 1c. Same-tick grouping mutation resets both pageIndex and expanded
+    const groupTable = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: makeRedTeamColumns(),
+      getRowId: (r) => r.id,
+      autoResetPageIndex: true,
+      autoResetExpanded: true,
+      initialState: {
+        pagination: { pageIndex: 0, pageSize: 5 },
+      },
+    })
+    groupTable.getRowModel()
+    groupTable.setPageIndex(2)
+    groupTable.setExpanded({ '0': true })
+    groupTable.setGrouping(['category'])
+    groupTable.getRowModel()
+    await flushMicrotasks()
+    expect(groupTable.store.state.pagination.pageIndex).toBe(0)
+    expect(groupTable.store.state.expanded).toEqual({})
+  })
+
+  it('Red-Team #2: chained pipeline inline-columns re-render does NOT reset pageIndex or expanded', async () => {
+    const data = makeRedTeamRows(48) // 16 rows in category 'eng' -> >= 3 pages at pageSize 5
+
+    // 2a. Active column filter + sorting: [] + pageIndex: 2
+    const filteredTable = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: makeRedTeamColumns(),
+      getRowId: (r) => r.id,
+      autoResetPageIndex: true,
+      autoResetExpanded: true,
+      initialState: {
+        columnFilters: [{ id: 'category', value: 'eng' }],
+        sorting: [],
+        pagination: { pageIndex: 0, pageSize: 5 },
+      },
+    })
+    filteredTable.getRowModel()
+    filteredTable.setPageIndex(2)
+    filteredTable.getRowModel()
+    await flushMicrotasks()
+    expect(filteredTable.store.state.pagination.pageIndex).toBe(2)
+
+    // Fresh inline columns reference must NOT cascade autoResetPageIndex
+    filteredTable.setOptions((prev) => ({
+      ...prev,
+      columns: [...prev.columns],
+    }))
+    filteredTable.getRowModel()
+    await flushMicrotasks()
+    expect(filteredTable.store.state.pagination.pageIndex).toBe(2)
+
+    // 2b. Active grouping + expanded + pageIndex: 1
+    const groupedTable = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: makeRedTeamColumns(),
+      getRowId: (r) => r.id,
+      autoResetPageIndex: true,
+      autoResetExpanded: true,
+      initialState: {
+        grouping: ['category'],
+        pagination: { pageIndex: 0, pageSize: 3 },
+      },
+    })
+    groupedTable.getRowModel()
+    groupedTable.setExpanded({ 'category:eng': true })
+    groupedTable.setPageIndex(1)
+    groupedTable.getRowModel()
+    await flushMicrotasks()
+    expect(groupedTable.store.state.pagination.pageIndex).toBe(1)
+    expect(groupedTable.store.state.expanded).toEqual({ 'category:eng': true })
+
+    groupedTable.setOptions((prev) => ({
+      ...prev,
+      columns: [...prev.columns],
+    }))
+    groupedTable.getRowModel()
+    await flushMicrotasks()
+    expect(groupedTable.store.state.pagination.pageIndex).toBe(1)
+    expect(groupedTable.store.state.expanded).toEqual({ 'category:eng': true })
+  })
+
+  it('Red-Team #3a: groupedColumnMode remove invalidates globalFilter and global facets when grouping removes a column', () => {
+    const data: Array<RedTeamRow> = [
+      {
+        id: 'only-cat-eng',
+        name: 'Alice',
+        category: 'eng',
+        subCategory: 'tier1',
+        age: 30,
+        amount: 100,
+      },
+      {
+        id: 'name-eng',
+        name: 'Engineer Bob',
+        category: 'sales',
+        subCategory: 'tier2',
+        age: 40,
+        amount: 200,
+      },
+      {
+        id: 'neither',
+        name: 'Carol',
+        category: 'ops',
+        subCategory: 'tier1',
+        age: 50,
+        amount: 300,
+      },
+    ]
+
+    const columns = makeRedTeamColumns()
+    const table = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns,
+      getRowId: (r) => r.id,
+      groupedColumnMode: 'remove',
+      globalFilterFn: 'includesString',
+      autoResetPageIndex: false,
+      autoResetExpanded: false,
+      initialState: {
+        globalFilter: 'eng',
+        grouping: [],
+      },
+    })
+
+    // Warm filtered model & global facets before grouping
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'only-cat-eng',
+      'name-eng',
+    ])
+    table.getGlobalFacetedUniqueValues()
+    table.getGlobalFacetedMinMaxValues()
+
+    // Grouping by 'category' under groupedColumnMode: 'remove' removes 'category' from leaf columns
+    table.setGrouping(['category'])
+
+    const oracle = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns,
+      getRowId: (r) => r.id,
+      groupedColumnMode: 'remove',
+      globalFilterFn: 'includesString',
+      autoResetPageIndex: false,
+      autoResetExpanded: false,
+      initialState: cloneState(table.store.state),
+    })
+
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(
+      oracle.getFilteredRowModel().rows.map((r) => r.id),
+    )
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'name-eng',
+    ])
+    expect(canonicalizeFacetMap(table.getGlobalFacetedUniqueValues())).toEqual(
+      canonicalizeFacetMap(oracle.getGlobalFacetedUniqueValues()),
+    )
+    expect(canonicalizeValue(table.getGlobalFacetedMinMaxValues())).toEqual(
+      canonicalizeValue(oracle.getGlobalFacetedMinMaxValues()),
+    )
+  })
+
+  it('Red-Team #3b: updating options.defaultColumn invalidates row values, grouping values, and groupedRowModel even when columns & data refs stay identical', () => {
+    const data: Array<RedTeamRow> = [
+      {
+        id: 'd1',
+        name: 'Alice',
+        category: 'eng',
+        subCategory: 'tier1',
+        age: 30,
+        amount: 100,
+      },
+      {
+        id: 'd2',
+        name: 'Bob',
+        category: 'sales',
+        subCategory: 'tier2',
+        age: 40,
+        amount: 200,
+      },
+    ]
+
+    const stableColumns: Array<ColumnDef<FullFeatures, RedTeamRow, unknown>> = [
+      { id: 'category', accessorKey: 'category', header: 'Category' },
+      { id: 'derived', header: 'Derived' },
+    ]
+
+    const table = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: stableColumns,
+      getRowId: (r) => r.id,
+      defaultColumn: {
+        accessorFn: (row) => `v1:${row.name}`,
+        getGroupingValue: (row) => `g1:${row.category}`,
+      },
+      initialState: {
+        grouping: ['category'],
+      },
+    })
+
+    const coreRow0 = table.getCoreRowModel().rows[0]!
+    expect(coreRow0.getValue('derived')).toBe('v1:Alice')
+    expect(coreRow0.getGroupingValue('category')).toBe('g1:eng')
+    expect(table.getGroupedRowModel().rows.map((r) => r.id)).toEqual([
+      'category:g1:eng',
+      'category:g1:sales',
+    ])
+
+    // Update ONLY defaultColumn while keeping exact same `data` and `columns` references
+    table.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: {
+        accessorFn: (row) => `v2:${row.name.toUpperCase()}`,
+        getGroupingValue: (row) => `g2:${row.subCategory}`,
+      },
+    }))
+
+    expect(coreRow0.getValue('derived')).toBe('v2:ALICE')
+    expect(coreRow0.getGroupingValue('category')).toBe('g2:tier1')
+    expect(table.getGroupedRowModel().rows.map((r) => r.id)).toEqual([
+      'category:g2:tier1',
+      'category:g2:tier2',
+    ])
+  })
+
+  it('Red-Team #3c: row.getValue / getUniqueValues / getGroupingValue do not create tracked optionsStore reads', () => {
+    const baseBindings = storeReactivityBindings()
+    let untrackDepth = 0
+    let trackedOptionsReads = 0
+    let recording = false
+
+    const trackingBindings: TableReactivityBindings = {
+      ...baseBindings,
+      untrack: <T>(fn: () => T): T => {
+        untrackDepth++
+        try {
+          return baseBindings.untrack(fn)
+        } finally {
+          untrackDepth--
+        }
+      },
+      createWritableAtom: <T>(
+        initialValue: T,
+        options?: TableAtomOptions<T>,
+      ) => {
+        const atom = baseBindings.createWritableAtom(initialValue, options)
+        if (options?.debugName === 'table/optionsStore') {
+          const originalGet = atom.get.bind(atom)
+          atom.get = () => {
+            if (recording && untrackDepth === 0) {
+              trackedOptionsReads++
+            }
+            return originalGet()
+          }
+        }
+        return atom
+      },
+    }
+
+    const trackedFeatures = {
+      ...coreFeatures,
+      coreReactivityFeature: trackingBindings,
+      columnGroupingFeature,
+      coreRowModel: createCoreRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+    }
+
+    const data = makeRedTeamRows(4)
+    const columns: Array<ColumnDef<typeof trackedFeatures, RedTeamRow, unknown>> =
+      [
+        { id: 'name', accessorKey: 'name' },
+        {
+          id: 'category',
+          accessorKey: 'category',
+          getGroupingValue: (r) => r.category,
+        },
+      ]
+
+    const table = constructTable({
+      features: trackedFeatures,
+      data,
+      columns,
+      getRowId: (r) => r.id,
+    })
+
+    // Warm caches once
+    const row = table.getCoreRowModel().rows[0]!
+    expect(row.getValue('name')).toBe('User 0')
+    expect(row.getUniqueValues('name')).toEqual(['User 0'])
+    expect(row.getGroupingValue('category')).toBe('eng')
+
+    // Subsequent reads inside a tracked context must NOT subscribe to table/optionsStore
+    recording = true
+    try {
+      expect(row.getValue('name')).toBe('User 0')
+      expect(row.getUniqueValues('name')).toEqual(['User 0'])
+      expect(row.getGroupingValue('category')).toBe('eng')
+    } finally {
+      recording = false
+    }
+
+    expect(trackedOptionsReads).toBe(0)
+  })
+
+  it('Red-Team #4: createGroupedRowModel does not mutate core/filtered rows and cloned sorted grouped rows compute aggregations accurately', () => {
+    const data: Array<RedTeamRow> = [
+      {
+        id: 'r1',
+        name: 'Alice',
+        category: 'eng',
+        subCategory: 'tier1',
+        age: 20,
+        amount: 50,
+      },
+      {
+        id: 'r2',
+        name: 'Bob',
+        category: 'eng',
+        subCategory: 'tier2',
+        age: 40,
+        amount: 500,
+      },
+      {
+        id: 'r3',
+        name: 'Carol',
+        category: 'sales',
+        subCategory: 'tier1',
+        age: 30,
+        amount: 10,
+      },
+      {
+        id: 'r4',
+        name: 'Dave',
+        category: 'sales',
+        subCategory: 'tier2',
+        age: 50,
+        amount: 300,
+      },
+    ]
+
+    const table = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data,
+      columns: makeRedTeamColumns(),
+      getRowId: (r) => r.id,
+      initialState: {
+        grouping: ['category', 'subCategory'],
+        sorting: [{ id: 'amount', desc: true }],
+      },
+    })
+
+    const grouped = table.getGroupedRowModel()
+    expect(grouped.rows.length).toBe(2)
+
+    // Core & filtered row models must remain completely unmutated while grouped
+    for (const coreRow of table.getCoreRowModel().rows) {
+      expect(coreRow.depth).toBe(0)
+      expect(coreRow.parentId).toBeUndefined()
+    }
+    for (const filteredRow of table.getFilteredRowModel().rows) {
+      expect(filteredRow.depth).toBe(0)
+      expect(filteredRow.parentId).toBeUndefined()
+    }
+    expect(table.getMaxSubRowDepth()).toBe(0)
+
+    // Sorting reorders grouped subRows (tier2=500 before tier1=50), cloning parent grouped row
+    const sorted = table.getSortedRowModel()
+    expect(sorted.rows.map((r) => r.id)).toEqual([
+      'category:eng',
+      'category:sales',
+    ])
+    const engGroup = sorted.rows[0]!
+    expect(engGroup.subRows.map((r) => r.id)).toEqual([
+      'category:eng>subCategory:tier2',
+      'category:eng>subCategory:tier1',
+    ])
+    expect(sorted.rowsById['category:eng']).toBe(engGroup)
+
+    // Reading both previously-read ('amount') and unread ('age') aggregations on cloned grouped row
+    expect(engGroup.getValue('amount')).toBe(550)
+    expect(engGroup.getValue('age')).toBe(30)
+    expect(engGroup.subRows[0]!.getValue('amount')).toBe(500)
+    expect(engGroup.subRows[0]!.getValue('age')).toBe(40)
+  })
+
+  it('Red-Team #5: createFacetedRowModel reacts to filterFromLeafRows/maxLeafRowFilterDepth and createFacetedMinMaxValues handles Symbol safely', () => {
+    const treeData: Array<RedTeamRow> = [
+      {
+        id: 'p1',
+        name: 'parent-ops',
+        category: 'ops',
+        subCategory: 'tier1',
+        age: 40,
+        amount: 100,
+        subRows: [
+          {
+            id: 'c1',
+            name: 'child-eng',
+            category: 'eng',
+            subCategory: 'tier2',
+            age: 25,
+            amount: 200,
+          },
+        ],
+      },
+    ]
+
+    const columns = makeRedTeamColumns()
+    const treeTable = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data: treeData,
+      columns,
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      filterFromLeafRows: false,
+      maxLeafRowFilterDepth: 100,
+      initialState: {
+        columnFilters: [{ id: 'category', value: 'eng' }],
+      },
+    })
+
+    // Under filterFromLeafRows: false, parent ('ops') fails so 'name' facet row model is empty
+    expect(treeTable.getColumn('name')!.getFacetedRowModel().rows).toEqual([])
+
+    // Toggling filterFromLeafRows: true must invalidate and recompute col.getFacetedRowModel()
+    treeTable.setOptions((prev) => ({ ...prev, filterFromLeafRows: true }))
+    const oracleLeaf = constructTable<FullFeatures, RedTeamRow>({
+      features: fullFeatures,
+      data: treeData,
+      columns,
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      filterFromLeafRows: true,
+      maxLeafRowFilterDepth: 100,
+      initialState: cloneState(treeTable.store.state),
+    })
+    expect(
+      treeTable.getColumn('name')!.getFacetedRowModel().rows.map((r) => r.id),
+    ).toEqual(
+      oracleLeaf.getColumn('name')!.getFacetedRowModel().rows.map((r) => r.id),
+    )
+    expect(
+      treeTable.getColumn('name')!.getFacetedRowModel().rows.map((r) => r.id),
+    ).toEqual(['p1'])
+
+    // Tightening maxLeafRowFilterDepth: 0 must also invalidate col.getFacetedRowModel()
+    treeTable.setOptions((prev) => ({ ...prev, maxLeafRowFilterDepth: 0 }))
+    expect(treeTable.getColumn('name')!.getFacetedRowModel().rows).toEqual([])
+
+    // Symbol values in createFacetedMinMaxValues must not throw TypeError
+    const symData: Array<FuzzRow> = [
+      {
+        id: 'sym-1',
+        name: Symbol('x') as unknown,
+        category: 'a',
+        subCategory: 'b',
+        amount: Symbol('x') as unknown,
+        score: 1,
+        createdAt: null,
+        tags: [],
+      },
+      {
+        id: 'sym-2',
+        name: 'n1',
+        category: 'a',
+        subCategory: 'b',
+        amount: 10,
+        score: 2,
+        createdAt: null,
+        tags: [],
+      },
+      {
+        id: 'sym-3',
+        name: 'n2',
+        category: 'a',
+        subCategory: 'b',
+        amount: 20,
+        score: 3,
+        createdAt: null,
+        tags: [],
+      },
+    ]
+
+    const symTable = constructTable<FullFeatures, FuzzRow>({
+      features: fullFeatures,
+      data: symData,
+      columns: makeColumnDefsVariant(0),
+      getRowId: (r) => r.id,
+    })
+
+    expect(() => symTable.getColumn('amount')!.getFacetedMinMaxValues()).not.toThrow()
+    expect(symTable.getColumn('amount')!.getFacetedMinMaxValues()).toEqual([10, 20])
+    expect(() => symTable.getGlobalFacetedMinMaxValues()).not.toThrow()
+
+    // Null still follows pinned [0, 20] contract (Number(null) === 0)
+    const nullData: Array<FuzzRow> = [
+      {
+        id: 'null-1',
+        name: 'n0',
+        category: 'a',
+        subCategory: 'b',
+        amount: null,
+        score: 1,
+        createdAt: null,
+        tags: [],
+      },
+      ...symData.slice(1),
+    ]
+    const nullTable = constructTable<FullFeatures, FuzzRow>({
+      features: fullFeatures,
+      data: nullData,
+      columns: makeColumnDefsVariant(0),
+      getRowId: (r) => r.id,
+    })
+    expect(nullTable.getColumn('amount')!.getFacetedMinMaxValues()).toEqual([0, 20])
   })
 })

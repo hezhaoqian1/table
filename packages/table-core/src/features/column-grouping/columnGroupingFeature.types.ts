@@ -58,6 +58,8 @@ export interface Column_ColumnGrouping {
 
 export interface Row_ColumnGrouping {
   _groupingValuesCache: Record<string, any>
+  /** @internal */
+  _groupingValuesCacheVersion?: number
   /**
    * Reads the value used to group this row for a column id.
    */

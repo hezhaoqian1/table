@@ -29,4 +29,16 @@ Host machine is running 10 concurrent projects (~93% commit memory, 100% CPU). A
 3. **Ops compliance maintained**: Strictly serialized single heavy task (`--maxWorkers=2` max, `--maxWorkers=1` targeted) under host memory/CPU cap.
 4. **Synced to all 3 persistent subagents** via `send_message`.
 
+## 2026-11-27 14:20 +08:00 (executed 15:58 post-429-reset) — [SURPRISE QUALITY AUDIT DIRECTIVE]
+1. **Transparency note**: `table-core-agent` hit a 2-hour API quota limit (HTTP 429) at `13:57 +08:00` right after finishing Parts 1–2 of PR-1 (`utils.ts`, `core/rows/`). Upon quota recovery at `15:58`, PR-0 (`4795bd74`, `reviewer-agent` `APPROVE`) was immediately committed and `table-core-agent` resumed PR-1 Parts 3–6.
+2. **Mandatory Audit Gate**:
+   - Present the top 2 core RowModel/Feature diffs + differential oracle equivalence test results + 100k microbenchmark data.
+   - Dispatch `reviewer-agent` for a strict surprise audit forcing ≥3 real findings (specifically auditing `memo` dep omissions/stale caches, sort stability, `NaN`/`null`/`undefined` mixed-column comparisons, hidden O(n²) loops, and TS generic inference, with exact `file:line`).
+   - Add deterministic reproducer tests for all ≥3 findings, fix them completely, and obtain fresh `reviewer-agent` `APPROVE` before proceeding to subsequent PRs.
+
+## 2026-11-27 16:05 +08:00 — [HOUR-3 / POST-RESET STEERING CHECKPOINT]
+1. **Reaffirmed invariants**: Strict `@tanstack/table-core` framework-agnosticism, 100% backward-compatible public Feature APIs & TypeScript generics, `size-limit` & `eslint` feature isolation, and single-heavy-task mutex (`--maxWorkers=2` max, `--maxWorkers=1` targeted).
+2. **Immediate sequence**: Finish the `reviewer-agent` surprise red-team audit (fix all ≥3 real findings with reproducer tests + `APPROVE` -> commit **PR-1**), then immediately execute **Track A** (**PR-4** 100k Schwartzian multi-column sorting + single-pass `compareAlphanumeric` → **PR-2** 2M-cell global filter storm fix → **PR-5** filtering/faceting GC overhaul → **PR-6** multi-level grouping/aggregation/row-pinning speedup) followed by **Track B** (**PR-3/PR-7/PR-8** irregular deep `subRows`, cross-page multi-selection, filter/facet/NaN/pagination boundaries).
+3. **Synced to all 3 persistent subagents** via `send_message`.
+
 *(Subsequent hourly human decisions will be appended here with timestamp and synced immediately to all 3 persistent subagents.)*

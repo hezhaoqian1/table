@@ -44,7 +44,7 @@
    - Zero watch modes, dev servers, or browsers; use `--scale=10k` for intermediate benchmark checks and reserve 100k for single serialized milestone runs.
 
 ## Commit Log & Current Round
-- **Round**: Round 2 active — PR-0 (`test(lab): add 10k/100k benchmark suite, oracle fuzzer, and locked baseline`) approved & committing; PR-1 (`table-core-agent`) editing `packages/table-core/src/`
-- **Commits landed**: 1 (PR-0)
+- **Round**: Round 3 active — PR-1 (`fix(table-core): harden memo, row cache invalidation, rowsById sync, and grouped row immutability`) approved & committing; dispatching PR-4 (100k Schwartzian sorting + `compareAlphanumeric`)
+- **Commits landed**: 2 (PR-0 `4795bd74`, PR-1 committing now)
 - **Hour-2 Focus**: Track A (100k multi-col sorting + multi-level grouping/aggregation hot-path allocation reduction & speedup) → Track B (irregular deep `subRows` + cross-page multi-selection + filter/faceting boundary hardening)
-- **Last `HOURLY_BRIEF.md` update**: `2026-11-27 13:40 +08:00` (Hour 1 brief)
+- **Last `HOURLY_BRIEF.md` update**: `2026-11-27 16:05 +08:00` (Post-reset checkpoint; PR-0 `4795bd74` committed, PR-1 approved & landing)

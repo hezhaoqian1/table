@@ -1,4 +1,5 @@
 import { makeObjectMap } from '../../utils'
+import { getTableColumnsVersion } from '../internalCache'
 import type { Table_Internal } from '../../types/Table'
 import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -51,6 +52,7 @@ export const constructRow = <
   row._displayIndexCache = -1
   row._uniqueValuesCache = makeObjectMap()
   row._valuesCache = makeObjectMap()
+  row._valuesCacheVersion = getTableColumnsVersion(table)
   row.depth = depth
   row.id = id
   row.index = rowIndex

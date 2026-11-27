@@ -1,6 +1,17 @@
-import { hasOwn, makeObjectMap, tableMemo } from '../../utils'
+import {
+  copyInstancePropertiesWithoutMemos,
+  hasOwn,
+  makeObjectMap,
+  tableMemo,
+} from '../../utils'
 import { constructRow } from '../../core/rows/constructRow'
 import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
+import {
+  createRowModelRevision,
+  getRowModelRevision,
+  getTableColumnsVersion,
+  setRowModelRevision,
+} from '../../core/internalCache'
 import { normalizeUniqueAggregationRows } from '../row-aggregation/rowAggregationFeature.utils'
 import {
   autoResetExpanded,
@@ -29,9 +40,11 @@ export function createGroupedRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
-    let hasAutoResetDependencies = false
-    let previousGrouping: unknown
-    let previousPreGroupedRowModel: RowModel<TFeatures, TData> | undefined
+    let hasRun = false
+    let pendingAutoReset = false
+    let outputRevision = 0
+    let prevUpstreamKey: unknown
+    let prevGrouping: unknown
 
     return tableMemo({
       feature: 'columnGroupingFeature',
@@ -41,27 +54,42 @@ export function createGroupedRowModel<
         table.atoms.grouping?.get(),
         table.getPreGroupedRowModel(),
         table.options.columns,
+        table.options.defaultColumn,
       ],
-      fn: () => _createGroupedRowModel(table),
-      onAfterUpdate: () => {
-        const grouping = table.atoms.grouping?.get()
-        const preGroupedRowModel = table.getPreGroupedRowModel()
+      fn: (grouping, preGroupedRowModel) => {
+        const upstreamKey =
+          getRowModelRevision(preGroupedRowModel) ?? preGroupedRowModel
         // The first computation is not a change; auto-resets fire only once
         // a previously observed grouping or pre-grouped row model differs.
         const rowInputsChanged =
-          hasAutoResetDependencies &&
-          (grouping !== previousGrouping ||
-            preGroupedRowModel !== previousPreGroupedRowModel)
+          hasRun &&
+          (grouping !== prevGrouping || upstreamKey !== prevUpstreamKey)
 
-        previousGrouping = grouping
-        previousPreGroupedRowModel = preGroupedRowModel
-        hasAutoResetDependencies = true
+        const rowModel = _createGroupedRowModel(table)
+
+        prevGrouping = grouping
+        prevUpstreamKey = upstreamKey
+        hasRun = true
 
         // Column definitions participate in grouped-row computation (for
         // grouping and aggregation metadata), but changing only their
-        // reference does not change which rows belong on the current page or
-        // which group ids are expanded.
+        // reference preserves the causal revision so downstream stages do not
+        // falsely reset pagination or expansion.
+        if (rowModel !== preGroupedRowModel) {
+          if (!outputRevision || rowInputsChanged) {
+            outputRevision = createRowModelRevision(rowModel)
+          } else {
+            setRowModelRevision(rowModel, outputRevision)
+          }
+        }
         if (rowInputsChanged) {
+          pendingAutoReset = true
+        }
+        return rowModel
+      },
+      onAfterUpdate: () => {
+        if (pendingAutoReset) {
+          pendingAutoReset = false
           autoResetExpanded(table)
           autoResetPageIndex(table)
         }
@@ -78,11 +106,6 @@ function _createGroupedRowModel<
   const grouping = table.atoms.grouping?.get()
 
   if (!rowModel.rows.length || !grouping?.length) {
-    // A previous grouped pass rewrote depth/parentId on these shared row
-    // objects, shifting the whole tree down by the number of grouping levels.
-    // Restore the natural relationships all the way down, not just at the
-    // top level.
-    resetRowRelationships(rowModel.rows, 0, undefined)
     return rowModel
   }
 
@@ -90,6 +113,10 @@ function _createGroupedRowModel<
   const existingGrouping = grouping.filter((columnId) =>
     table_getColumn(table, columnId),
   )
+
+  if (!existingGrouping.length) {
+    return rowModel
+  }
 
   const groupedFlatRows: Array<Row<TFeatures, TData>> &
     Partial<Row_ColumnGrouping> = []
@@ -102,19 +129,26 @@ function _createGroupedRowModel<
     parentId?: string,
   ) => {
     // Grouping depth has been met
-    // Stop grouping and simply rewrite the depth and row relationships
+    // Clone rows before assigning grouped depth and parentId so upstream
+    // core/filtered row models are never mutated in place.
     if (depth >= existingGrouping.length) {
       return rows.map((row) => {
-        row.depth = depth
+        const cloned = Object.create(Object.getPrototypeOf(row)) as Row<
+          TFeatures,
+          TData
+        >
+        copyInstancePropertiesWithoutMemos(cloned, row)
+        cloned.depth = depth
+        cloned.parentId = parentId
 
-        groupedFlatRows.push(row)
-        groupedRowsById[row.id] = row
+        groupedFlatRows.push(cloned)
+        groupedRowsById[cloned.id] = cloned
 
         if (row.subRows.length) {
-          row.subRows = groupUpRecursively(row.subRows, depth + 1, row.id)
+          cloned.subRows = groupUpRecursively(row.subRows, depth + 1, cloned.id)
         }
 
-        return row
+        return cloned
       })
     }
 
@@ -135,10 +169,6 @@ function _createGroupedRowModel<
 
         // First, Recurse to group sub rows before aggregation
         const subRows = groupUpRecursively(groupedRows, depth + 1, id)
-
-        subRows.forEach((subRow) => {
-          subRow.parentId = id
-        })
 
         // Rows produced by groupBy are disjoint members of the pre-grouped
         // row tree, so the duplicate-id guard is unnecessary; flat groups
@@ -163,26 +193,29 @@ function _createGroupedRowModel<
           groupingValue,
           subRows,
           leafRows,
-          getValue: (colId: string) => {
+          getValue(
+            this: Row<TFeatures, TData> & Partial<Row_ColumnGrouping>,
+            colId: string,
+          ) {
             const groupingIndex = existingGrouping.indexOf(colId)
 
             // The active grouping column and ancestor grouping columns expose
             // their inherited grouping values. Columns grouped at deeper
             // levels are still eligible for aggregation here.
             if (groupingIndex !== -1 && groupingIndex <= depth) {
-              if (hasOwn(row._valuesCache, colId)) {
-                return row._valuesCache[colId]
+              if (hasOwn(this._valuesCache, colId)) {
+                return this._valuesCache[colId]
               }
 
               if (groupedRows[0]) {
-                row._valuesCache[colId] =
+                this._valuesCache[colId] =
                   groupedRows[0].getValue(colId) ?? undefined
               }
 
-              return row._valuesCache[colId]
+              return this._valuesCache[colId]
             }
 
-            const aggregationCache = (row as any)._aggregationValuesCache as
+            const aggregationCache = (this as any)._aggregationValuesCache as
               Record<string, unknown> | undefined
             if (aggregationCache && hasOwn(aggregationCache, colId)) {
               return aggregationCache[colId]
@@ -192,16 +225,16 @@ function _createGroupedRowModel<
             // without aggregation never bundles it
             const aggregate = getAggregateColumnValue(table)
             const column = table.getColumn(colId) as any
-            if (!aggregate || typeof column.getAggregationFns !== 'function') {
+            if (!aggregate || typeof column?.getAggregationFns !== 'function') {
               return undefined
             }
 
-            const cache = ((row as any)._aggregationValuesCache ??=
+            const cache = ((this as any)._aggregationValuesCache ??=
               makeObjectMap())
             cache[colId] = aggregate({
-              subRows,
+              subRows: this.subRows,
               column,
-              groupingRow: row,
+              groupingRow: this,
               rows: groupedRows,
               uniqueRows: true,
             })
@@ -228,24 +261,6 @@ function _createGroupedRowModel<
   }
 }
 
-function resetRowRelationships<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  rows: Array<Row<TFeatures, TData>>,
-  depth: number,
-  parentId: string | undefined,
-) {
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!
-    row.depth = depth
-    row.parentId = parentId
-    if (row.subRows.length) {
-      resetRowRelationships(row.subRows, depth + 1, row.id)
-    }
-  }
-}
-
 function groupBy<TFeatures extends TableFeatures, TData extends RowData = any>(
   table: Table_Internal<TFeatures, TData>,
   rows: Array<Row<TFeatures, TData>>,
@@ -257,24 +272,34 @@ function groupBy<TFeatures extends TableFeatures, TData extends RowData = any>(
   // through the memoized-API dispatcher, which is far too expensive to sit
   // inside this per-row loop. The branches below mirror
   // `row_getGroupingValue`'s caching contract exactly.
+  const columnsVersion = getTableColumnsVersion(table)
   const column = table_getColumn(table, columnId) as
     Column_Internal<TFeatures, TData, unknown> | undefined
   const getGroupingValue = column?.columnDef.getGroupingValue
 
   for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!
+    const row = rows[i]! as Row<TFeatures, TData> & Partial<Row_ColumnGrouping>
     let groupingValue
     if (getGroupingValue) {
-      const cache = (row as any)._groupingValuesCache as
-        Record<string, unknown> | undefined
-      if (cache && hasOwn(cache, columnId)) {
-        groupingValue = cache[columnId]
-      } else if (cache) {
-        groupingValue = cache[columnId] = getGroupingValue(
-          row.original,
-          row.index,
-          row,
-        )
+      let cache = row._groupingValuesCache
+      if (cache) {
+        if (row._groupingValuesCacheVersion !== columnsVersion) {
+          if (row._groupingValuesCacheVersion !== undefined) {
+            cache = row._groupingValuesCache = makeObjectMap()
+          }
+          row._groupingValuesCacheVersion = columnsVersion
+        }
+        if (hasOwn(cache, columnId)) {
+          groupingValue = cache[columnId]
+        } else {
+          groupingValue = cache[columnId] = getGroupingValue(
+            row.original,
+            row.index,
+            row,
+          )
+        }
+      } else {
+        groupingValue = getGroupingValue(row.original, row.index, row)
       }
     } else {
       groupingValue = row.getValue(columnId)

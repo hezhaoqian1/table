@@ -25,6 +25,8 @@ export interface Row_CoreProperties<
   _displayIndexCache: number
   _uniqueValuesCache: Record<string, unknown>
   _valuesCache: Record<string, unknown>
+  /** @internal */
+  _valuesCacheVersion?: number
   /**
    * The depth of the row (if nested or grouped) relative to the root row array.
    */

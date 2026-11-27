@@ -1,5 +1,6 @@
 import { constructRow } from '../rows/constructRow'
 import { makeObjectMap, skipFirstRun, tableMemo } from '../../utils'
+import { createRowModelRevision } from '../internalCache'
 import {
   autoResetCellSelection,
   autoResetExpanded,
@@ -29,7 +30,11 @@ export function createCoreRowModel<
       table,
       fnName: 'table.getCoreRowModel',
       memoDeps: () => [table.options.data],
-      fn: () => _createCoreRowModel(table, table.options.data),
+      fn: () => {
+        const rowModel = _createCoreRowModel(table, table.options.data)
+        createRowModelRevision(rowModel)
+        return rowModel
+      },
       onAfterUpdate: skipFirstRun(() => {
         autoResetExpanded(table)
         autoResetPageIndex(table)

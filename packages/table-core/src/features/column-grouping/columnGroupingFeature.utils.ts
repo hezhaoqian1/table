@@ -1,4 +1,5 @@
-import { cloneState, hasOwn, setStateSlice } from '../../utils'
+import { cloneState, hasOwn, makeObjectMap, setStateSlice } from '../../utils'
+import { getTableColumnsVersion } from '../../core/internalCache'
 import type { Column_Internal } from '../../types/Column'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -206,28 +207,39 @@ export function row_getGroupingValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData> & Partial<Row_ColumnGrouping>, columnId: string) {
-  if (row._groupingValuesCache && hasOwn(row._groupingValuesCache, columnId)) {
-    return row._groupingValuesCache[columnId]
+  const columnsVersion = getTableColumnsVersion(row.table)
+  let cache = row._groupingValuesCache
+  if (cache) {
+    if (row._groupingValuesCacheVersion !== columnsVersion) {
+      if (row._groupingValuesCacheVersion !== undefined) {
+        cache = row._groupingValuesCache = makeObjectMap()
+      }
+      row._groupingValuesCacheVersion = columnsVersion
+    }
+    if (hasOwn(cache, columnId)) {
+      return cache[columnId]
+    }
   }
 
-  const column = row.table.getColumn(columnId) as Column_Internal<
-    TFeatures,
-    TData
-  >
+  const column = row.table.getColumn(columnId) as
+    | Column_Internal<TFeatures, TData>
+    | undefined
 
-  if (!column.columnDef.getGroupingValue) {
+  if (!column?.columnDef.getGroupingValue) {
     return row.getValue(columnId)
   }
 
-  if (row._groupingValuesCache) {
-    row._groupingValuesCache[columnId] = column.columnDef.getGroupingValue(
-      row.original,
-      row.index,
-      row,
-    )
+  const groupingValue = column.columnDef.getGroupingValue(
+    row.original,
+    row.index,
+    row,
+  )
+
+  if (cache) {
+    cache[columnId] = groupingValue
   }
 
-  return row._groupingValuesCache?.[columnId]
+  return groupingValue
 }
 
 /**

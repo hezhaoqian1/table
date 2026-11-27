@@ -1,40 +1,32 @@
-# Hourly Brief — Hour 1 (`2026-11-27 12:22 → 13:40 +08:00`)
+# Hourly Brief — Checkpoint (`2026-11-27 16:05 +08:00`)
 
 **Branch**: `ai-lab/table-core-perf` (from `main` @ `6d48b56f`, `@tanstack/table-core` v9.3.1)  
-**Ops Mode**: Strict single-heavy-task mutex (`vitest --maxWorkers=2`, targeted `--maxWorkers=1`) active since 13:06 due to host 93% RAM / 100% CPU cap.
+**Note**: 13:57–15:58 paused by 2h API HTTP 429 quota limit; resumed 15:58 with full velocity under strict single-heavy-task mutex (`vitest --maxWorkers=2`, targeted `--maxWorkers=1`).
 
 ## 1. Commits & Working Tree (`main..HEAD`)
-- **Merged commits (Hour 1)**: `0` (strictly held until untouched 10k/100k `baseline.json` locks & PR-0 passes `reviewer-agent` `APPROVE`).
-- **Staged/untracked lab artifacts ready for PR-0 commit**:
-  - `benchmarks/lab/run-bench.mjs` (56.3 KB, 10k/100k deterministic production-bundle microbenchmarks)
-  - `packages/table-core/tests/lab/pipeline-oracle-fuzz.test.ts` (65.4 KB, seeded differential oracle fuzzer + 6 baseline bug probes)
-  - Root tracking docs: `DECISIONS.md`, `MEMORY.md`, `ROADMAP.md`, `HOURLY_BRIEF.md` (`BASELINE.md` locks immediately when `run-bench.mjs` completes)
-  - **`packages/table-core/src/` diff**: `0 files changed` (untouched baseline preserved).
+- **Merged Commit #1**: `4795bd74` — `test(lab): add 10k/100k benchmark harness, differential oracle fuzzer, and locked baseline` (`8 files, +4,734 lines`, `reviewer-agent` `APPROVE`).
+- **PR-1 Working Tree (in surprise red-team review before commit)**: `12 files changed, +223 / -84` across `utils.ts`, `core/rows/*`, `createSortedRowModel.ts`, `column-grouping/*`, `createFilteredRowModel.ts`, `createFacetedUniqueValues.ts`, `createFacetedMinMaxValues.ts`.
 
-## 2. Verification & Untouched Baseline Metrics
-| Gate | Status | Untouched Baseline Result |
-| --- | --- | --- |
-| Native Vitest (`packages/table-core`) | PASS | **64 files, 1,336 tests passed** (0 failed, 0 skipped) |
-| TypeScript (`tsc` + `tsconfig.declaration-emit.json`) | PASS | 0 errors |
-| ESLint (`eslint ./src`, incl. `no-restricted-paths`) | PASS | 0 errors, 0 warnings |
-| Build (`tsdown` + `rewrite-table-core-dts.mjs`) + `publint --strict` | PASS | 210 files, 0 errors/warnings |
-| Bundle `size-limit` (brotli) | PASS | Full `24.47 kB / 30 kB`, Core `5.24 kB / 6 kB`, `filterFn_includesString` `177 B / 300 B`, `sortFn_text` `197 B / 300 B`, `aggregationFn_sum` `151 B / 300 B` |
-| Lab Fuzzer (`tests/lab/pipeline-oracle-fuzz.test.ts`) | RUNNING | Single-worker verification executing now (`table-bench-fuzz-agent`) |
-| 10k / 100k Microbenchmark (`benchmarks/lab/baseline.json`) | NEXT | Queued immediately after fuzzer single-worker check (exclusive heavy slot) |
+## 2. Verification & 100k-Row Microbenchmark Baseline (`baseline.json`, Node v24.19, `NODE_ENV=production`)
+- **Tests**: Native **64 files / 1,336 tests passed** + Lab Fuzzer **44 tests** (`22 baseline-passing + 9 newly fixed by PR-1` flipping `it.fails → it()` + `13 remaining baseline-bug repros for PR-5/6/7`).
+- **Static & Bundle Gates (on PR-1)**: `eslint` 0 errors, `tsc` + `declaration-emit` 0 errors, `tsdown` + `publint --strict` PASS; `size-limit` full `24.76 kB / 30 kB` (+0.29 kB), `constructTable` `5.28 kB / 6 kB` (+40 B), `filterFn_includesString` `177 B`, `sortFn_text` `197 B`, `aggregationFn_sum` `151 B`.
 
-## 3. Real Bugs & Bottlenecks Discovered (Audit + Differential Oracle Fuzzer)
-`reviewer-agent` deep audit + `pipeline-oracle-fuzz.test.ts` surfaced **7 P0, 12 P1, 9 P2** real defects on untouched `main`:
-1. **Stale Row Value Caches Across Column Updates (P0)**: `row._valuesCache`, `_uniqueValuesCache`, and `_groupingValuesCache` outlive column generations (`createCoreRowModel` memoizes on `data` only) and return stale values forever when `options.columns` updates.
-2. **`rowsById` / `flatRows` Desync on Cloned Tree Parents (P0)**: `createSortedRowModel` clones parents when `subRows` reorder but returns unmodified `preSortedRowModel.rowsById` (stale unsorted `subRows`); `rowSelection`'s `selectRowsRecursively` pushes uncloned parents to `flatRows`/`rowsById`.
-3. **2M-Cell Allocation Storm in `globalFilteringFeature` (P0)**: default `getColumnCanGlobalFilter` calls `row.getAllCellsByColumnId()[col.id]` inside `flatRows.find()` before checking `column.accessorFn` — >250 MB heap spike on 100k rows with a display/all-null column.
-4. **Missing `memoDeps` & `memo()` Primitive Bugs (P0/P1)**: `memo()` thrashes on `NaN`, skips initial `memoDeps: () => []`, and poisons cache on thrown errors; `callMemoOrStaticFn` double-calls on nullish returns; `createFilteredRowModel` (`filterFromLeafRows`/`columns`), `createSortedRowModel` (`columns`), `rowPinning` (`keepPinnedRows`/`expanded`), and `createFaceted*` (`columns`) omit critical deps.
-5. **Tree/Grouping/Pinning/Selection Crashes & O(N²) Traps (P0/P1)**: `columnPinningFeature.getInitialState` spread order leaves `end: undefined` crash; `grouping: ['nonexistent']` leaves stale `parentId`; `groupedRow.getValue('missing')` throws; `cellSelection.stepCoordinate` fails on Page 2+ merged cells; `createSortedRowModel` runs O(N log N) double `getValue` + `resolveDataValue`; `rowPinning` O(N×P) `visibleRows.find` & `orderByColumnPinning` O(N×C×P).
+| 100k-Row Benchmark (Untouched Baseline — PR-4/2/5/6 Next) | Median (ms) | Heap Delta (MB) | Target PR |
+| --- | ---: | ---: | --- |
+| `filter_global_default_auto` (2M-cell storm) | **1,888.2** | **373.8** | PR-2 |
+| `group_3level_aggregate` (3-level + 8 aggs) | **1,616.2** | 72.6 | PR-6 |
+| `sort_multi_alphanumeric_cold` / `warm_toggle` | **1,366.0 / 1,142.4** | 44.1 / 23.8 | PR-4 |
+| `sort_text_and_datetime` | **889.9** | 54.0 | PR-4 |
+| `filter_multi_column` / `tree_subrows_filter_from_leafs` | **442.3 / 394.0** | 63.4 / 74.6 | PR-5 |
+| `facet_self_filter_edit` / `facet_unique_and_minmax` | **170.2 / 114.0** | 43.8 / 20.6 | PR-5 |
+| `row_pinning_unpaginated_keep_false` / `tree_selection_subrows` | **156.6 / 173.3** | 2.6 / 36.6 | PR-6 / PR-7 |
 
-## 4. Red-Team Rejections Caught Before Landing
-- **PR-0 (`REQUEST_CHANGES` -> fixed now)**: `reviewer-agent` caught that initial `run-bench.mjs` masked PR-2's 2M-cell global-filter storm (columns explicitly set `enableGlobalFilter`), masked PR-6's O(N×P) row pinning (paginated to 50 rows), had cross-iteration selectivity drift, and let baseline-failing probes break CI instead of using `it.fails(...)`. All 4 fixes applied by `table-bench-fuzz-agent`.
-- **PR-1 / PR-4 / PR-6 / PR-7 pre-review**: Prevented 8 subtle contract regressions (`memo` re-entrancy order, `sortUndefined` raw sentinel before `resolveDataValue`, `autoReset.test.ts:208` inline-`columns` guard, `serializeRebuild.test.ts:155` mutable `columnFiltersMeta`, `rowSelectionFeature.test.ts:462` & `741` pinned contracts, `aggregationFns.test.ts:72` `mean('') === 0`).
+## 3. Bugs Caught by Oracle Fuzzer & Status
+- **Fixed in PR-1 (verified by 9 `it.fails` flipping to pass)**: (1) `createSortedRowModel` cloned parent missing from `rowsById`; (2) `row._valuesCache`/`_uniqueValuesCache`/`_groupingValuesCache` permanent stale reads on `options.columns` update; (3) `createFilteredRowModel` missing `filterFromLeafRows`/`columns`/`globalFilterFn` deps; (4) `createFaceted*` missing `columns` dep; (5) `grouping: ['nonexistent']` stale `parentId`; plus `memo()` `NaN`/0-dep/throw-safety & `callMemoOrStaticFn` nullish fallthrough.
+- **Remaining Confirmed Baseline Bugs (queued in PR-5/6/7/8)**: `rowPinning` missing `keepPinnedRows` & `expanded` deps; `grouping` in-place `coreRow.parentId` crash under `keepPinnedRows: true` + filtering; `selectRowsRecursively` `flatRows`/`rowsById` desync; `columnPinning` partial `initialState` `end: undefined` crash; `cellSelection` Page 2+ merged-cell navigation; `createFacetedMinMaxValues` `Number(null) === 0`.
 
-## 5. Hour-2 Execution Forks (Locked Per 13:40 Human Directive)
-- **Fork A (SELECTED — Primary Hour-2 Track)**: Immediately after PR-0 locks `BASELINE.md`, land **PR-1** (memo/cache consistency + `rowsById` + grouping guards) → **PR-4** (100k Schwartzian multi-col sorting + single-pass `compareAlphanumeric`) → **PR-2 & PR-5 & PR-6** (2M-cell global filter + filter/facet/grouping/aggregation hot-path allocation reduction).
-- **Fork B (SELECTED — Secondary Hour-2 Track)**: Follow immediately with **PR-7 & PR-8** (deep irregular `subRows` tree + cross-page multi-selection/range/cell-selection Page 2+ + filter/faceting `NaN`/`null`/`Symbol`/pagination bounds).
-- **Fork C (Deferred to Hour 3)**: `DeepKeys<T>` built-in exclusions, `@ts-ignore` internal slot cleanup, `featureStubs.ts` consolidation, and expanded `expectTypeOf` regression suite (PR-9).
+## 4. Red-Team Gate & Next-Hour Forks
+- **Active Gate**: `reviewer-agent` is completing the strict surprise audit of PR-1 (forced ≥3 concrete `file:line` findings → add repro tests → fix → `APPROVE` → commit PR-1).
+- **Fork A (SELECTED — Primary Next Hour)**: **Track A — 100k Multi-Col Sorting + Multi-Level Grouping/Aggregation Hot-Path Speedup**: PR-1 commit → **PR-4** (Schwartzian O(N) key pre-resolution + single-pass `compareAlphanumeric`) → **PR-2** (2M-cell global filter storm fix) → **PR-5** (filter/facet GC overhaul) → **PR-6** (3-level grouping/aggregation/row-pinning speedup) + full 100k before/after delta table.
+- **Fork B (SELECTED — Secondary)**: **Track B — Deep Irregular `subRows` + Cross-Page Multi-Selection + Filter/Faceting Consistency Hardening**: PR-3 (`columnPinning`), PR-7 (`rowSelection` + `cellSelection`), PR-8 (`subRows`/`NaN`/`null`/`Symbol`/pagination bounds).
+- **Fork C (Deferred)**: PR-9 TypeScript `DeepKeys` cleanup, `featureStubs` consolidation, expanded `expectTypeOf` suite.
