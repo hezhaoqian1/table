@@ -62,4 +62,9 @@ Host machine is running 10 concurrent projects (~93% commit memory, 100% CPU). A
 4. **Hard Guardrails**: Keep public API, TypeScript generics, `size-limit` budgets (`30 kB / 6 kB / 300 B`), ESLint isolation, and `--maxWorkers=2` single-heavy-task mutex strictly intact.
 5. **Synced to all 3 persistent subagents** via `send_message` + updated `HOURLY_BRIEF.md`.
 
+## 2026-11-27 17:45 +08:00 — [SURPRISE QUALITY AUDIT #2 (PR-2 & PR-4)]
+1. **Audit Scope**: Present the past hour's top 2 core RowModel/Feature diffs (PR-2 `13b454fe` global filtering + PR-4 `row-sorting/` Design B), equivalence tests against brute-force oracles, and 100k microbenchmark data.
+2. **Mandatory Red-Team Gate**: Dispatched `reviewer-agent` for strict surprise review of PR-2 (`13b454fe`) + PR-4 (`row-sorting/`) forcing ≥3 real, concrete `file:line` defects (focusing on `memo`/cache staleness, sort stability, `NaN`/`null`/`undefined`/`Symbol` mixed-column comparisons, hidden O(n²) loops, and TS generic inference).
+3. **Closure Rule**: Add deterministic reproducer tests and thoroughly fix all ≥3 findings + re-pass `reviewer-agent` `APPROVE` before committing PR-4 and moving on to PR-6 (3-level grouping & aggregation).
+
 *(Subsequent hourly human decisions will be appended here with timestamp and synced immediately to all 3 persistent subagents.)*

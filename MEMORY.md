@@ -44,7 +44,7 @@
    - Zero watch modes, dev servers, or browsers; use `--scale=10k` for intermediate benchmark checks and reserve 100k for single serialized milestone runs.
 
 ## Commit Log & Current Round
-- **Round**: Round 4 active — PR-2 (`perf(table-core): accelerate global filtering with progressive text cache and incremental narrowing`) approved & committing; launching PR-4 (100k Multi-Column Sorting — Design B)
-- **Commits landed**: 3 (PR-0 `4795bd74`, PR-1 `321a37e1`, PR-2 committing now)
-- **Active Track**: PR-4 Multi-Column Sorting (Design B: Schwartzian PACKED_SMI + WeakMap per-col key cache + lockstep `compareAlphanumeric`) → PR-6 Multi-Level Grouping & Aggregation (Design 2) → PR-3/PR-7/PR-8 Pinning/Tree/Selection/Boundaries
-- **Last `HOURLY_BRIEF.md` update**: `2026-11-27 17:32 +08:00` (PR-2 committed + 10-char per-keystroke table)
+- **Round**: Round 5 active — PR-4 (`perf(table-core): accelerate multi-column sorting with Schwartzian key cache and strict-weak-ordering comparators`) approved & committing (closing Surprise Audit #2 with 5/5 red-team fixes); launching PR-6 (100k 3-Level Grouping & Aggregation — Design 2) + PR-3 (Row/Column Pinning)
+- **Commits landed**: 4 (PR-0 `4795bd74`, PR-1 `321a37e1`, PR-2 `13b454fe`, PR-4 committing now)
+- **Active Track**: PR-6 3-Level Grouping & Aggregation (Design 2) → PR-3 Row/Column Pinning (`156.6ms -> ~1.5ms` + P0 crash + 2 remaining `rowPinning` `it.fails`) → PR-7/PR-8 Selection/Tree/Expanding/Pagination/Boundaries → PR-9 TS Generics
+- **Last `HOURLY_BRIEF.md` update**: `2026-11-27 21:06 +08:00` (PR-4 + Surprise Audit #2 closed)

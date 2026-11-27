@@ -9,6 +9,7 @@ import {
   createRowModelRevision,
   getRowModelRevision,
   getTableColumnsVersion,
+  isRowValuesCacheValid,
   setRowModelRevision,
 } from '../../core/internalCache'
 import { FILTER_FN_KIND } from './filterFnKind'
@@ -95,7 +96,7 @@ function matchRowGlobalFast<
   if (scanned < fastColCount) {
     const hasOwnGetValue = hasOwn(row, 'getValue')
     const original = row.original as Record<string, unknown> | null | undefined
-    const valuesCacheValid = row._valuesCacheVersion === columnsVersion
+    const valuesCacheValid = isRowValuesCacheValid(row, columnsVersion)
     const valuesCache = row._valuesCache
 
     while (scanned < fastColCount) {

@@ -1,3 +1,5 @@
+import { SORT_FN_KIND, compareBasic, compareDatetime } from './sortFnKind'
+import type { BuiltInSortFnKind, CreatedSortFnMeta } from './sortFnKind'
 import type { CreatedSortFn, SortFnDef } from './rowSortingFeature.types'
 import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -10,6 +12,49 @@ import type { Row } from '../../types/Row'
  * strings like `item2` before `item10`.
  */
 export const reSplitAlphaNumeric = /([0-9]+)/gm
+
+/* @__NO_SIDE_EFFECTS__ */
+function createSortFn<
+  TFeatures extends TableFeatures = any,
+  TData extends RowData = any,
+>(
+  def: SortFnDef<TFeatures, TData>,
+  kind: BuiltInSortFnKind | 'custom',
+): CreatedSortFn<TFeatures, TData> {
+  const sortFn: CreatedSortFn<TFeatures, TData> = Object.assign(
+    <TRowFeatures extends TableFeatures, TRowData extends RowData>(
+      rowA: Row<TRowFeatures, TRowData>,
+      rowB: Row<TRowFeatures, TRowData>,
+      columnId: string,
+    ): number => {
+      let dataValueA = rowA.getValue(columnId)
+      let dataValueB = rowB.getValue(columnId)
+      const resolveDataValue = sortFn.resolveDataValue
+      if (resolveDataValue) {
+        dataValueA = resolveDataValue(dataValueA)
+        dataValueB = resolveDataValue(dataValueB)
+      }
+      // The def's comparator is typed against the factory's TFeatures/TData;
+      // the caller's row generics are erased at this boundary.
+      return sortFn.sort(
+        dataValueA,
+        dataValueB,
+        rowA as any,
+        rowB as any,
+        columnId,
+      )
+    },
+    def,
+  )
+  Object.defineProperty(sortFn, SORT_FN_KIND, {
+    value: {
+      kind,
+      sort: def.sort,
+      resolveDataValue: def.resolveDataValue,
+    } satisfies CreatedSortFnMeta,
+  })
+  return sortFn
+}
 
 /**
  * Builds a `SortFn` from a value-level comparator plus an optional
@@ -40,32 +85,7 @@ export function constructSortFn<
   TFeatures extends TableFeatures = any,
   TData extends RowData = any,
 >(def: SortFnDef<TFeatures, TData>): CreatedSortFn<TFeatures, TData> {
-  const sortFn: CreatedSortFn<TFeatures, TData> = Object.assign(
-    <TRowFeatures extends TableFeatures, TRowData extends RowData>(
-      rowA: Row<TRowFeatures, TRowData>,
-      rowB: Row<TRowFeatures, TRowData>,
-      columnId: string,
-    ): number => {
-      let dataValueA = rowA.getValue(columnId)
-      let dataValueB = rowB.getValue(columnId)
-      const resolveDataValue = sortFn.resolveDataValue
-      if (resolveDataValue) {
-        dataValueA = resolveDataValue(dataValueA)
-        dataValueB = resolveDataValue(dataValueB)
-      }
-      // The def's comparator is typed against the factory's TFeatures/TData;
-      // the caller's row generics are erased at this boundary.
-      return sortFn.sort(
-        dataValueA,
-        dataValueB,
-        rowA as any,
-        rowB as any,
-        columnId,
-      )
-    },
-    def,
-  )
-  return sortFn
+  return createSortFn(def, 'custom')
 }
 
 /**
@@ -73,22 +93,25 @@ export function constructSortFn<
  *
  * This comparator returns ascending-order results; descending order is applied by the sorting row model.
  */
-export const sortFn_alphanumeric = /* @__PURE__ */ constructSortFn({
-  resolveDataValue: (dataValue) => toString(dataValue).toLowerCase(),
-  sort: (dataValueA, dataValueB) => compareAlphanumeric(dataValueA, dataValueB),
-})
+export const sortFn_alphanumeric = /* @__PURE__ */ createSortFn(
+  {
+    resolveDataValue: toLowerString,
+    sort: compareAlphanumeric,
+  },
+  'alphanumeric',
+)
 
 /**
  * Sorts rows with the built-in alphanumeric case sensitive strategy.
  *
  * This comparator returns ascending-order results; descending order is applied by the sorting row model.
  */
-export const sortFn_alphanumericCaseSensitive = /* @__PURE__ */ constructSortFn(
+export const sortFn_alphanumericCaseSensitive = /* @__PURE__ */ createSortFn(
   {
-    resolveDataValue: (dataValue) => toString(dataValue),
-    sort: (dataValueA, dataValueB) =>
-      compareAlphanumeric(dataValueA, dataValueB),
+    resolveDataValue: toString,
+    sort: compareAlphanumeric,
   },
+  'alphanumeric',
 )
 
 // The text sort is more basic (less numeric support)
@@ -98,10 +121,13 @@ export const sortFn_alphanumericCaseSensitive = /* @__PURE__ */ constructSortFn(
  *
  * This comparator returns ascending-order results; descending order is applied by the sorting row model.
  */
-export const sortFn_text = /* @__PURE__ */ constructSortFn({
-  resolveDataValue: (dataValue) => toString(dataValue).toLowerCase(),
-  sort: (dataValueA, dataValueB) => compareBasic(dataValueA, dataValueB),
-})
+export const sortFn_text = /* @__PURE__ */ createSortFn(
+  {
+    resolveDataValue: toLowerString,
+    sort: compareText,
+  },
+  'text',
+)
 
 // The text sort is more basic (less numeric support)
 // but is much faster
@@ -110,37 +136,45 @@ export const sortFn_text = /* @__PURE__ */ constructSortFn({
  *
  * This comparator returns ascending-order results; descending order is applied by the sorting row model.
  */
-export const sortFn_textCaseSensitive = /* @__PURE__ */ constructSortFn({
-  resolveDataValue: (dataValue) => toString(dataValue),
-  sort: (dataValueA, dataValueB) => compareBasic(dataValueA, dataValueB),
-})
+export const sortFn_textCaseSensitive = /* @__PURE__ */ createSortFn(
+  {
+    resolveDataValue: toString,
+    sort: compareText,
+  },
+  'text',
+)
 
 /**
  * Sorts rows with the built-in datetime strategy.
  *
  * This comparator returns ascending-order results; descending order is applied by the sorting row model.
  */
-export const sortFn_datetime = /* @__PURE__ */ constructSortFn({
-  resolveDataValue: (dataValue) => toDateSortValue(dataValue),
-  // Can handle nullish values
-  // Use > and < because == (and ===) doesn't work with
-  // Date objects (would require calling getTime()).
-  sort: (dataValueA, dataValueB) =>
-    dataValueA > dataValueB ? 1 : dataValueA < dataValueB ? -1 : 0,
-})
+export const sortFn_datetime = /* @__PURE__ */ createSortFn(
+  {
+    resolveDataValue: toDateSortValue,
+    // Can handle nullish values
+    // Use > and < because == (and ===) doesn't work with
+    // Date objects (would require calling getTime()).
+    sort: compareDatetime,
+  },
+  'datetime',
+)
 
 /**
  * Sorts rows with the built-in basic strategy.
  *
  * This comparator returns ascending-order results; descending order is applied by the sorting row model.
  */
-export const sortFn_basic = /* @__PURE__ */ constructSortFn({
-  sort: (dataValueA, dataValueB) => compareBasic(dataValueA, dataValueB),
-})
+export const sortFn_basic = /* @__PURE__ */ createSortFn(
+  {
+    sort: compareBasic,
+  },
+  'basic',
+)
 
 // Utils
 
-function compareBasic(a: any, b: any) {
+function compareText(a: string, b: string) {
   return a === b ? 0 : a > b ? 1 : -1
 }
 
@@ -161,56 +195,106 @@ function toString(a: any) {
   return ''
 }
 
+function toLowerString(a: any) {
+  return toString(a).toLowerCase()
+}
+
 // Mixed sorting is slow, but very inclusive of many edge cases.
 // It handles numbers, mixed alphanumeric combinations, and even
 // null, undefined, and Infinity
 function compareAlphanumeric(aStr: string, bStr: string) {
+  if (aStr === bStr) {
+    return 0
+  }
+
   let ai = 0
   let bi = 0
   const aLen = aStr.length
   const bLen = bStr.length
 
   while (ai < aLen && bi < bLen) {
-    const aIsNumeric = isDigit(aStr.charCodeAt(ai))
-    const bIsNumeric = isDigit(bStr.charCodeAt(bi))
-
-    const aEnd = findChunkEnd(aStr, ai, aIsNumeric)
-    const bEnd = findChunkEnd(bStr, bi, bIsNumeric)
-
-    // Both are string chunks
-    if (!aIsNumeric && !bIsNumeric) {
-      const stringComparison = compareStringChunks(
-        aStr,
-        ai,
-        aEnd,
-        bStr,
-        bi,
-        bEnd,
-      )
-      if (stringComparison) {
-        return stringComparison
-      }
-      ai = aEnd
-      bi = bEnd
-      continue
-    }
+    let aCode = aStr.charCodeAt(ai)
+    let bCode = bStr.charCodeAt(bi)
+    const aIsNumeric = isDigit(aCode)
+    const bIsNumeric = isDigit(bCode)
 
     // One is a string chunk, one is a number chunk — the string sorts first
     if (aIsNumeric !== bIsNumeric) {
       return aIsNumeric ? 1 : -1
     }
 
-    // Both are numeric chunks
-    const numericComparison = compareNumericChunks(
-      aStr,
-      ai,
-      aEnd,
-      bStr,
-      bi,
-      bEnd,
-    )
-    if (numericComparison) {
-      return numericComparison
+    // Both are string chunks: compare char-by-char in a single lockstep pass
+    if (!aIsNumeric) {
+      let aEnded = false
+      let bEnded = false
+      while (!aEnded && !bEnded) {
+        if (aCode !== bCode) {
+          return aCode > bCode ? 1 : -1
+        }
+        ai++
+        bi++
+        aEnded = ai >= aLen
+        if (!aEnded) {
+          aCode = aStr.charCodeAt(ai)
+          aEnded = isDigit(aCode)
+        }
+        bEnded = bi >= bLen
+        if (!bEnded) {
+          bCode = bStr.charCodeAt(bi)
+          bEnded = isDigit(bCode)
+        }
+      }
+      if (aEnded !== bEnded) {
+        return aEnded ? -1 : 1
+      }
+      continue
+    }
+
+    // Both are numeric chunks: skip leading zeros while finding chunk ends
+    let aSigStart = ai
+    while (aSigStart < aLen && aStr.charCodeAt(aSigStart) === 48) {
+      aSigStart++
+    }
+    let aEnd = aSigStart
+    while (aEnd < aLen && isDigit(aStr.charCodeAt(aEnd))) {
+      aEnd++
+    }
+
+    let bSigStart = bi
+    while (bSigStart < bLen && bStr.charCodeAt(bSigStart) === 48) {
+      bSigStart++
+    }
+    let bEnd = bSigStart
+    while (bEnd < bLen && isDigit(bStr.charCodeAt(bEnd))) {
+      bEnd++
+    }
+
+    const aSigLen = aEnd - aSigStart
+    const bSigLen = bEnd - bSigStart
+
+    if (aSigLen !== 0 || bSigLen !== 0) {
+      if (aSigLen <= 15 && bSigLen <= 15) {
+        if (aSigLen !== bSigLen) {
+          return aSigLen > bSigLen ? 1 : -1
+        }
+        for (let k = 0; k < aSigLen; k++) {
+          const ac = aStr.charCodeAt(aSigStart + k)
+          const bc = bStr.charCodeAt(bSigStart + k)
+          if (ac !== bc) {
+            return ac > bc ? 1 : -1
+          }
+        }
+      } else {
+        // Preserve parseInt precision-collapse behavior for unusually large chunks.
+        const an = parseInt(aStr.slice(ai, aEnd), 10)
+        const bn = parseInt(bStr.slice(bi, bEnd), 10)
+        if (an > bn) {
+          return 1
+        }
+        if (bn > an) {
+          return -1
+        }
+      }
     }
 
     ai = aEnd
@@ -218,126 +302,29 @@ function compareAlphanumeric(aStr: string, bStr: string) {
   }
 
   // One side is exhausted — compare the counts of remaining non-empty chunks
-  return countRemainingChunks(aStr, ai) - countRemainingChunks(bStr, bi)
+  return ai < aLen
+    ? countRemainingChunks(aStr, ai)
+    : bi < bLen
+      ? -countRemainingChunks(bStr, bi)
+      : 0
 }
 
 function isDigit(charCode: number) {
   return charCode >= 48 && charCode <= 57
 }
 
-function findChunkEnd(str: string, start: number, isNumeric: boolean) {
-  let end = start + 1
-  while (end < str.length && isDigit(str.charCodeAt(end)) === isNumeric) {
-    end++
-  }
-  return end
-}
-
-function compareStringChunks(
-  aStr: string,
-  aStart: number,
-  aEnd: number,
-  bStr: string,
-  bStart: number,
-  bEnd: number,
-) {
-  const aLength = aEnd - aStart
-  const bLength = bEnd - bStart
-  const minLength = aLength < bLength ? aLength : bLength
-
-  for (let i = 0; i < minLength; i++) {
-    const aCode = aStr.charCodeAt(aStart + i)
-    const bCode = bStr.charCodeAt(bStart + i)
-
-    if (aCode > bCode) {
-      return 1
-    }
-    if (bCode > aCode) {
-      return -1
-    }
-  }
-
-  if (aLength > bLength) {
-    return 1
-  }
-  if (bLength > aLength) {
-    return -1
-  }
-  return 0
-}
-
-function compareNumericChunks(
-  aStr: string,
-  aStart: number,
-  aEnd: number,
-  bStr: string,
-  bStart: number,
-  bEnd: number,
-) {
-  let aSignificantStart = aStart
-  while (
-    aSignificantStart < aEnd &&
-    aStr.charCodeAt(aSignificantStart) === 48
-  ) {
-    aSignificantStart++
-  }
-
-  let bSignificantStart = bStart
-  while (
-    bSignificantStart < bEnd &&
-    bStr.charCodeAt(bSignificantStart) === 48
-  ) {
-    bSignificantStart++
-  }
-
-  const aSignificantLength = aEnd - aSignificantStart
-  const bSignificantLength = bEnd - bSignificantStart
-
-  if (aSignificantLength === 0 && bSignificantLength === 0) {
-    return 0
-  }
-
-  if (aSignificantLength <= 15 && bSignificantLength <= 15) {
-    const an = parseSmallInt(aStr, aSignificantStart, aEnd)
-    const bn = parseSmallInt(bStr, bSignificantStart, bEnd)
-
-    if (an > bn) {
-      return 1
-    }
-    if (bn > an) {
-      return -1
-    }
-    return 0
-  }
-
-  // Preserve parseInt precision-collapse behavior for unusually large chunks.
-  const an = parseInt(aStr.slice(aStart, aEnd), 10)
-  const bn = parseInt(bStr.slice(bStart, bEnd), 10)
-
-  if (an > bn) {
-    return 1
-  }
-  if (bn > an) {
-    return -1
-  }
-  return 0
-}
-
-function parseSmallInt(str: string, start: number, end: number) {
-  let result = 0
-  for (let i = start; i < end; i++) {
-    result = result * 10 + str.charCodeAt(i) - 48
-  }
-  return result
-}
-
 function countRemainingChunks(str: string, start: number) {
   let count = 0
   let index = start
+  const len = str.length
 
-  while (index < str.length) {
+  while (index < len) {
     count++
-    index = findChunkEnd(str, index, isDigit(str.charCodeAt(index)))
+    const isNum = isDigit(str.charCodeAt(index))
+    index++
+    while (index < len && isDigit(str.charCodeAt(index)) === isNum) {
+      index++
+    }
   }
 
   return count

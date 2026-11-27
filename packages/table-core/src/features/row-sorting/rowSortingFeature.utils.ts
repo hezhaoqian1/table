@@ -1,5 +1,5 @@
 import { cloneState, isFunction, setStateSlice } from '../../utils'
-import { reSplitAlphaNumeric, sortFn_basic } from './sortFns'
+import { sortFn_basic } from './sortFns'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -131,7 +131,7 @@ export function column_getAutoSortFn<
     if (typeof value === 'string') {
       isString = true
 
-      if (value.split(reSplitAlphaNumeric).length > 1) {
+      if (/\d/.test(value)) {
         sortFnName = 'alphanumeric'
         break
       }

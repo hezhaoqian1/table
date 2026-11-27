@@ -23,7 +23,10 @@ import type {
   ColumnFiltersState,
   FilterFn,
   Row,
+  RowData,
+  RowModel,
   Table,
+  TableFeatures,
 } from '../../src'
 
 // ---------------------------------------------------------------------------
@@ -1962,6 +1965,165 @@ describe('incremental prefix/substring narrowing & invalidation fallback', () =>
         'literal',
         'other-a',
       ])
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 7. PR-2 Red-Team Audit #2: Pre-Populated _valuesCache (_valuesCacheVersion === undefined)
+// ---------------------------------------------------------------------------
+
+describe('PR-2 Red-Team Audit #2: pre-populated row._valuesCache with undefined _valuesCacheVersion', () => {
+  it('reads pre-populated row._valuesCache instead of stale row.original[plainKey] for both default auto and explicit getColumnCanGlobalFilter', () => {
+    interface PrePopRow {
+      id: string
+      name: string
+      tag: string | null
+    }
+
+    const data: Array<PrePopRow> = [
+      { id: 'g0', name: 'raw-alpha', tag: null },
+      { id: 'g1', name: 'raw-needle', tag: null },
+      { id: 'g2', name: 'raw-gamma', tag: null },
+    ]
+
+    const cacheOverrides: Record<string, { name: string; tag: string | null }> =
+      {
+        g0: { name: 'cached-zebra', tag: 'secret-needle' },
+        g1: { name: 'cached-omega', tag: 'cached-other' },
+        g2: { name: 'cached-needle', tag: null },
+      }
+
+    const createPrePopulatedCoreRowModel = <
+      TFeatures extends TableFeatures,
+      TData extends RowData,
+    >() => {
+      const baseFactory = createCoreRowModel<TFeatures, TData>()
+      return (table: Table<TFeatures, TData>) => {
+        const getBase = baseFactory(table)
+        const patched = new WeakSet<object>()
+        return (): RowModel<TFeatures, TData> => {
+          const model = getBase()
+          if (!patched.has(model)) {
+            patched.add(model)
+            for (const row of model.flatRows) {
+              const override = cacheOverrides[row.id]
+              if (override) {
+                row._valuesCacheVersion = undefined
+                row._valuesCache['name'] = override.name
+                row._valuesCache['tag'] = override.tag
+              }
+            }
+          }
+          return model
+        }
+      }
+    }
+
+    const prePopFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      coreRowModel: createPrePopulatedCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      filterFns,
+    })
+
+    const columns: Array<ColumnDef<typeof prePopFeatures, PrePopRow, unknown>> =
+      [
+        { id: 'name', accessorKey: 'name' },
+        { id: 'tag', accessorKey: 'tag' },
+      ]
+
+    // Case A: Default auto getColumnCanGlobalFilter (do NOT call row.getValue() beforehand!)
+    const autoTable = constructTable({
+      features: prePopFeatures,
+      data,
+      columns,
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+
+    autoTable.setGlobalFilter('needle')
+    expect(autoTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'g0',
+      'g2',
+    ])
+
+    autoTable.setGlobalFilter('raw-needle')
+    expect(autoTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([])
+
+    autoTable.setGlobalFilter('cached-')
+    expect(autoTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'g0',
+      'g1',
+      'g2',
+    ])
+    // Incremental narrowing must also match pre-populated _valuesCache
+    autoTable.setGlobalFilter('cached-needle')
+    expect(autoTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'g2',
+    ])
+
+    autoTable.setGlobalFilter('secret-needle')
+    expect(autoTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'g0',
+    ])
+
+    for (const row of autoTable.getCoreRowModel().flatRows) {
+      const override = cacheOverrides[row.id]!
+      expect(row.getValue('name')).toBe(override.name)
+      expect(row.getValue('tag')).toBe(override.tag)
+    }
+
+    // Case B: Explicit getColumnCanGlobalFilter: () => true (fresh table instances so _valuesCacheVersion starts undefined)
+    for (const fnName of [
+      'includesString',
+      'includesStringSensitive',
+    ] as const) {
+      const explicitTable = constructTable({
+        features: prePopFeatures,
+        data,
+        columns,
+        getRowId: (r) => r.id,
+        globalFilterFn: fnName,
+        getColumnCanGlobalFilter: () => true,
+      })
+
+      explicitTable.setGlobalFilter('needle')
+      expect(
+        explicitTable.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit(${fnName}) needle`,
+      ).toEqual(['g0', 'g2'])
+
+      explicitTable.setGlobalFilter('raw-needle')
+      expect(
+        explicitTable.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit(${fnName}) raw-needle`,
+      ).toEqual([])
+
+      explicitTable.setGlobalFilter('cached-')
+      expect(
+        explicitTable.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit(${fnName}) cached-`,
+      ).toEqual(['g0', 'g1', 'g2'])
+
+      explicitTable.setGlobalFilter('cached-omega')
+      expect(
+        explicitTable.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit(${fnName}) narrow cached-omega`,
+      ).toEqual(['g1'])
+
+      explicitTable.setGlobalFilter('NEEDLE')
+      expect(
+        explicitTable.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit(${fnName}) NEEDLE`,
+      ).toEqual(fnName === 'includesString' ? ['g0', 'g2'] : [])
+
+      for (const row of explicitTable.getCoreRowModel().flatRows) {
+        const override = cacheOverrides[row.id]!
+        expect(row.getValue('name')).toBe(override.name)
+        expect(row.getValue('tag')).toBe(override.tag)
+      }
     }
   })
 })
