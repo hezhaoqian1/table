@@ -49,7 +49,7 @@ export function compareBasic(a: unknown, b: unknown): number {
   }
 
   if (a == null || b == null) {
-    return a == null && b == null ? 0 : a == null ? 1 : -1
+    return a == null && b == null ? 0 : a == null ? -1 : 1
   }
 
   const aType = typeof a

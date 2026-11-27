@@ -86,12 +86,15 @@ function refCompareText(a: string, b: string): number {
 
 function refCompareBasic(a: unknown, b: unknown): number {
   if (a === b) return 0
-  if (
-    typeof a === 'number' &&
-    typeof b === 'number' &&
-    !Number.isNaN(a) &&
-    !Number.isNaN(b)
-  ) {
+  const aNaN = Number.isNaN(a)
+  const bNaN = Number.isNaN(b)
+  if (aNaN || bNaN) {
+    return aNaN && bNaN ? 0 : aNaN ? 1 : -1
+  }
+  if (a == null || b == null) {
+    return a == null && b == null ? 0 : a == null ? -1 : 1
+  }
+  if (typeof a === 'number' && typeof b === 'number') {
     return a > b ? 1 : -1
   }
   if (typeof a === 'string' && typeof b === 'string') {
@@ -2125,11 +2128,14 @@ describe('PR-4 Red-Team Audit #2: cache throw recovery, strict weak ordering, Sy
       undefined,
     ]
 
-    // Explicit irreflexivity & antisymmetry checks
+    // Explicit irreflexivity, antisymmetry & null-ordering checks
     expect(cmpBasic(NaN, NaN)).toBe(0)
     expect(cmpBasic(NaN, 10)).toBe(-cmpBasic(10, NaN))
     expect(cmpBasic(10, NaN)).toBe(-1)
     expect(cmpBasic(NaN, 10)).toBe(1)
+    expect(cmpBasic(null, 250000)).toBe(-1)
+    expect(cmpBasic(250000, null)).toBe(1)
+    expect(cmpBasic(null, undefined)).toBe(0)
     expect(cmpBasic(null, undefined) + cmpBasic(undefined, null)).toBe(0)
 
     for (let i = 0; i < swoDomain.length; i++) {
@@ -2240,6 +2246,38 @@ describe('PR-4 Red-Team Audit #2: cache throw recovery, strict weak ordering, Sy
         }
       }
     }
+
+    // 2b. Backward-compatible null placement in desc & asc: [10, null, 5, 250000, null]
+    //     desc MUST place highest salary (250000) first and nulls last (preserving tie order)
+    const salaryNullData: Array<{ id: string; salary: number | null }> = [
+      { id: 's10', salary: 10 },
+      { id: 'n0', salary: null },
+      { id: 's5', salary: 5 },
+      { id: 's250k', salary: 250000 },
+      { id: 'n1', salary: null },
+    ]
+    const salaryNullTable = constructTable({
+      features: sortFeatures,
+      data: salaryNullData,
+      columns: [{ id: 'salary', accessorKey: 'salary', sortFn: 'basic' }],
+      getRowId: (r) => r.id,
+      initialState: { sorting: [{ id: 'salary', desc: true }] },
+    })
+    expect(salaryNullTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      's250k',
+      's10',
+      's5',
+      'n0',
+      'n1',
+    ])
+    salaryNullTable.setSorting([{ id: 'salary', desc: false }])
+    expect(salaryNullTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'n0',
+      'n1',
+      's5',
+      's10',
+      's250k',
+    ])
 
     // 3. Multi-column tie-breaking across duplicate NaN rows
     interface MultiNaNRow {
