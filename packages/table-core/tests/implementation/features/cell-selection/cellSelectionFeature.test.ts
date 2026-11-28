@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  cellSelectionFeature,
   columnVisibilityFeature,
   constructTable,
   createPaginatedRowModel,
   rowPaginationFeature,
 } from '../../../../src'
+import { cellSelectionFeature } from '../../../../src/spreadsheet'
 import { testFeatures } from '../../../fixtures/features'
 import type { CellSelectionState, ColumnDef, Table } from '../../../../src'
 

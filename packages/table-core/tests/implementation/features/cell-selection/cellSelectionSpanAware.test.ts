@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { columnVisibilityFeature, constructTable } from '../../../../src'
 import {
   cellSelectionFeature,
   cellSpanningFeature,
-  columnVisibilityFeature,
-  constructTable,
-} from '../../../../src'
+} from '../../../../src/spreadsheet'
 import { testFeatures } from '../../../fixtures/features'
 import type { ColumnDef, Table } from '../../../../src'
 

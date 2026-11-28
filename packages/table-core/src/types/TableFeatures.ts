@@ -10,6 +10,7 @@ import type { Table_Internal } from './Table'
 import type { TableOptions_All } from './TableOptions'
 import type { TableState_All } from './TableState'
 import type { StockFeatures } from '../features/stockFeatures'
+import type { SpreadsheetFeatures } from '../spreadsheet'
 import type { RowModel } from '../core/row-models/coreRowModelsFeature.types'
 import type { FilterFn } from '../features/column-filtering/columnFilteringFeature.types'
 import type { SortFn } from '../features/row-sorting/rowSortingFeature.types'
@@ -175,14 +176,18 @@ export type ValidateFeatureSlots<TFeatures extends TableFeatures> =
 /**
  * Complete feature registry for a table.
  *
- * This type combines core features, stock features, declaration-merged custom
- * plugins, row-model factory slots, function registries, and type-only meta
- * slots. The concrete `features` object passed to `tableFeatures()` determines
- * which feature APIs are included throughout table, row, column, cell, header,
- * options, and state types.
+ * This type combines core features, stock features, spreadsheet features,
+ * declaration-merged custom plugins, row-model factory slots, function
+ * registries, and type-only meta slots. The concrete `features` object passed
+ * to `tableFeatures()` determines which feature APIs are included throughout
+ * table, row, column, cell, header, options, and state types.
  */
 export interface TableFeatures
-  extends Partial<CoreFeatures>, Partial<StockFeatures>, Partial<Plugins> {
+  extends
+    Partial<CoreFeatures>,
+    Partial<StockFeatures>,
+    Partial<SpreadsheetFeatures>,
+    Partial<Plugins> {
   /**
    * Registry of aggregation functions available to this table by name.
    *

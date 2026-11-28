@@ -3,6 +3,7 @@ import { defineConfig } from 'tsdown'
 export default defineConfig({
   entry: [
     './src/index.ts',
+    './src/spreadsheet.ts',
     './src/static-functions.ts',
     './src/flex-render.ts',
     './src/reactivity.ts',

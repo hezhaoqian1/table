@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cellSelectionFeature,
   columnFilteringFeature,
   columnOrderingFeature,
   columnPinningFeature,
@@ -14,6 +13,7 @@ import {
   rowSortingFeature,
   sortFns,
 } from '../../../../src'
+import { cellSelectionFeature } from '../../../../src/spreadsheet'
 import { testFeatures } from '../../../fixtures/features'
 import type { ColumnDef, Table } from '../../../../src'
 

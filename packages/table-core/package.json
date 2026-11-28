@@ -33,6 +33,7 @@
     "./experimental-worker-plugin": "./dist/experimental-worker-plugin.js",
     "./flex-render": "./dist/flex-render.js",
     "./reactivity": "./dist/reactivity.js",
+    "./spreadsheet": "./dist/spreadsheet.js",
     "./static-functions": "./dist/static-functions.js",
     "./store-reactivity-bindings": "./dist/store-reactivity-bindings.js",
     "./package.json": "./package.json"

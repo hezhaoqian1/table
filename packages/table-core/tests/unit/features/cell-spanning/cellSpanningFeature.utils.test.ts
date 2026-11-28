@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { cellSpanningFeature, constructTable } from '../../../../src'
+import { constructTable } from '../../../../src'
+import { cellSpanningFeature } from '../../../../src/spreadsheet'
 import {
   cell_getColSpan,
   cell_getIsCovered,

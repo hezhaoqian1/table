@@ -69,12 +69,10 @@ export * from './features/row-aggregation/rowAggregationFeature'
 export * from './features/row-aggregation/rowAggregationFeature.types'
 export * from './features/row-aggregation/aggregationFns'
 
-// cellSelectionFeature
-export * from './features/cell-selection/cellSelectionFeature'
+// cellSelectionFeature (runtime feature exported from '@tanstack/table-core/spreadsheet')
 export * from './features/cell-selection/cellSelectionFeature.types'
 
-// cellSpanningFeature
-export * from './features/cell-spanning/cellSpanningFeature'
+// cellSpanningFeature (runtime feature exported from '@tanstack/table-core/spreadsheet')
 export * from './features/cell-spanning/cellSpanningFeature.types'
 
 // columnFacetingFeature
