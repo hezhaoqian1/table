@@ -1,4 +1,5 @@
 import { cloneState, hasOwn, makeObjectMap, setStateSlice } from '../../utils'
+import { getGroupedRowRawRows } from '../../core/internalCache'
 import type { RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -384,9 +385,11 @@ export function row_getCanExpand<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
+  const raw = getGroupedRowRawRows(row)
   return (
     row.table.options.getRowCanExpand?.(row) ??
-    ((row.table.options.enableExpanding ?? true) && !!row.subRows.length)
+    ((row.table.options.enableExpanding ?? true) &&
+      !!(raw ? raw.rows.length : row.subRows.length))
   )
 }
 

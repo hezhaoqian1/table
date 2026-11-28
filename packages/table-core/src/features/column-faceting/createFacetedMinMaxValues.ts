@@ -87,8 +87,12 @@ function _createFacetedMinMaxValues<
   for (let i = 0; i < flatRows.length; i++) {
     for (let c = 0; c < columnIds.length; c++) {
       const raw = flatRows[i]!.getValue(columnIds[c]!)
-      if (typeof raw === 'symbol') continue
-      const value = Number(raw)
+      let value: number
+      try {
+        value = Number(raw)
+      } catch {
+        continue
+      }
       if (Number.isNaN(value)) continue
       foundAny = true
       if (value < facetedMinValue) facetedMinValue = value

@@ -111,8 +111,13 @@ export function compareDatetime(a: unknown, b: unknown): number {
         : -1
   }
   // Preserves upstream relational semantics including invalid dates
-  // (`sortFn_datetime(new Date(NaN), 1000) === 0`, pinned by sortFns.test.ts).
-  const ca = a as number | string | Date
-  const cb = b as number | string | Date
-  return ca > cb ? 1 : ca < cb ? -1 : 0
+  // (`sortFn_datetime(new Date(NaN), 1000) === 0`, pinned by sortFns.test.ts),
+  // while guarding against null-prototype or throwing `[Symbol.toPrimitive]` objects.
+  try {
+    const ca = a as number | string | Date
+    const cb = b as number | string | Date
+    return ca > cb ? 1 : ca < cb ? -1 : 0
+  } catch {
+    return 0
+  }
 }

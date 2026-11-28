@@ -2801,4 +2801,112 @@ describe('PR-4 Red-Team Audit #2: cache throw recovery, strict weak ordering, Sy
       }
     }
   })
+
+  it('handles Object.create(null) and throwing [Symbol.toPrimitive] safely in sortFn_datetime without throwing and preserves tie stability', () => {
+    const nullProtoObj: unknown = Object.create(null)
+    const throwingPrim: unknown = {
+      [Symbol.toPrimitive]() {
+        throw new TypeError('boom')
+      },
+    }
+    const sym = Symbol('s')
+    const dEarly = new Date(Date.UTC(2022, 0, 1))
+    const dLate = new Date(Date.UTC(2024, 0, 1))
+    const invalidDate = new Date(NaN)
+
+    const normalizeSign = (n: number): -1 | 0 | 1 => (n < 0 ? -1 : n > 0 ? 1 : 0)
+    const cmpDt = (a: unknown, b: unknown): -1 | 0 | 1 =>
+      normalizeSign(sortFn_datetime(makeValueRow(a), makeValueRow(b), 'col'))
+
+    // 1. Direct comparator: zero throws, irreflexivity, and strict antisymmetry across all adversarial values
+    const adversarialDomain: ReadonlyArray<unknown> = [
+      dEarly,
+      dLate,
+      nullProtoObj,
+      throwingPrim,
+      sym,
+      null,
+      undefined,
+      invalidDate,
+    ]
+
+    for (const x of adversarialDomain) {
+      expect(() => cmpDt(x, x)).not.toThrow()
+      expect(cmpDt(x, x), `irreflexive(${typeof x})`).toBe(0)
+      for (const y of adversarialDomain) {
+        let xy = 0
+        let yx = 0
+        expect(() => {
+          xy = cmpDt(x, y)
+          yx = cmpDt(y, x)
+        }).not.toThrow()
+        expect(xy + yx, `antisymmetric(${typeof x}, ${typeof y})`).toBe(0)
+      }
+    }
+
+    // Invalid Date === 0 contract remains intact
+    expect(sortFn_datetime(makeValueRow(invalidDate), makeValueRow(1000), 'col')).toBe(0)
+
+    // 2. Table sorting via getSortedRowModel(): no throw, deterministic across runs, exact tie stability
+    interface AdversarialDtRow {
+      id: string
+      dt: unknown
+    }
+    const data: Array<AdversarialDtRow> = [
+      { id: 'late', dt: dLate },
+      { id: 'null-proto-0', dt: nullProtoObj },
+      { id: 'throw-prim-0', dt: throwingPrim },
+      { id: 'sym', dt: sym },
+      { id: 'null-val', dt: null },
+      { id: 'undef-val', dt: undefined },
+      { id: 'invalid-date', dt: invalidDate },
+      { id: 'null-proto-1', dt: nullProtoObj },
+      { id: 'throw-prim-1', dt: throwingPrim },
+      { id: 'early', dt: dEarly },
+    ]
+
+    for (const sortUndefined of [1, false] as const) {
+      for (const desc of [false, true] as const) {
+        const buildAndSort = () => {
+          const table = constructTable({
+            features: sortFeatures,
+            data,
+            columns: [
+              { id: 'dt', accessorKey: 'dt', sortFn: 'datetime', sortUndefined },
+            ],
+            getRowId: (r) => r.id,
+            initialState: { sorting: [{ id: 'dt', desc }] },
+          })
+          return table.getSortedRowModel().rows.map((r) => r.id)
+        }
+
+        let firstRun: Array<string> = []
+        let secondRun: Array<string> = []
+        expect(() => {
+          firstRun = buildAndSort()
+          secondRun = buildAndSort()
+        }).not.toThrow()
+
+        // Deterministic across runs & preserves all rows
+        expect(firstRun.length).toBe(data.length)
+        expect(firstRun).toEqual(secondRun)
+
+        // Exact tie stability (rowA.index - rowB.index) for identical adversarial values in BOTH asc and desc
+        expect(firstRun.indexOf('null-proto-0')).toBeLessThan(
+          firstRun.indexOf('null-proto-1'),
+        )
+        expect(firstRun.indexOf('throw-prim-0')).toBeLessThan(
+          firstRun.indexOf('throw-prim-1'),
+        )
+
+        if (sortUndefined === 1) {
+          if (desc) {
+            expect(firstRun[0]).toBe('undef-val')
+          } else {
+            expect(firstRun[firstRun.length - 1]).toBe('undef-val')
+          }
+        }
+      }
+    }
+  })
 })

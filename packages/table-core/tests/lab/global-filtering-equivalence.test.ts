@@ -2127,3 +2127,118 @@ describe('PR-2 Red-Team Audit #2: pre-populated row._valuesCache with undefined 
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// 8. Surprise Audit #3 Reproducer: Prototype-Inherited row.getValue Override
+// ---------------------------------------------------------------------------
+
+describe('PR-2 Surprise Audit #3: prototype-inherited row.getValue override in matchRowGlobalFast', () => {
+  it('invokes prototype-inherited row.getValue override (hasOwn === false) on plain accessorKey columns', () => {
+    interface SubProtoRow {
+      id: string
+      name: string
+    }
+
+    const data: Array<SubProtoRow> = [
+      { id: 'sp0', name: 'raw-zero' },
+      { id: 'sp1', name: 'raw-one' },
+      { id: 'sp2', name: 'raw-two' },
+      { id: 'sp3', name: 'raw-three' },
+    ]
+
+    const createSubProtoCoreRowModel = <
+      TFeatures extends TableFeatures,
+      TData extends RowData,
+    >() => {
+      const baseFactory = createCoreRowModel<TFeatures, TData>()
+      return (table: Table<TFeatures, TData>) => {
+        const getBase = baseFactory(table)
+        const patched = new WeakSet<object>()
+        return (): RowModel<TFeatures, TData> => {
+          const model = getBase()
+          if (!patched.has(model)) {
+            patched.add(model)
+            for (const row of model.flatRows) {
+              if (row.id === 'sp0' || row.id === 'sp2') {
+                const subProto = Object.create(
+                  Object.getPrototypeOf(row) as object,
+                ) as {
+                  getValue: (colId: string) => unknown
+                }
+                subProto.getValue = (colId: string) =>
+                  colId === 'name'
+                    ? 'Injected'
+                    : (row.original as unknown as Record<string, unknown>)[
+                        colId
+                      ]
+                Object.setPrototypeOf(row, subProto)
+              }
+            }
+          }
+          return model
+        }
+      }
+    }
+
+    const subProtoFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      coreRowModel: createSubProtoCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      filterFns,
+    })
+
+    const columns: Array<
+      ColumnDef<typeof subProtoFeatures, SubProtoRow, unknown>
+    > = [{ id: 'name', accessorKey: 'name' }]
+
+    // Verify BOTH default auto getColumnCanGlobalFilter AND explicit () => true
+    for (const explicit of [false, true] as const) {
+      const table = constructTable({
+        features: subProtoFeatures,
+        data,
+        columns,
+        getRowId: (r) => r.id,
+        globalFilterFn: 'includesString',
+        ...(explicit ? { getColumnCanGlobalFilter: () => true } : {}),
+      })
+
+      // Confirm sp0 & sp2 have NO own 'getValue' property (inherited via custom subProto!)
+      const coreRows = table.getCoreRowModel().flatRows
+      expect(
+        Object.prototype.hasOwnProperty.call(coreRows[0], 'getValue'),
+      ).toBe(false)
+      expect(
+        Object.prototype.hasOwnProperty.call(coreRows[2], 'getValue'),
+      ).toBe(false)
+
+      // Progressive search 'inj' -> 'injected' MUST match sp0 & sp2 (2 rows, NOT 0!)
+      table.setGlobalFilter('inj')
+      expect(
+        table.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit=${explicit} 'inj'`,
+      ).toEqual(['sp0', 'sp2'])
+
+      table.setGlobalFilter('injected')
+      expect(
+        table.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit=${explicit} 'injected'`,
+      ).toEqual(['sp0', 'sp2'])
+
+      // Brute-force oracle parity against row.getValue('name')
+      const oracleIds = coreRows
+        .filter((r) => String(r.getValue('name')).toLowerCase().includes('injected'))
+        .map((r) => r.id)
+      expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(
+        oracleIds,
+      )
+
+      // Raw original values on sp0/sp2 must NOT match since getValue returns 'Injected'
+      table.setGlobalFilter('raw-zero')
+      expect(
+        table.getFilteredRowModel().rows.map((r) => r.id),
+        `explicit=${explicit} 'raw-zero'`,
+      ).toEqual([])
+    }
+  })
+})

@@ -1,15 +1,14 @@
 import {
   copyInstancePropertiesWithoutMemos,
   makeObjectMap,
-  tableMemo,
 } from '../../utils'
 import { autoResetPageIndex } from '../../core/featureStubs'
 import {
-  createRowModelRevision,
-  getRowModelRevision,
+  createRevisionedRowModelMemo,
+  getPlainAccessorKey,
+  getRowProtoGetValue,
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
-  setRowModelRevision,
 } from '../../core/internalCache'
 import { SORT_FN_KIND, compareBasic, compareDatetime } from './sortFnKind'
 import { column_getCanSort, column_getSortFn } from './rowSortingFeature.utils'
@@ -110,18 +109,11 @@ export function createSortedRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
-    let hasRun = false
-    let pendingAutoReset = false
-    let outputRevision = 0
-    let prevUpstreamKey: unknown
-    let prevSorting: unknown
-    let prevEnableSorting: unknown
-
-    return tableMemo({
-      feature: 'rowSortingFeature',
+    return createRevisionedRowModelMemo(
       table,
-      fnName: 'table.getSortedRowModel',
-      memoDeps: () => {
+      'rowSortingFeature',
+      'table.getSortedRowModel',
+      () => {
         const sorting = table.atoms.sorting?.get()
         const hasSorting = Boolean(sorting?.length)
         return [
@@ -132,47 +124,11 @@ export function createSortedRowModel<
           hasSorting ? table.options.enableSorting : undefined,
         ]
       },
-      fn: (
-        sorting,
-        preSortedRowModel,
-        _columns,
-        _defaultColumn,
-        enableSorting,
-      ) => {
-        const upstreamKey =
-          getRowModelRevision(preSortedRowModel) ?? preSortedRowModel
-        const rowInputsChanged =
-          hasRun &&
-          (sorting !== prevSorting ||
-            upstreamKey !== prevUpstreamKey ||
-            enableSorting !== prevEnableSorting)
-
-        const rowModel = _createSortedRowModel(table)
-
-        prevSorting = sorting
-        prevUpstreamKey = upstreamKey
-        prevEnableSorting = enableSorting
-        hasRun = true
-
-        if (rowModel !== preSortedRowModel) {
-          if (!outputRevision || rowInputsChanged) {
-            outputRevision = createRowModelRevision(rowModel)
-          } else {
-            setRowModelRevision(rowModel, outputRevision)
-          }
-        }
-        if (rowInputsChanged) {
-          pendingAutoReset = true
-        }
-        return rowModel
-      },
-      onAfterUpdate: () => {
-        if (pendingAutoReset) {
-          pendingAutoReset = false
-          autoResetPageIndex(table)
-        }
-      },
-    })
+      (deps) => deps[1],
+      (deps) => [deps[0], deps[4]],
+      () => _createSortedRowModel(table),
+      () => autoResetPageIndex(table),
+    )
   }
 }
 
@@ -234,16 +190,7 @@ function _createSortedRowModel<
         ? meta.kind
         : undefined
 
-    const colDef = column.columnDef as {
-      accessorKey?: unknown
-      accessorFn?: unknown
-    }
-    const plainKey =
-      typeof colDef.accessorKey === 'string' &&
-      !colDef.accessorKey.includes('.') &&
-      !colDef.accessorFn
-        ? colDef.accessorKey
-        : undefined
+    const plainKey = getPlainAccessorKey(column.columnDef)
 
     resolvedSorting.push({
       id: sortEntry.id,
@@ -264,6 +211,7 @@ function _createSortedRowModel<
   }
 
   const columnsVersion = getTableColumnsVersion(table)
+  const protoGetValue = getRowProtoGetValue(table)
   const sortCount = resolvedSorting.length
   const col0 = resolvedSorting[0]!
   const col0NeedsKeys = col0.isCreated || col0.undefOrder !== 0
@@ -378,6 +326,7 @@ function _createSortedRowModel<
               col0Id,
               col0PlainKey,
               columnsVersion,
+              protoGetValue,
             )
             if (trackUndefined0 && raw === undefined) {
               keys[i] = UNDEFINED_KEY
@@ -496,6 +445,7 @@ function _createSortedRowModel<
             entry.id,
             entry.plainKey,
             columnsVersion,
+            protoGetValue,
           )
           if (entry.undefOrder !== 0 && raw === undefined) {
             val = UNDEFINED_KEY

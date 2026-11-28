@@ -1,4 +1,4 @@
-import { hasOwn, makeObjectMap, tableMemo } from '../../utils'
+import { hasOwn, makeObjectMap } from '../../utils'
 import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
   autoResetPageIndex,
@@ -6,11 +6,11 @@ import {
   getGlobalFilterFn,
 } from '../../core/featureStubs'
 import {
-  createRowModelRevision,
-  getRowModelRevision,
+  createRevisionedRowModelMemo,
+  getPlainAccessorKey,
+  getRowProtoGetValue,
   getTableColumnsVersion,
   isRowValuesCacheValid,
-  setRowModelRevision,
 } from '../../core/internalCache'
 import { FILTER_FN_KIND } from './filterFnKind'
 import { filterRows } from './filterRowsUtils'
@@ -85,6 +85,7 @@ function matchRowGlobalFast<
   fastGlobalQuery: string,
   fastGlobalCaseSensitive: boolean,
   columnsVersion: number,
+  protoGetValue: unknown,
 ): boolean {
   let scanned = fastScannedCols[rowIndex]!
   let text = fastTexts[rowIndex]!
@@ -94,7 +95,8 @@ function matchRowGlobalFast<
   }
 
   if (scanned < fastColCount) {
-    const hasOwnGetValue = hasOwn(row, 'getValue')
+    const canUsePlainGetValue =
+      protoGetValue !== undefined && row.getValue === protoGetValue
     const original = row.original as Record<string, unknown> | null | undefined
     const valuesCacheValid = isRowValuesCacheValid(row, columnsVersion)
     const valuesCache = row._valuesCache
@@ -105,8 +107,12 @@ function matchRowGlobalFast<
       scanned++
 
       let raw: unknown
-      if (plainKey !== undefined && !hasOwnGetValue) {
-        if (valuesCacheValid && hasOwn(valuesCache, colId)) {
+      if (plainKey !== undefined && canUsePlainGetValue) {
+        if (
+          valuesCacheValid &&
+          colId in valuesCache &&
+          hasOwn(valuesCache, colId)
+        ) {
           raw = valuesCache[colId]
         } else {
           raw = original?.[plainKey]
@@ -196,25 +202,15 @@ export function createFilteredRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
-    let hasRun = false
-    let pendingAutoReset = false
-    let outputRevision = 0
-    let prevUpstreamKey: unknown
-    let prevColumnFilters: unknown
-    let prevGlobalFilter: unknown
-    let prevFilterFromLeafRows: unknown
-    let prevMaxLeafRowFilterDepth: unknown
-    let prevEnableGlobalFilter: unknown
-    let prevEnableFilters: unknown
     const narrowingRef: GlobalNarrowingRef<TFeatures, TData> = {
       current: undefined,
     }
 
-    return tableMemo({
-      feature: 'columnFilteringFeature',
+    return createRevisionedRowModelMemo(
       table,
-      fnName: 'table.getFilteredRowModel',
-      memoDeps: () => {
+      'columnFilteringFeature',
+      'table.getFilteredRowModel',
+      () => {
         const preFilteredRowModel = table.getPreFilteredRowModel()
         const columnFilters = table.atoms.columnFilters?.get()
         const globalFilter = table.atoms.globalFilter?.get()
@@ -239,60 +235,11 @@ export function createFilteredRowModel<
           hasGlobalFilter ? table.getAllLeafColumns() : undefined,
         ]
       },
-      fn: (
-        preFilteredRowModel,
-        columnFilters,
-        globalFilter,
-        _columns,
-        _defaultColumn,
-        filterFromLeafRows,
-        maxLeafRowFilterDepth,
-        _globalFilterFn,
-        enableGlobalFilter,
-        enableFilters,
-      ) => {
-        const upstreamKey =
-          getRowModelRevision(preFilteredRowModel) ?? preFilteredRowModel
-        const rowInputsChanged =
-          hasRun &&
-          (upstreamKey !== prevUpstreamKey ||
-            columnFilters !== prevColumnFilters ||
-            !Object.is(globalFilter, prevGlobalFilter) ||
-            filterFromLeafRows !== prevFilterFromLeafRows ||
-            !Object.is(maxLeafRowFilterDepth, prevMaxLeafRowFilterDepth) ||
-            enableGlobalFilter !== prevEnableGlobalFilter ||
-            enableFilters !== prevEnableFilters)
-
-        const rowModel = _createFilteredRowModel(table, narrowingRef)
-
-        prevUpstreamKey = upstreamKey
-        prevColumnFilters = columnFilters
-        prevGlobalFilter = globalFilter
-        prevFilterFromLeafRows = filterFromLeafRows
-        prevMaxLeafRowFilterDepth = maxLeafRowFilterDepth
-        prevEnableGlobalFilter = enableGlobalFilter
-        prevEnableFilters = enableFilters
-        hasRun = true
-
-        if (rowModel !== preFilteredRowModel) {
-          if (!outputRevision || rowInputsChanged) {
-            outputRevision = createRowModelRevision(rowModel)
-          } else {
-            setRowModelRevision(rowModel, outputRevision)
-          }
-        }
-        if (rowInputsChanged) {
-          pendingAutoReset = true
-        }
-        return rowModel
-      },
-      onAfterUpdate: () => {
-        if (pendingAutoReset) {
-          pendingAutoReset = false
-          autoResetPageIndex(table)
-        }
-      },
-    })
+      (deps) => deps[0],
+      (deps) => [deps[1], deps[2], deps[5], deps[6], deps[8], deps[9]],
+      () => _createFilteredRowModel(table, narrowingRef),
+      () => autoResetPageIndex(table),
+    )
   }
 }
 
@@ -378,6 +325,7 @@ function _createFilteredRowModel<
   let globalColIds: Array<string> | undefined
   let globalPlainKeys: Array<string | undefined> | undefined
   let columnsVersion = 0
+  let protoGetValue: unknown
 
   // A global filter value only exists when globalFilteringFeature is
   // registered, so its global filter fn is resolved only when one is set
@@ -421,6 +369,7 @@ function _createFilteredRowModel<
         fastGlobalQuery = resolvedGlobalValue
         fastGlobalCaseSensitive = stringFilterMeta.caseSensitive
         columnsVersion = getTableColumnsVersion(table)
+        protoGetValue = getRowProtoGetValue(table)
 
         const numCols = globallyFilterableColumns.length
         globalColIds = new Array<string>(numCols)
@@ -428,16 +377,7 @@ function _createFilteredRowModel<
         for (let c = 0; c < numCols; c++) {
           const col = globallyFilterableColumns[c]!
           globalColIds[c] = col.id
-          const colDef = col.columnDef as {
-            accessorKey?: unknown
-            accessorFn?: unknown
-          }
-          globalPlainKeys[c] =
-            typeof colDef.accessorKey === 'string' &&
-            !colDef.accessorKey.includes('.') &&
-            !colDef.accessorFn
-              ? colDef.accessorKey
-              : undefined
+          globalPlainKeys[c] = getPlainAccessorKey(col.columnDef)
         }
 
         let slots = globalSearchCaches.get(rowModel)
@@ -540,6 +480,7 @@ function _createFilteredRowModel<
         fastGlobalQuery,
         fastGlobalCaseSensitive,
         columnsVersion,
+        protoGetValue,
       )
       const rowColumnFilters =
         row.columnFilters ?? (row.columnFilters = makeObjectMap())
@@ -679,6 +620,7 @@ function _createFilteredRowModel<
         fastGlobalQuery,
         fastGlobalCaseSensitive,
         columnsVersion,
+        protoGetValue,
       )
 
       rowColumnFilters.__global__ = matched

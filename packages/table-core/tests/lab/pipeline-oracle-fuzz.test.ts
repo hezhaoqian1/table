@@ -3055,4 +3055,80 @@ describe('PR-1 core utility & grouped-row correctness regressions', () => {
     })
     expect(nullTable.getColumn('amount')!.getFacetedMinMaxValues()).toEqual([0, 20])
   })
+
+  it('Surprise Audit #3: createFacetedMinMaxValues handles Object.create(null) and throwing [Symbol.toPrimitive] safely', () => {
+    const nullProtoObj: unknown = Object.create(null)
+    const throwingPrim: unknown = {
+      [Symbol.toPrimitive]() {
+        throw new TypeError('boom')
+      },
+    }
+
+    const makeRow = (id: string, amount: unknown): FuzzRow => ({
+      id,
+      name: id,
+      category: 'a',
+      subCategory: 'b',
+      amount,
+      score: 1,
+      createdAt: null,
+      tags: [],
+    })
+
+    // Case A: Adversarial non-coercible objects + Symbol + undefined alongside 10 & 25 => exact [10, 25]
+    const nonNullData: Array<FuzzRow> = [
+      makeRow('a1', 10),
+      makeRow('a2', nullProtoObj),
+      makeRow('a3', throwingPrim),
+      makeRow('a4', Symbol('s')),
+      makeRow('a5', undefined),
+      makeRow('a6', 25),
+    ]
+    const nonNullTable = constructTable<FullFeatures, FuzzRow>({
+      features: fullFeatures,
+      data: nonNullData,
+      columns: makeColumnDefsVariant(0),
+      getRowId: (r) => r.id,
+    })
+    expect(() =>
+      nonNullTable.getColumn('amount')!.getFacetedMinMaxValues(),
+    ).not.toThrow()
+    expect(nonNullTable.getColumn('amount')!.getFacetedMinMaxValues()).toEqual([
+      10, 25,
+    ])
+    expect(() => nonNullTable.getGlobalFacetedMinMaxValues()).not.toThrow()
+
+    // Case B: Including null alongside adversarial objects (pinned Number(null) === 0 => [0, 25])
+    const withNullTable = constructTable<FullFeatures, FuzzRow>({
+      features: fullFeatures,
+      data: [...nonNullData, makeRow('a7', null)],
+      columns: makeColumnDefsVariant(0),
+      getRowId: (r) => r.id,
+    })
+    expect(() =>
+      withNullTable.getColumn('amount')!.getFacetedMinMaxValues(),
+    ).not.toThrow()
+    expect(withNullTable.getColumn('amount')!.getFacetedMinMaxValues()).toEqual(
+      [0, 25],
+    )
+
+    // Case C: ONLY uncoercible adversarial values => no throw, returns undefined
+    const allAdversarialTable = constructTable<FullFeatures, FuzzRow>({
+      features: fullFeatures,
+      data: [
+        makeRow('b1', nullProtoObj),
+        makeRow('b2', throwingPrim),
+        makeRow('b3', Symbol('s')),
+        makeRow('b4', undefined),
+      ],
+      columns: makeColumnDefsVariant(0),
+      getRowId: (r) => r.id,
+    })
+    expect(() =>
+      allAdversarialTable.getColumn('amount')!.getFacetedMinMaxValues(),
+    ).not.toThrow()
+    expect(
+      allAdversarialTable.getColumn('amount')!.getFacetedMinMaxValues(),
+    ).toBeUndefined()
+  })
 })

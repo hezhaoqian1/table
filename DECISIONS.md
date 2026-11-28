@@ -89,4 +89,45 @@ Host machine is running 10 concurrent projects (~93% commit memory, 100% CPU). A
 4. **Sequencing & Push**: Record full E2E results + attribution in `HOURLY_BRIEF.md`, commit & `git push github ai-lab/table-core-perf`, then immediately resume PR-6 multi-level grouping & aggregation.
 5. **Synced to all 3 persistent subagents** via `send_message`.
 
-*(Subsequent hourly human decisions will be appended here with timestamp and synced immediately to all 3 persistent subagents.)*
+## 2026-11-27 22:33 +08:00 — [THREE REAL-BROWSER BOTTLENECK DIRECTIVES]
+User reviewed the same-machine `main` vs `ai-lab` 3-layer Chromium E2E report and set 3 hard performance/investigation targets:
+1. **PR-6 Hard Bar (`group_3level_enable` < 100 ms in real Chromium, strictly faster than `main`'s 551 ms)**:
+   - Currently `634 ms` vs `main` `551 ms` (-15% regression due to PR-1's 100k eager leaf-row cloning). Must NEVER ship a regression — beat `main` decisively and target **`< 100 ms`** in real Chromium E2E, then re-run `benchmarks/lab/react-e2e/run-e2e-bench.mjs` after PR-6 to verify!
+2. **Global Search Keys #1 (`'a'` 85 ms) & #2 (`'al'` 108 ms) First-Filter Optimization**:
+   - Investigate & cut the cold first-filter cost on 100k / 50k rows (fast plain-key / null-proto cache reads, `rowsById` reuse when all rows match, lighter cold scan path, or idle/pre-warm options without breaking framework agnosticism).
+3. **Diagnose & Eliminate `sort_name_cold_asc` p95 Spike (`186 ms` p50 vs `746 ms` p95)**:
+   - Profile exact root cause of the 4× p95 tail spike (GC pause vs cache build instability vs V8 deopt) and eliminate tail jitter so worst-case user latency stays predictable.
+4. **Push Policy**: Keep pushing to `github ai-lab/table-core-perf` immediately after every commit.
+5. **Synced to all 3 persistent subagents** via `send_message`.
+
+## 2026-11-27 23:03 +08:00 — [APPROVED FOLLOW-UP PLANS FOR PR-2b & PR-4b + CACHE & UNICODE GUARDRAILS]
+User approved `reviewer-agent`'s root-cause optimization plans (reuse `rowsById` on full match + lazy `rowsById` + bounded low-cardinality `lowerCache` for Global Search Keys #1–#2; inline ASCII case-folding to kill the 100k `toLowerCase()` string allocation / Major GC spike on cold sort) with **2 strict engineering guardrails**:
+1. **Bounded Caches, Strict Invalidation & Memory Reporting**:
+   - Every newly added cache MUST enforce a strict size cap and automatic invalidation whenever `data`, `columns`, or `defaultColumn` changes.
+   - Add explicit equivalence tests covering "mutate/replace `data` and `columns` -> results remain 100% oracle-exact" for every cache, and report exact 100k-row memory delta.
+2. **Exact Non-ASCII Unicode Parity for Inline ASCII Case-Folding**:
+   - Any non-ASCII code unit (`>= 128`: Chinese `中文`, accented Latin `É/é/Ü/ü/ß`, Turkish `İ/ı/I/i` dotted/dotless edge cases, emoji/surrogates) MUST fall back cleanly to the exact `.toLowerCase()` path so sorting matches `main` 100% bit-for-bit, backed by dedicated Unicode parity tests.
+3. **E2E Verification & Push**:
+   - After PR-6 Round 2 (and PR-2b / PR-4b), re-run the exact same `benchmarks/lab/react-e2e/run-e2e-bench.mjs` harness comparing 3-level grouping, Keys #1–#2 (`'a'`, `'al'`), and cold sort `name` p50/p95 before vs after, record in `HOURLY_BRIEF.md`, and push to `github ai-lab/table-core-perf` after every commit.
+4. **Synced to all 3 persistent subagents** via `send_message`.
+
+## 2026-11-28 03:05 +08:00 — [PR-6 MERGE GATE, BROTLI HEADROOM RECLAMATION & HOURLY_BRIEF UPDATE]
+1. **PR-6 Merge Gate**: Verify PR-6 Round 3c (fixing all 5 red-team findings + zero-closure leaf loops + `median` clean-row fast path) via full gate + Chromium 100k E2E + `reviewer-agent` `APPROVE`. Merge & push only if 3-level grouping decisively beats `main` (`550.9 ms`, targeting `< 100 ms`), otherwise inspect 3-layer split first.
+2. **Proactive Brotli Headroom Reclamation**: With Round 3b leaving only `130 B` headroom (`29.87 kB / 30 kB`), proactively reclaim `~350–480 B` inside PR-6 Round 3c plus `~900–1,400 B` of zero-API-change/zero-perf-loss deduplication across existing `table-core` modules (`columnPinning`, `filterFns`, `createFilteredRowModel`, `createSortedRowModel`, `internalCache` revision factory, `cellSelection`, `rowSelection`) folded cleanly into PR-2b, PR-4b, PR-3, and PR-7.
+3. **Reporting & Push**: Update `HOURLY_BRIEF.md` as soon as PR-6 E2E lands, and keep pushing to `github ai-lab/table-core-perf` immediately after every commit.
+
+## 2026-11-28 04:35 / 05:05 / 05:35 +08:00 — [SURPRISE AUDIT #3, PR-6 ROUND 4 BROTLI SIMPLIFICATION & HOURLY STEERING]
+1. **Transparency Note**: An external API proxy location error (`FAILED_PRECONDITION 400`) paused execution from `04:19` to `05:38 +08:00`; recovered cleanly with zero lost work.
+2. **PR-6 Round 4 Architecture Decision**: Brotli-11 profiling proved pure boilerplate deduplication in `columnPinning`/`filterFns` added `+30 B` (reverted cleanly), whereas removing the redundant 260-line `runFusedGroupedAggregation` engine in `rowAggregationFeature.utils.ts` (keeping Single-Pass Trie + Lazy Leaf Cloning + `runHierarchicalPartial` + `useDirectOrig` + inline numeric `reduceRange` + positional `createRevisionedRowModelMemo`) directly reclaims ~900–1,100 B brotli under the hard `30 kB` budget without raising limits.
+3. **Surprise Audit #3 (Mandatory Gate)**: Immediately run full PR-6 Round 4 verification + same-window `PR-6` vs `main` Chromium 100k E2E + 100k Node microbenchmarks, present the top 2 core RowModel/Feature diffs (`createGroupedRowModel.ts` & `rowAggregationFeature.utils.ts`), and dispatch `reviewer-agent` to strictly audit recent commits + PR-6 forcing ≥3 concrete real findings (memo deps/stale cache, sort stability, `NaN`/`null`/`undefined` mixed columns, hidden O(n²) loops, TS generic inference) — fix all findings with reproducer tests and re-pass `APPROVE` before moving on.
+4. **Next Hour Focus**: Keep `@tanstack/table-core` 100% framework-agnostic & backward-compatible; close Surprise Audit #3 + land PR-6 → PR-2b (Global Search Keys #1–#2 `< 50 ms`) → PR-4b (Cold Sort p95 inline ASCII folding with exact Unicode fallback) → PR-3 (Row/Column Pinning — flips all 10 remaining `it.fails` in `pipeline-oracle-fuzz.test.ts`!) → PR-7 (Selection) → PR-8 (Boundaries).
+5. **Git Hygiene**: Push every commit to `github ai-lab/table-core-perf` (`hezhaoqian1/table`), NEVER force push, NEVER bypass git hooks, NEVER push to upstream.
+6. **Synced to all 3 persistent subagents** via `send_message`.
+
+## 2026-11-28 18:40 +08:00 — [WORKFLOW UPGRADE: 15-MIN QUIET HEARTBEAT, FRESH PER-TASK SUBAGENTS & IMMEDIATE PR-6 LANDING]
+1. **15-Min Quiet Heartbeat**: Replaced 5-min daemon cron with 15-min cron (`*/15 * * * *`). When nothing is actionable/stalled on a heartbeat, end turn immediately with ZERO tool calls and NO progress recap in chat. Update `HOURLY_BRIEF.md` ONLY on new commits, milestones, or new decisions.
+2. **Fresh Per-Task Subagents (`DeepCoder` / `DeepInvestigator`, `Model: 'inherit'`)**: Retired the 3 long-lived persistent subagent sessions after persisting all handover state into `MEMORY.md`. Spawn fresh single-task `DeepCoder` (implementation/tests) and `DeepInvestigator` (read-only research/profiling/pre-commit diff review) subagents per task, parallelizing independent scopes.
+3. **Commit & Push Hygiene**: Every commit still requires a read-only `DeepInvestigator` `APPROVE` + full serialized verification gate, followed immediately by `git push github ai-lab/table-core-perf` (no force push, no bypassing hooks, never push upstream).
+4. **Immediate Milestone**: Land PR-6 Round 4b + Surprise Audit #3 fixes right now (already verified at `29.88 kB / 30 kB`, 68/68 Vitest `1,466 passed | 10 expected fail`, `APPROVE`d, 3.08× faster than `main` in same-window Chromium E2E), then immediately reclaim Brotli-11 headroom and execute PR-2b (Keys #1–#2 `< 50 ms`) & PR-4b (Cold Sort p95 ASCII folding + Unicode fallback).
+
+*(Subsequent decisions will be appended here with timestamp.)*

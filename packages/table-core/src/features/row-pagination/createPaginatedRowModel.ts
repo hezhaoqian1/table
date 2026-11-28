@@ -1,5 +1,6 @@
 import { tableMemo } from '../../utils'
 import { expandRowModel } from '../../core/featureStubs'
+import { defineLazyProp } from '../../core/internalCache'
 import { getDefaultPaginationState } from './rowPaginationFeature.utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -46,7 +47,7 @@ function _createPaginatedRowModel<
   }
 
   const { pageSize, pageIndex } = pagination ?? getDefaultPaginationState()
-  const { rows, flatRows, rowsById } = prePaginatedRowModel
+  const rows = prePaginatedRowModel.rows
   let paginatedRows = rows
 
   if (pageSize !== Infinity || pageIndex !== 0) {
@@ -59,35 +60,40 @@ function _createPaginatedRowModel<
   let paginatedRowModel: RowModel<TFeatures, TData>
 
   if (!table.options.paginateExpandedRows) {
-    paginatedRowModel = expandRowModel(table, {
-      rows: paginatedRows,
-      flatRows,
-      rowsById,
-    })
+    const pageInput = { rows: paginatedRows } as RowModel<TFeatures, TData>
+    defineLazyProp(pageInput, 'flatRows', () => prePaginatedRowModel.flatRows)
+    defineLazyProp(pageInput, 'rowsById', () => prePaginatedRowModel.rowsById)
+    paginatedRowModel = expandRowModel(table, pageInput)
   } else {
     paginatedRowModel = {
       rows: paginatedRows,
-      flatRows,
-      rowsById,
-    }
+    } as RowModel<TFeatures, TData>
+    defineLazyProp(
+      paginatedRowModel,
+      'rowsById',
+      () => prePaginatedRowModel.rowsById,
+    )
   }
 
-  paginatedRowModel.flatRows = []
+  defineLazyProp(paginatedRowModel, 'flatRows', () => {
+    const flatRows: Array<Row<TFeatures, TData>> = []
 
-  // The page rows can contain expanded sub-rows inline alongside their
-  // parents, so track seen ids to keep each row unique in flatRows.
-  const seenFlatRows = new Set<string>()
+    // The page rows can contain expanded sub-rows inline alongside their
+    // parents, so track seen ids to keep each row unique in flatRows.
+    const seenFlatRows = new Set<string>()
 
-  const handleRow = (row: Row<TFeatures, TData>) => {
-    if (seenFlatRows.has(row.id)) return
-    seenFlatRows.add(row.id)
-    paginatedRowModel.flatRows.push(row)
-    if (row.subRows.length) {
-      row.subRows.forEach(handleRow)
+    const handleRow = (row: Row<TFeatures, TData>) => {
+      if (seenFlatRows.has(row.id)) return
+      seenFlatRows.add(row.id)
+      flatRows.push(row)
+      if (row.subRows.length) {
+        row.subRows.forEach(handleRow)
+      }
     }
-  }
 
-  paginatedRowModel.rows.forEach(handleRow)
+    paginatedRowModel.rows.forEach(handleRow)
+    return flatRows
+  })
 
   return paginatedRowModel
 }

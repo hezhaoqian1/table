@@ -1,4 +1,5 @@
 import { tableMemo } from '../../utils'
+import { defineLazyProp, getGroupedRowRawRows } from '../../core/internalCache'
 import { row_getIsExpanded } from './rowExpandingFeature.utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -68,16 +69,17 @@ export function expandRows<
   const handleRow = (row: Row<TFeatures, TData>) => {
     expandedRows.push(row)
 
-    if (row.subRows.length && row_getIsExpanded(row)) {
+    const raw = getGroupedRowRawRows(row)
+    const hasSubRows = raw ? raw.rows.length > 0 : row.subRows.length > 0
+    if (hasSubRows && row_getIsExpanded(row)) {
       row.subRows.forEach(handleRow)
     }
   }
 
   rowModel.rows.forEach(handleRow)
 
-  return {
-    rows: expandedRows,
-    flatRows: rowModel.flatRows,
-    rowsById: rowModel.rowsById,
-  }
+  const out = { rows: expandedRows } as RowModel<TFeatures, TData>
+  defineLazyProp(out, 'flatRows', () => rowModel.flatRows)
+  defineLazyProp(out, 'rowsById', () => rowModel.rowsById)
+  return out
 }

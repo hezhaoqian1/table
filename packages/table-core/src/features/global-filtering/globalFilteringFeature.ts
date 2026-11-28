@@ -4,6 +4,8 @@ import {
   makeStateUpdater,
 } from '../../utils'
 import {
+  getPlainAccessorKey,
+  getRowProtoGetValue,
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
@@ -58,16 +60,8 @@ export const globalFilteringFeature: TableFeature = {
         const flatRows = coreRowModel.flatRows
         const columnId = column.id
         const columnsVersion = getTableColumnsVersion(table)
-        const colDef = column.columnDef as {
-          accessorKey?: unknown
-          accessorFn?: unknown
-        }
-        const plainKey =
-          typeof colDef.accessorKey === 'string' &&
-          !colDef.accessorKey.includes('.') &&
-          !colDef.accessorFn
-            ? colDef.accessorKey
-            : undefined
+        const plainKey = getPlainAccessorKey(column.columnDef)
+        const protoGetValue = getRowProtoGetValue(table)
 
         let result = false
         for (let i = 0; i < flatRows.length; i++) {
@@ -76,6 +70,7 @@ export const globalFilteringFeature: TableFeature = {
             columnId,
             plainKey,
             columnsVersion,
+            protoGetValue,
           )
 
           if (value != null) {
