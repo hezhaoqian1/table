@@ -5,10 +5,16 @@
  *
  * Usage:
  *   node benchmarks/lab/react-e2e/run-e2e-bench.mjs \
- *     --dist=benchmarks/lab/react-e2e/dist \
+ *     --distDir=benchmarks/lab/react-e2e/dist \
  *     --label=ai-lab-140e0a93 \
  *     --runs=3 \
- *     --out=benchmarks/lab/react-e2e/results-current.json
+ *     --only=searchAuto,searchExplicit,sorting,grouping,selection,colFilterFacet \
+ *     --outJson=benchmarks/lab/react-e2e/results-current.json \
+ *     --compare=benchmarks/lab/react-e2e/results-main.json
+ *
+ * Offline side-by-side comparison of two saved JSON reports:
+ *   node benchmarks/lab/react-e2e/run-e2e-bench.mjs \
+ *     --compare-files=results-main.json,results-ai-lab.json
  */
 
 import fs from 'node:fs'
@@ -26,9 +32,110 @@ const EXPECTED_100K_COUNTS = [
   100000, 50058, 14475, 4971, 4971, 4971, 234, 234, 234, 234,
 ]
 
+const EXPECTED_COL_FILTER_DEPT_TERM = 'eng'
+const EXPECTED_100K_COL_FILTER_ENABLE = {
+  rows: 50200,
+  firstRowId: 'EMP-0',
+  deptFacetCount: 8,
+  deptFacetChecksum:
+    'Engineering 1=6146|Engineering 10=6303|Engineering 2=6361|Finance=6198|Operations=6344|Research=6279|Sales 1=6332|Sales 2=6237',
+  salaryFacetMinMax: '0..259998',
+}
+const EXPECTED_100K_COL_FILTER_TYPING = [
+  {
+    prefix: 'e',
+    rows: 50200,
+    firstRowId: 'EMP-0',
+    deptFacetCount: 8,
+    deptFacetChecksum: EXPECTED_100K_COL_FILTER_ENABLE.deptFacetChecksum,
+    salaryFacetMinMax: '0..259998',
+  },
+  {
+    prefix: 'en',
+    rows: 18810,
+    firstRowId: 'EMP-0',
+    deptFacetCount: 8,
+    deptFacetChecksum: EXPECTED_100K_COL_FILTER_ENABLE.deptFacetChecksum,
+    salaryFacetMinMax: '0..259997',
+  },
+  {
+    prefix: 'eng',
+    rows: 18810,
+    firstRowId: 'EMP-0',
+    deptFacetCount: 8,
+    deptFacetChecksum: EXPECTED_100K_COL_FILTER_ENABLE.deptFacetChecksum,
+    salaryFacetMinMax: '0..259997',
+  },
+]
+
+const ALL_SCENARIOS = [
+  'searchAuto',
+  'searchExplicit',
+  'sorting',
+  'grouping',
+  'selection',
+  'colFilterFacet',
+]
+
+const SCENARIO_ALIASES = {
+  searchauto: ['searchAuto'],
+  search_auto: ['searchAuto'],
+  'search-auto': ['searchAuto'],
+  searchexplicit: ['searchExplicit'],
+  search_explicit: ['searchExplicit'],
+  'search-explicit': ['searchExplicit'],
+  search: ['searchAuto', 'searchExplicit'],
+  sorting: ['sorting'],
+  sort: ['sorting'],
+  grouping: ['grouping'],
+  group: ['grouping'],
+  selection: ['selection'],
+  select: ['selection'],
+  rowselection: ['selection'],
+  row_selection: ['selection'],
+  'row-selection': ['selection'],
+  colfilterfacet: ['colFilterFacet'],
+  col_filter_facet: ['colFilterFacet'],
+  'col-filter-facet': ['colFilterFacet'],
+  colfilter: ['colFilterFacet'],
+  col_filter: ['colFilterFacet'],
+  'col-filter': ['colFilterFacet'],
+  columnfilter: ['colFilterFacet'],
+  facet: ['colFilterFacet'],
+  facets: ['colFilterFacet'],
+}
+
 // ---------------------------------------------------------------------------
 // CLI Arguments
 // ---------------------------------------------------------------------------
+
+function parseOnlyScenarios(raw) {
+  const selected = new Set()
+  const tokens = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  for (const token of tokens) {
+    const mapped = SCENARIO_ALIASES[token.toLowerCase()]
+    if (!mapped) {
+      throw new Error(
+        `Unknown scenario "${token}" in --only. Valid scenarios: ${ALL_SCENARIOS.join(', ')}`,
+      )
+    }
+    for (const key of mapped) {
+      selected.add(key)
+    }
+  }
+
+  if (selected.size === 0) {
+    throw new Error(
+      `--only produced an empty scenario set. Valid scenarios: ${ALL_SCENARIOS.join(', ')}`,
+    )
+  }
+
+  return selected
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -39,27 +146,59 @@ function parseArgs(argv) {
     warmup: 1,
     rows: 100_000,
     seed: 20260401,
+    onlyScenarios: new Set(ALL_SCENARIOS),
+    comparePath: null,
+    compareFiles: null,
   }
 
-  for (const arg of argv) {
-    if (arg.startsWith('--dist=')) {
-      opts.distDir = path.resolve(arg.slice('--dist='.length))
-    } else if (arg.startsWith('--label=')) {
-      opts.label = arg.slice('--label='.length)
-    } else if (arg.startsWith('--out=')) {
-      opts.outPath = path.resolve(arg.slice('--out='.length))
-    } else if (arg.startsWith('--runs=')) {
-      const n = Number.parseInt(arg.slice('--runs='.length), 10)
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    let flag = arg
+    let value = null
+    const eqIdx = arg.indexOf('=')
+    if (eqIdx !== -1) {
+      flag = arg.slice(0, eqIdx)
+      value = arg.slice(eqIdx + 1)
+    } else if (arg.startsWith('--') && i + 1 < argv.length) {
+      value = argv[i + 1]
+      i++
+    }
+
+    if (value === null) continue
+
+    if (flag === '--dist' || flag === '--distDir' || flag === '--dist-dir') {
+      opts.distDir = path.resolve(value)
+    } else if (flag === '--label') {
+      opts.label = value
+    } else if (flag === '--out' || flag === '--outJson' || flag === '--out-json') {
+      opts.outPath = path.resolve(value)
+    } else if (flag === '--runs') {
+      const n = Number.parseInt(value, 10)
       if (Number.isFinite(n) && n > 0) opts.runs = n
-    } else if (arg.startsWith('--warmup=')) {
-      const n = Number.parseInt(arg.slice('--warmup='.length), 10)
+    } else if (flag === '--warmup') {
+      const n = Number.parseInt(value, 10)
       if (Number.isFinite(n) && n >= 0) opts.warmup = n
-    } else if (arg.startsWith('--rows=')) {
-      const n = Number.parseInt(arg.slice('--rows='.length), 10)
+    } else if (flag === '--rows') {
+      const n = Number.parseInt(value, 10)
       if (Number.isFinite(n) && n > 0) opts.rows = n
-    } else if (arg.startsWith('--seed=')) {
-      const n = Number.parseInt(arg.slice('--seed='.length), 10)
+    } else if (flag === '--seed') {
+      const n = Number.parseInt(value, 10)
       if (Number.isFinite(n)) opts.seed = n
+    } else if (flag === '--only') {
+      opts.onlyScenarios = parseOnlyScenarios(value)
+    } else if (flag === '--compare') {
+      opts.comparePath = path.resolve(value)
+    } else if (flag === '--compare-files' || flag === '--compareFiles') {
+      const parts = value
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+      if (parts.length !== 2) {
+        throw new Error(
+          '--compare-files expects exactly two comma-separated paths: base.json,head.json',
+        )
+      }
+      opts.compareFiles = [path.resolve(parts[0]), path.resolve(parts[1])]
     }
   }
 
@@ -94,6 +233,9 @@ function summarize(samples) {
   const commit = samples.map((s) => s.commitMs)
   const rowModel = samples.map((s) => s.rowModelMs ?? 0)
   const cellEval = samples.map((s) => s.cellEvalMs ?? 0)
+  const action = samples.map((s) => s.actionMs ?? 0)
+  const selection = samples.map((s) => s.selectionMs ?? 0)
+  const facet = samples.map((s) => s.facetMs ?? 0)
   const tableCore = samples.map((s) => s.tableCoreMs ?? 0)
   const reactVirtual = samples.map((s) => s.reactVirtualMs ?? 0)
   const browserPaint = samples.map((s) => s.browserPaintMs ?? 0)
@@ -105,6 +247,9 @@ function summarize(samples) {
     p95CommitMs: round2(percentile(commit, 95)),
     medianRowModelMs: round2(median(rowModel)),
     medianCellEvalMs: round2(median(cellEval)),
+    medianActionMs: round2(median(action)),
+    medianSelectionMs: round2(median(selection)),
+    medianFacetMs: round2(median(facet)),
     medianTableCoreMs: round2(median(tableCore)),
     p95TableCoreMs: round2(percentile(tableCore, 95)),
     medianReactVirtualMs: round2(median(reactVirtual)),
@@ -232,10 +377,32 @@ async function readDomSnapshot(page) {
     const visibleRowIds = Array.from(
       document.querySelectorAll('[data-testid="table-row"]'),
     ).map((el) => el.getAttribute('data-row-id') ?? '')
+    const headerCheckbox = document.querySelector(
+      '[data-testid="select-all-checkbox"]',
+    )
+    const rowCheckboxes = Array.from(
+      document.querySelectorAll('[data-testid="row-select-checkbox"]'),
+    )
+    const deptFacetEl = document.querySelector(
+      '[data-testid="dept-facet-count"]',
+    )
     return {
       rowCount: Number(getText('row-count')),
       firstRowId: getText('first-row-id'),
       renderedDomRows: Number(getText('rendered-dom-rows')),
+      selectedCount: Number(getText('selected-count') || 0),
+      headerSelectChecked: Boolean(headerCheckbox?.checked),
+      visibleRowCheckboxCount: rowCheckboxes.length,
+      visibleRowCheckedCount: rowCheckboxes.filter((el) => el.checked).length,
+      facetBarVisible: Boolean(
+        document.querySelector('[data-testid="facet-bar"]'),
+      ),
+      deptFilterValue: getText('dept-filter-value'),
+      salaryFilterValue: getText('salary-filter-value'),
+      deptFacetCount: Number(deptFacetEl?.textContent || 0),
+      deptFacetChecksum:
+        deptFacetEl?.getAttribute('data-facet-checksum') ?? '',
+      salaryFacetMinMax: getText('salary-facet-minmax'),
       filterMode: getText('filter-mode'),
       query: getText('global-filter-value'),
       sortState: getText('sort-state'),
@@ -254,6 +421,9 @@ async function measureInteraction(page, actionFn, verifyDomFn) {
     m.paintEnd = 0
     m.rowModelMs = 0
     m.cellEvalMs = 0
+    m.actionMs = 0
+    m.selectionMs = 0
+    m.facetMs = 0
     m.tableCoreMs = 0
     return m.commitSeq
   })
@@ -282,6 +452,9 @@ async function measureInteraction(page, actionFn, verifyDomFn) {
     paintEnd: window.__perfMarks.paintEnd,
     rowModelMs: window.__perfMarks.rowModelMs ?? 0,
     cellEvalMs: window.__perfMarks.cellEvalMs ?? 0,
+    actionMs: window.__perfMarks.actionMs ?? 0,
+    selectionMs: window.__perfMarks.selectionMs ?? 0,
+    facetMs: window.__perfMarks.facetMs ?? 0,
     tableCoreMs: window.__perfMarks.tableCoreMs ?? 0,
   }))
 
@@ -305,6 +478,9 @@ async function measureInteraction(page, actionFn, verifyDomFn) {
   const inputToPaintMs = marks.paintEnd - marks.inputStart
   const rowModelMs = marks.rowModelMs
   const cellEvalMs = marks.cellEvalMs
+  const actionMs = marks.actionMs
+  const selectionMs = marks.selectionMs
+  const facetMs = marks.facetMs
   const tableCoreMs = marks.tableCoreMs
   const reactVirtualMs = Math.max(0, commitMs - tableCoreMs)
   const browserPaintMs = Math.max(0, inputToPaintMs - commitMs)
@@ -314,6 +490,9 @@ async function measureInteraction(page, actionFn, verifyDomFn) {
     inputToPaintMs,
     rowModelMs,
     cellEvalMs,
+    actionMs,
+    selectionMs,
+    facetMs,
     tableCoreMs,
     reactVirtualMs,
     browserPaintMs,
@@ -812,6 +991,305 @@ async function runGroupingScenario(page, url, opts) {
   }
 }
 
+async function runSelectionScenario(page, url, opts) {
+  await loadFreshPage(page, url, opts.rows)
+
+  const initSnap = await readDomSnapshot(page)
+  if (
+    initSnap.selectedCount !== 0 ||
+    initSnap.headerSelectChecked !== false ||
+    initSnap.visibleRowCheckedCount !== 0 ||
+    initSnap.visibleRowCheckboxCount !== initSnap.renderedDomRows
+  ) {
+    throw new Error(
+      `Initial selection state check failed: selectedCount=${initSnap.selectedCount}, headerChecked=${initSnap.headerSelectChecked}, visibleChecked=${initSnap.visibleRowCheckedCount}/${initSnap.visibleRowCheckboxCount}`,
+    )
+  }
+
+  // 1. Select All 100k rows via header checkbox
+  const selectAll = await measureInteraction(
+    page,
+    () => page.getByTestId('select-all-checkbox').click(),
+    async () => {
+      await page.waitForFunction(
+        (expectedRows) => {
+          const countEl = document.querySelector(
+            '[data-testid="selected-count"]',
+          )
+          const headerCb = document.querySelector(
+            '[data-testid="select-all-checkbox"]',
+          )
+          const rowCbs = Array.from(
+            document.querySelectorAll('[data-testid="row-select-checkbox"]'),
+          )
+          return (
+            countEl?.textContent === String(expectedRows) &&
+            headerCb?.checked === true &&
+            rowCbs.length > 0 &&
+            rowCbs.every((cb) => cb.checked === true)
+          )
+        },
+        opts.rows,
+        { timeout: 60_000 },
+      )
+    },
+  )
+
+  if (
+    selectAll.snapshot.selectedCount !== opts.rows ||
+    selectAll.snapshot.headerSelectChecked !== true ||
+    selectAll.snapshot.visibleRowCheckedCount !==
+      selectAll.snapshot.renderedDomRows
+  ) {
+    throw new Error(
+      `selection_select_all_100k verification failed: selectedCount=${selectAll.snapshot.selectedCount}, headerChecked=${selectAll.snapshot.headerSelectChecked}, visibleChecked=${selectAll.snapshot.visibleRowCheckedCount}/${selectAll.snapshot.renderedDomRows}`,
+    )
+  }
+
+  // 2. Deselect All 100k rows via header checkbox
+  const deselectAll = await measureInteraction(
+    page,
+    () => page.getByTestId('select-all-checkbox').click(),
+    async () => {
+      await page.waitForFunction(
+        () => {
+          const countEl = document.querySelector(
+            '[data-testid="selected-count"]',
+          )
+          const headerCb = document.querySelector(
+            '[data-testid="select-all-checkbox"]',
+          )
+          const rowCbs = Array.from(
+            document.querySelectorAll('[data-testid="row-select-checkbox"]'),
+          )
+          return (
+            countEl?.textContent === '0' &&
+            headerCb?.checked === false &&
+            rowCbs.length > 0 &&
+            rowCbs.every((cb) => cb.checked === false)
+          )
+        },
+        undefined,
+        { timeout: 60_000 },
+      )
+    },
+  )
+
+  if (
+    deselectAll.snapshot.selectedCount !== 0 ||
+    deselectAll.snapshot.headerSelectChecked !== false ||
+    deselectAll.snapshot.visibleRowCheckedCount !== 0
+  ) {
+    throw new Error(
+      `selection_deselect_all_100k verification failed: selectedCount=${deselectAll.snapshot.selectedCount}, headerChecked=${deselectAll.snapshot.headerSelectChecked}, visibleChecked=${deselectAll.snapshot.visibleRowCheckedCount}/${deselectAll.snapshot.renderedDomRows}`,
+    )
+  }
+
+  return {
+    selection_select_all_100k: selectAll,
+    selection_deselect_all_100k: deselectAll,
+  }
+}
+
+async function runColFilterFacetScenario(page, url, opts) {
+  await loadFreshPage(page, url, opts.rows)
+  const isDefault100k = opts.rows === 100_000 && opts.seed === 20260401
+
+  // 1. Enable multi-column filter + live facets (applies salary [70000, 180000]
+  //    and renders dept faceted unique count + salary faceted min..max)
+  const enableFacet = await measureInteraction(
+    page,
+    () => page.getByTestId('toggle-facet-filters').click(),
+    async () => {
+      await page.waitForFunction(
+        ({ expected, checkExact }) => {
+          const bar = document.querySelector('[data-testid="facet-bar"]')
+          const salVal = document.querySelector(
+            '[data-testid="salary-filter-value"]',
+          )?.textContent
+          const deptFacetEl = document.querySelector(
+            '[data-testid="dept-facet-count"]',
+          )
+          const deptFacetCount = Number(deptFacetEl?.textContent ?? 0)
+          const deptChecksum =
+            deptFacetEl?.getAttribute('data-facet-checksum') ?? ''
+          const salMinMax =
+            document.querySelector('[data-testid="salary-facet-minmax"]')
+              ?.textContent ?? ''
+          const rc = Number(
+            document.querySelector('[data-testid="row-count"]')?.textContent ??
+              0,
+          )
+          if (!bar || salVal !== '70000..180000') return false
+          if (deptFacetCount <= 0 || !deptChecksum || !salMinMax.includes('..'))
+            return false
+          if (checkExact) {
+            return (
+              rc === expected.rows &&
+              deptFacetCount === expected.deptFacetCount &&
+              deptChecksum === expected.deptFacetChecksum &&
+              salMinMax === expected.salaryFacetMinMax
+            )
+          }
+          return rc > 0
+        },
+        {
+          expected: EXPECTED_100K_COL_FILTER_ENABLE,
+          checkExact: isDefault100k,
+        },
+        { timeout: 60_000 },
+      )
+    },
+  )
+
+  const deptInput = page.getByTestId('dept-filter-input')
+  await deptInput.click()
+
+  // 2. Type "eng" char-by-char into department filter while salary filter &
+  //    live faceted badges remain active
+  const perKeystroke = []
+  let totalPaintMs = 0
+  let totalCommitMs = 0
+  let totalRowModelMs = 0
+  let totalCellEvalMs = 0
+  let totalActionMs = 0
+  let totalSelectionMs = 0
+  let totalFacetMs = 0
+  let totalTableCoreMs = 0
+  let totalReactVirtualMs = 0
+  let totalBrowserPaintMs = 0
+
+  for (let i = 0; i < EXPECTED_COL_FILTER_DEPT_TERM.length; i++) {
+    const ch = EXPECTED_COL_FILTER_DEPT_TERM[i]
+    const expectedPrefix = EXPECTED_COL_FILTER_DEPT_TERM.slice(0, i + 1)
+    const expectedStep = isDefault100k
+      ? EXPECTED_100K_COL_FILTER_TYPING[i]
+      : null
+
+    const result = await measureInteraction(
+      page,
+      () => page.keyboard.press(ch),
+      async () => {
+        await page.waitForFunction(
+          ({ prefix, expected }) => {
+            const inputEl = document.querySelector(
+              '[data-testid="dept-filter-input"]',
+            )
+            const q = document.querySelector(
+              '[data-testid="dept-filter-value"]',
+            )?.textContent
+            const salVal = document.querySelector(
+              '[data-testid="salary-filter-value"]',
+            )?.textContent
+            const deptFacetEl = document.querySelector(
+              '[data-testid="dept-facet-count"]',
+            )
+            const deptFacetCount = Number(deptFacetEl?.textContent ?? 0)
+            const deptChecksum =
+              deptFacetEl?.getAttribute('data-facet-checksum') ?? ''
+            const salMinMax =
+              document.querySelector('[data-testid="salary-facet-minmax"]')
+                ?.textContent ?? ''
+            const rc = Number(
+              document.querySelector('[data-testid="row-count"]')
+                ?.textContent ?? 0,
+            )
+            if (q !== prefix || inputEl?.value !== prefix) return false
+            if (salVal !== '70000..180000') return false
+            if (
+              deptFacetCount <= 0 ||
+              !deptChecksum ||
+              !salMinMax.includes('..')
+            )
+              return false
+            if (expected) {
+              return (
+                rc === expected.rows &&
+                deptFacetCount === expected.deptFacetCount &&
+                deptChecksum === expected.deptFacetChecksum &&
+                salMinMax === expected.salaryFacetMinMax
+              )
+            }
+            return rc > 0
+          },
+          { prefix: expectedPrefix, expected: expectedStep },
+          { timeout: 60_000 },
+        )
+      },
+    )
+
+    totalPaintMs += result.inputToPaintMs
+    totalCommitMs += result.commitMs
+    totalRowModelMs += result.rowModelMs
+    totalCellEvalMs += result.cellEvalMs
+    totalActionMs += result.actionMs
+    totalSelectionMs += result.selectionMs
+    totalFacetMs += result.facetMs
+    totalTableCoreMs += result.tableCoreMs
+    totalReactVirtualMs += result.reactVirtualMs
+    totalBrowserPaintMs += result.browserPaintMs
+
+    perKeystroke.push({
+      keystroke: i + 1,
+      char: ch,
+      prefix: expectedPrefix,
+      matchedRows: result.snapshot.rowCount,
+      firstRowId: result.snapshot.firstRowId,
+      renderedDomRows: result.snapshot.renderedDomRows,
+      deptFacetCount: result.snapshot.deptFacetCount,
+      deptFacetChecksum: result.snapshot.deptFacetChecksum,
+      salaryFacetMinMax: result.snapshot.salaryFacetMinMax,
+      commitMs: result.commitMs,
+      inputToPaintMs: result.inputToPaintMs,
+      rowModelMs: result.rowModelMs,
+      cellEvalMs: result.cellEvalMs,
+      actionMs: result.actionMs,
+      selectionMs: result.selectionMs,
+      facetMs: result.facetMs,
+      tableCoreMs: result.tableCoreMs,
+      reactVirtualMs: result.reactVirtualMs,
+      browserPaintMs: result.browserPaintMs,
+    })
+  }
+
+  const worstKey = perKeystroke.reduce((a, b) =>
+    b.inputToPaintMs > a.inputToPaintMs ? b : a,
+  )
+
+  return {
+    col_filter_facet_enable: enableFacet,
+    col_filter_self_edit_typing: {
+      perKeystroke,
+      total: {
+        commitMs: totalCommitMs,
+        inputToPaintMs: totalPaintMs,
+        rowModelMs: totalRowModelMs,
+        cellEvalMs: totalCellEvalMs,
+        actionMs: totalActionMs,
+        selectionMs: totalSelectionMs,
+        facetMs: totalFacetMs,
+        tableCoreMs: totalTableCoreMs,
+        reactVirtualMs: totalReactVirtualMs,
+        browserPaintMs: totalBrowserPaintMs,
+      },
+      worstKeystroke: {
+        keystroke: worstKey.keystroke,
+        prefix: worstKey.prefix,
+        commitMs: worstKey.commitMs,
+        inputToPaintMs: worstKey.inputToPaintMs,
+        rowModelMs: worstKey.rowModelMs,
+        cellEvalMs: worstKey.cellEvalMs,
+        actionMs: worstKey.actionMs,
+        selectionMs: worstKey.selectionMs,
+        facetMs: worstKey.facetMs,
+        tableCoreMs: worstKey.tableCoreMs,
+        reactVirtualMs: worstKey.reactVirtualMs,
+        browserPaintMs: worstKey.browserPaintMs,
+      },
+    },
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Aggregation & Reporting
 // ---------------------------------------------------------------------------
@@ -851,6 +1329,65 @@ function aggregateMetricMap(runs, keys) {
   return out
 }
 
+function aggregateSelectionRuns(runs, keys) {
+  const out = {}
+  for (const key of keys) {
+    const samples = runs.map((r) => r[key])
+    out[key] = {
+      ...summarize(samples),
+      verifiedRowCount: samples[0].snapshot.rowCount,
+      verifiedFirstRowId: samples[0].snapshot.firstRowId,
+      verifiedDomRows: samples[0].snapshot.renderedDomRows,
+      verifiedSelectedCount: samples[0].snapshot.selectedCount,
+      verifiedHeaderChecked: samples[0].snapshot.headerSelectChecked,
+      verifiedVisibleCheckedCount: samples[0].snapshot.visibleRowCheckedCount,
+    }
+  }
+  return out
+}
+
+function aggregateColFilterTypingRuns(runs) {
+  const perKeystroke = []
+  for (let k = 0; k < EXPECTED_COL_FILTER_DEPT_TERM.length; k++) {
+    const samples = runs.map((r) => r.perKeystroke[k])
+    perKeystroke.push({
+      keystroke: k + 1,
+      char: samples[0].char,
+      prefix: samples[0].prefix,
+      matchedRows: samples[0].matchedRows,
+      firstRowId: samples[0].firstRowId,
+      renderedDomRows: samples[0].renderedDomRows,
+      deptFacetCount: samples[0].deptFacetCount,
+      deptFacetChecksum: samples[0].deptFacetChecksum,
+      salaryFacetMinMax: samples[0].salaryFacetMinMax,
+      ...summarize(samples),
+    })
+  }
+  return {
+    total: summarize(runs.map((r) => r.total)),
+    worstKeystroke: summarize(runs.map((r) => r.worstKeystroke)),
+    perKeystroke,
+  }
+}
+
+function aggregateColFilterFacetRuns(runs) {
+  const enableSamples = runs.map((r) => r.col_filter_facet_enable)
+  return {
+    col_filter_facet_enable: {
+      ...summarize(enableSamples),
+      verifiedRowCount: enableSamples[0].snapshot.rowCount,
+      verifiedFirstRowId: enableSamples[0].snapshot.firstRowId,
+      verifiedDomRows: enableSamples[0].snapshot.renderedDomRows,
+      verifiedDeptFacetCount: enableSamples[0].snapshot.deptFacetCount,
+      verifiedDeptFacetChecksum: enableSamples[0].snapshot.deptFacetChecksum,
+      verifiedSalaryFacetMinMax: enableSamples[0].snapshot.salaryFacetMinMax,
+    },
+    col_filter_self_edit_typing: aggregateColFilterTypingRuns(
+      runs.map((r) => r.col_filter_self_edit_typing),
+    ),
+  }
+}
+
 function printMarkdownReport(report) {
   const lines = []
   lines.push(
@@ -878,53 +1415,115 @@ function printMarkdownReport(report) {
     )
   }
 
-  addRow(
-    'Search (Auto)',
-    'search_auto_10char_total',
-    report.scenarios.searchAuto.total,
-    '10 chars -> 234 rows',
-  )
-  addRow(
-    'Search (Auto)',
-    'search_auto_worst_key',
-    report.scenarios.searchAuto.worstKeystroke,
-    'peak single keystroke',
-  )
-  addRow(
-    'Search (Explicit)',
-    'search_explicit_10char_total',
-    report.scenarios.searchExplicit.total,
-    '10 chars -> 234 rows',
-  )
-  addRow(
-    'Search (Explicit)',
-    'search_explicit_worst_key',
-    report.scenarios.searchExplicit.worstKeystroke,
-    'peak single keystroke',
-  )
-
-  for (const [k, m] of Object.entries(report.scenarios.sorting)) {
+  if (report.scenarios.searchAuto) {
+    const lastAuto =
+      report.scenarios.searchAuto.perKeystroke[
+        report.scenarios.searchAuto.perKeystroke.length - 1
+      ]
     addRow(
-      'Header Sort',
-      k,
-      m,
-      `${m.verifiedRowCount} rows, first=${m.verifiedFirstRowId}, dom=${m.verifiedDomRows}`,
+      'Search (Auto)',
+      'search_auto_10char_total',
+      report.scenarios.searchAuto.total,
+      `10 chars -> ${lastAuto.matchedRows} rows`,
+    )
+    addRow(
+      'Search (Auto)',
+      'search_auto_worst_key',
+      report.scenarios.searchAuto.worstKeystroke,
+      'peak single keystroke',
     )
   }
 
-  for (const [k, m] of Object.entries(report.scenarios.grouping.metrics)) {
+  if (report.scenarios.searchExplicit) {
+    const lastExplicit =
+      report.scenarios.searchExplicit.perKeystroke[
+        report.scenarios.searchExplicit.perKeystroke.length - 1
+      ]
     addRow(
-      '3-Level Group',
-      k,
-      m,
-      `${m.verifiedRowCount} rows, first=${m.verifiedFirstRowId}, dom=${m.verifiedDomRows}`,
+      'Search (Explicit)',
+      'search_explicit_10char_total',
+      report.scenarios.searchExplicit.total,
+      `10 chars -> ${lastExplicit.matchedRows} rows`,
+    )
+    addRow(
+      'Search (Explicit)',
+      'search_explicit_worst_key',
+      report.scenarios.searchExplicit.worstKeystroke,
+      'peak single keystroke',
+    )
+  }
+
+  if (report.scenarios.sorting) {
+    for (const [k, m] of Object.entries(report.scenarios.sorting)) {
+      addRow(
+        'Header Sort',
+        k,
+        m,
+        `${m.verifiedRowCount} rows, first=${m.verifiedFirstRowId}, dom=${m.verifiedDomRows}`,
+      )
+    }
+  }
+
+  if (report.scenarios.grouping) {
+    for (const [k, m] of Object.entries(report.scenarios.grouping.metrics)) {
+      addRow(
+        '3-Level Group',
+        k,
+        m,
+        `${m.verifiedRowCount} rows, first=${m.verifiedFirstRowId}, dom=${m.verifiedDomRows}`,
+      )
+    }
+  }
+
+  if (report.scenarios.selection) {
+    for (const [k, m] of Object.entries(report.scenarios.selection)) {
+      addRow(
+        'Bulk Selection',
+        k,
+        m,
+        `selected=${m.verifiedSelectedCount}, header=${m.verifiedHeaderChecked}, checked=${m.verifiedVisibleCheckedCount}/${m.verifiedDomRows}`,
+      )
+    }
+  }
+
+  if (report.scenarios.colFilterFacet) {
+    const cf = report.scenarios.colFilterFacet
+    const en = cf.col_filter_facet_enable
+    addRow(
+      'Col Filter + Facet',
+      'col_filter_facet_enable',
+      en,
+      `${en.verifiedRowCount} rows, facets=${en.verifiedDeptFacetCount}, sal=${en.verifiedSalaryFacetMinMax}, dom=${en.verifiedDomRows}`,
+    )
+    const lastKey =
+      cf.col_filter_self_edit_typing.perKeystroke[
+        cf.col_filter_self_edit_typing.perKeystroke.length - 1
+      ]
+    addRow(
+      'Col Filter + Facet',
+      'col_filter_self_edit_typing_total',
+      cf.col_filter_self_edit_typing.total,
+      `3 chars ("eng") -> ${lastKey.matchedRows} rows, facets=${lastKey.deptFacetCount}, sal=${lastKey.salaryFacetMinMax}`,
+    )
+    addRow(
+      'Col Filter + Facet',
+      'col_filter_self_edit_typing_worst_key',
+      cf.col_filter_self_edit_typing.worstKeystroke,
+      'peak single keystroke',
     )
   }
 
   for (const [title, searchResult] of [
-    ['Scenario A: Global Search Per-Keystroke (Default Auto `getColumnCanGlobalFilter`)', report.scenarios.searchAuto],
-    ['Scenario B: Global Search Per-Keystroke (Explicit `() => true`)', report.scenarios.searchExplicit],
+    [
+      'Scenario A: Global Search Per-Keystroke (Default Auto `getColumnCanGlobalFilter`)',
+      report.scenarios.searchAuto,
+    ],
+    [
+      'Scenario B: Global Search Per-Keystroke (Explicit `() => true`)',
+      report.scenarios.searchExplicit,
+    ],
   ]) {
+    if (!searchResult) continue
     lines.push('')
     lines.push(`## ${title}`)
     lines.push('')
@@ -939,7 +1538,208 @@ function printMarkdownReport(report) {
     }
   }
 
+  if (report.scenarios.colFilterFacet) {
+    lines.push('')
+    lines.push(
+      '## Scenario C: Multi-Column Filter + Live Faceted Self-Edit Per-Keystroke (`salary: [70000, 180000]`, typing `"eng"` in `department`)',
+    )
+    lines.push('')
+    lines.push(
+      '| Key # | Prefix | Matched Rows | Dept Facets | Salary Min..Max | DOM Rows | Median Paint (ms) | TableCore (ms) | Facet (ms) | React+Virt (ms) | BrowserPaint (ms) | p95 Paint (ms) |',
+    )
+    lines.push(
+      '| ---: | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    )
+    for (const k of report.scenarios.colFilterFacet.col_filter_self_edit_typing
+      .perKeystroke) {
+      lines.push(
+        `| ${k.keystroke} | \`${k.prefix}\` | ${k.matchedRows.toLocaleString('en-US')} | ${k.deptFacetCount} | \`${k.salaryFacetMinMax}\` | ${k.renderedDomRows} | ${k.medianPaintMs.toFixed(2)} | ${k.medianTableCoreMs.toFixed(2)} | ${(k.medianFacetMs ?? 0).toFixed(2)} | ${k.medianReactVirtualMs.toFixed(2)} | ${k.medianBrowserPaintMs.toFixed(2)} | ${k.p95PaintMs.toFixed(2)} |`,
+      )
+    }
+  }
+
   console.log(lines.join('\n'))
+}
+
+function formatSpeedup(baseMs, headMs) {
+  if (!Number.isFinite(baseMs) || !Number.isFinite(headMs) || headMs <= 0) {
+    return 'n/a'
+  }
+  return `${(baseMs / headMs).toFixed(2)}x`
+}
+
+function printComparisonReport(baseReport, headReport) {
+  const lines = []
+  const parityErrors = []
+
+  lines.push('')
+  lines.push(
+    `# Side-by-Side E2E Comparison: \`${baseReport.label}\` (base) vs \`${headReport.label}\` (head)`,
+  )
+  lines.push('')
+  lines.push(
+    '| Scenario | Metric | Base Paint (ms) | Head Paint (ms) | Paint Speedup | Base Core (ms) | Head Core (ms) | Core Speedup | Parity |',
+  )
+  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+
+  const compareRow = (scenario, name, b, h, parityCheck) => {
+    let parityStatus = 'OK'
+    if (parityCheck) {
+      const err = parityCheck()
+      if (err) {
+        parityStatus = `MISMATCH: ${err}`
+        parityErrors.push(`${name}: ${err}`)
+      }
+    }
+    lines.push(
+      `| ${scenario} | \`${name}\` | ${b.medianPaintMs.toFixed(2)} | ${h.medianPaintMs.toFixed(2)} | ${formatSpeedup(b.medianPaintMs, h.medianPaintMs)} | ${b.medianTableCoreMs.toFixed(2)} | ${h.medianTableCoreMs.toFixed(2)} | ${formatSpeedup(b.medianTableCoreMs, h.medianTableCoreMs)} | ${parityStatus} |`,
+    )
+  }
+
+  const checkKeystrokesParity = (bKeys, hKeys, extraFields = []) => () => {
+    if (bKeys.length !== hKeys.length) {
+      return `keystroke len ${bKeys.length} vs ${hKeys.length}`
+    }
+    for (let i = 0; i < bKeys.length; i++) {
+      const bk = bKeys[i]
+      const hk = hKeys[i]
+      if (bk.matchedRows !== hk.matchedRows || bk.firstRowId !== hk.firstRowId) {
+        return `key ${i + 1} (${bk.prefix}) rows/first ${bk.matchedRows}/${bk.firstRowId} vs ${hk.matchedRows}/${hk.firstRowId}`
+      }
+      for (const f of extraFields) {
+        if (bk[f] !== hk[f]) {
+          return `key ${i + 1} (${bk.prefix}) ${f} "${bk[f]}" vs "${hk[f]}"`
+        }
+      }
+    }
+    return null
+  }
+
+  const bS = baseReport.scenarios ?? {}
+  const hS = headReport.scenarios ?? {}
+
+  if (bS.searchAuto && hS.searchAuto) {
+    compareRow(
+      'Search (Auto)',
+      'search_auto_10char_total',
+      bS.searchAuto.total,
+      hS.searchAuto.total,
+      checkKeystrokesParity(
+        bS.searchAuto.perKeystroke,
+        hS.searchAuto.perKeystroke,
+      ),
+    )
+    compareRow(
+      'Search (Auto)',
+      'search_auto_worst_key',
+      bS.searchAuto.worstKeystroke,
+      hS.searchAuto.worstKeystroke,
+    )
+  }
+
+  if (bS.searchExplicit && hS.searchExplicit) {
+    compareRow(
+      'Search (Explicit)',
+      'search_explicit_10char_total',
+      bS.searchExplicit.total,
+      hS.searchExplicit.total,
+      checkKeystrokesParity(
+        bS.searchExplicit.perKeystroke,
+        hS.searchExplicit.perKeystroke,
+      ),
+    )
+    compareRow(
+      'Search (Explicit)',
+      'search_explicit_worst_key',
+      bS.searchExplicit.worstKeystroke,
+      hS.searchExplicit.worstKeystroke,
+    )
+  }
+
+  if (bS.sorting && hS.sorting) {
+    for (const k of Object.keys(hS.sorting)) {
+      if (!bS.sorting[k]) continue
+      const bm = bS.sorting[k]
+      const hm = hS.sorting[k]
+      compareRow('Header Sort', k, bm, hm, () =>
+        bm.verifiedRowCount !== hm.verifiedRowCount ||
+        bm.verifiedFirstRowId !== hm.verifiedFirstRowId
+          ? `rows/first ${bm.verifiedRowCount}/${bm.verifiedFirstRowId} vs ${hm.verifiedRowCount}/${hm.verifiedFirstRowId}`
+          : null,
+      )
+    }
+  }
+
+  if (bS.grouping?.metrics && hS.grouping?.metrics) {
+    for (const k of Object.keys(hS.grouping.metrics)) {
+      if (!bS.grouping.metrics[k]) continue
+      const bm = bS.grouping.metrics[k]
+      const hm = hS.grouping.metrics[k]
+      compareRow('3-Level Group', k, bm, hm, () =>
+        bm.verifiedRowCount !== hm.verifiedRowCount ||
+        bm.verifiedFirstRowId !== hm.verifiedFirstRowId
+          ? `rows/first ${bm.verifiedRowCount}/${bm.verifiedFirstRowId} vs ${hm.verifiedRowCount}/${hm.verifiedFirstRowId}`
+          : null,
+      )
+    }
+  }
+
+  if (bS.selection && hS.selection) {
+    for (const k of Object.keys(hS.selection)) {
+      if (!bS.selection[k]) continue
+      const bm = bS.selection[k]
+      const hm = hS.selection[k]
+      compareRow('Bulk Selection', k, bm, hm, () =>
+        bm.verifiedSelectedCount !== hm.verifiedSelectedCount ||
+        bm.verifiedHeaderChecked !== hm.verifiedHeaderChecked ||
+        bm.verifiedRowCount !== hm.verifiedRowCount ||
+        bm.verifiedFirstRowId !== hm.verifiedFirstRowId
+          ? `selected=${bm.verifiedSelectedCount}/${bm.verifiedHeaderChecked} vs ${hm.verifiedSelectedCount}/${hm.verifiedHeaderChecked}`
+          : null,
+      )
+    }
+  }
+
+  if (bS.colFilterFacet && hS.colFilterFacet) {
+    const bEn = bS.colFilterFacet.col_filter_facet_enable
+    const hEn = hS.colFilterFacet.col_filter_facet_enable
+    compareRow('Col Filter + Facet', 'col_filter_facet_enable', bEn, hEn, () =>
+      bEn.verifiedRowCount !== hEn.verifiedRowCount ||
+      bEn.verifiedFirstRowId !== hEn.verifiedFirstRowId ||
+      bEn.verifiedDeptFacetCount !== hEn.verifiedDeptFacetCount ||
+      bEn.verifiedDeptFacetChecksum !== hEn.verifiedDeptFacetChecksum ||
+      bEn.verifiedSalaryFacetMinMax !== hEn.verifiedSalaryFacetMinMax
+        ? `rows/facets/sal mismatch`
+        : null,
+    )
+    const bTyp = bS.colFilterFacet.col_filter_self_edit_typing
+    const hTyp = hS.colFilterFacet.col_filter_self_edit_typing
+    compareRow(
+      'Col Filter + Facet',
+      'col_filter_self_edit_typing_total',
+      bTyp.total,
+      hTyp.total,
+      checkKeystrokesParity(bTyp.perKeystroke, hTyp.perKeystroke, [
+        'deptFacetCount',
+        'deptFacetChecksum',
+        'salaryFacetMinMax',
+      ]),
+    )
+    compareRow(
+      'Col Filter + Facet',
+      'col_filter_self_edit_typing_worst_key',
+      bTyp.worstKeystroke,
+      hTyp.worstKeystroke,
+    )
+  }
+
+  console.log(lines.join('\n'))
+
+  if (parityErrors.length > 0) {
+    throw new Error(
+      `Parity mismatch between ${baseReport.label} and ${headReport.label}:\n  - ${parityErrors.join('\n  - ')}`,
+    )
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -948,8 +1748,18 @@ function printMarkdownReport(report) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+
+  if (opts.compareFiles) {
+    const [basePath, headPath] = opts.compareFiles
+    const baseReport = JSON.parse(fs.readFileSync(basePath, 'utf8'))
+    const headReport = JSON.parse(fs.readFileSync(headPath, 'utf8'))
+    printComparisonReport(baseReport, headReport)
+    return
+  }
+
   let server = null
   let browser = null
+  let context = null
 
   try {
     const started = await startStaticServer(opts.distDir)
@@ -987,7 +1797,7 @@ async function main() {
       }
     }
     browser = await chromium.launch(launchOpts)
-    const context = await browser.newContext({
+    context = await browser.newContext({
       viewport: { width: 1400, height: 900 },
     })
     const page = await context.newPage()
@@ -1012,28 +1822,91 @@ async function main() {
     const searchExplicitRuns = []
     const sortingRuns = []
     const groupingRuns = []
+    const selectionRuns = []
+    const colFilterFacetRuns = []
+
+    const has = (name) => opts.onlyScenarios.has(name)
 
     for (let iter = 0; iter < totalIterations; iter++) {
       const isWarmup = iter < opts.warmup
 
-      const sAuto = await runSearchScenario(page, pageUrl, opts, false)
-      assertNoPageErrors('searchAuto')
-
-      const sExplicit = await runSearchScenario(page, pageUrl, opts, true)
-      assertNoPageErrors('searchExplicit')
-
-      const sortRes = await runSortingScenario(page, pageUrl, opts)
-      assertNoPageErrors('sorting')
-
-      const groupRes = await runGroupingScenario(page, pageUrl, opts)
-      assertNoPageErrors('grouping')
-
-      if (!isWarmup) {
-        searchAutoRuns.push(sAuto)
-        searchExplicitRuns.push(sExplicit)
-        sortingRuns.push(sortRes)
-        groupingRuns.push(groupRes)
+      if (has('searchAuto')) {
+        const sAuto = await runSearchScenario(page, pageUrl, opts, false)
+        assertNoPageErrors('searchAuto')
+        if (!isWarmup) searchAutoRuns.push(sAuto)
       }
+
+      if (has('searchExplicit')) {
+        const sExplicit = await runSearchScenario(page, pageUrl, opts, true)
+        assertNoPageErrors('searchExplicit')
+        if (!isWarmup) searchExplicitRuns.push(sExplicit)
+      }
+
+      if (has('sorting')) {
+        const sortRes = await runSortingScenario(page, pageUrl, opts)
+        assertNoPageErrors('sorting')
+        if (!isWarmup) sortingRuns.push(sortRes)
+      }
+
+      if (has('grouping')) {
+        const groupRes = await runGroupingScenario(page, pageUrl, opts)
+        assertNoPageErrors('grouping')
+        if (!isWarmup) groupingRuns.push(groupRes)
+      }
+
+      if (has('selection')) {
+        const selRes = await runSelectionScenario(page, pageUrl, opts)
+        assertNoPageErrors('selection')
+        if (!isWarmup) selectionRuns.push(selRes)
+      }
+
+      if (has('colFilterFacet')) {
+        const cfRes = await runColFilterFacetScenario(page, pageUrl, opts)
+        assertNoPageErrors('colFilterFacet')
+        if (!isWarmup) colFilterFacetRuns.push(cfRes)
+      }
+    }
+
+    const scenarios = {}
+
+    if (has('searchAuto')) {
+      scenarios.searchAuto = aggregateSearchRuns(searchAutoRuns)
+    }
+    if (has('searchExplicit')) {
+      scenarios.searchExplicit = aggregateSearchRuns(searchExplicitRuns)
+    }
+    if (has('sorting')) {
+      scenarios.sorting = aggregateMetricMap(sortingRuns, [
+        'sort_name_cold_asc',
+        'sort_name_warm_desc',
+        'sort_multi_step1_dept',
+        'sort_multi_step2_salary',
+        'sort_multi_step3_name',
+        'sort_multi_3col_total',
+        'sort_datetime_cold',
+      ])
+    }
+    if (has('grouping')) {
+      scenarios.grouping = {
+        verifiedIds: groupingRuns[0].verifiedIds,
+        metrics: aggregateMetricMap(groupingRuns, [
+          'group_3level_enable',
+          'group_expand_level0',
+          'group_expand_level1',
+          'group_expand_level2',
+          'group_collapse_level0',
+        ]),
+      }
+    }
+    if (has('selection')) {
+      scenarios.selection = aggregateSelectionRuns(selectionRuns, [
+        'selection_select_all_100k',
+        'selection_deselect_all_100k',
+      ])
+    }
+    if (has('colFilterFacet')) {
+      scenarios.colFilterFacet =
+        aggregateColFilterFacetRuns(colFilterFacetRuns)
     }
 
     const report = {
@@ -1044,29 +1917,7 @@ async function main() {
       runs: opts.runs,
       warmup: opts.warmup,
       distDir: opts.distDir,
-      scenarios: {
-        searchAuto: aggregateSearchRuns(searchAutoRuns),
-        searchExplicit: aggregateSearchRuns(searchExplicitRuns),
-        sorting: aggregateMetricMap(sortingRuns, [
-          'sort_name_cold_asc',
-          'sort_name_warm_desc',
-          'sort_multi_step1_dept',
-          'sort_multi_step2_salary',
-          'sort_multi_step3_name',
-          'sort_multi_3col_total',
-          'sort_datetime_cold',
-        ]),
-        grouping: {
-          verifiedIds: groupingRuns[0].verifiedIds,
-          metrics: aggregateMetricMap(groupingRuns, [
-            'group_3level_enable',
-            'group_expand_level0',
-            'group_expand_level1',
-            'group_expand_level2',
-            'group_collapse_level0',
-          ]),
-        },
-      },
+      scenarios,
     }
 
     printMarkdownReport(report)
@@ -1076,7 +1927,15 @@ async function main() {
       fs.writeFileSync(opts.outPath, `${JSON.stringify(report, null, 2)}\n`)
       console.log(`\nSaved JSON report to ${opts.outPath}`)
     }
+
+    if (opts.comparePath) {
+      const baseReport = JSON.parse(fs.readFileSync(opts.comparePath, 'utf8'))
+      printComparisonReport(baseReport, report)
+    }
   } finally {
+    if (context) {
+      await context.close().catch(() => {})
+    }
     if (browser) {
       await browser.close().catch(() => {})
     }

@@ -8,19 +8,26 @@ import {
   aggregationFn_min,
   aggregationFn_sum,
   aggregationFn_uniqueCount,
+  columnFacetingFeature,
   columnFilteringFeature,
   columnGroupingFeature,
   columnSizingFeature,
   createColumnHelper,
   createCoreRowModel,
   createExpandedRowModel,
+  createFacetedMinMaxValues,
+  createFacetedRowModel,
+  createFacetedUniqueValues,
   createFilteredRowModel,
   createGroupedRowModel,
   createSortedRowModel,
+  filterFn_arrIncludesSome,
+  filterFn_inNumberRange,
   filterFn_includesString,
   globalFilteringFeature,
   rowAggregationFeature,
   rowExpandingFeature,
+  rowSelectionFeature,
   rowSortingFeature,
   sortFn_alphanumeric,
   sortFn_basic,
@@ -40,6 +47,9 @@ export interface BenchPerfMarks {
   paintSeq: number
   rowModelMs: number
   cellEvalMs: number
+  actionMs: number
+  selectionMs: number
+  facetMs: number
   tableCoreMs: number
 }
 
@@ -51,19 +61,26 @@ declare global {
 
 const features = {
   columnFilteringFeature,
+  columnFacetingFeature,
   globalFilteringFeature,
   rowSortingFeature,
   columnGroupingFeature,
   rowAggregationFeature,
   rowExpandingFeature,
+  rowSelectionFeature,
   columnSizingFeature,
   coreRowModel: createCoreRowModel(),
   filteredRowModel: createFilteredRowModel(),
+  facetedRowModel: createFacetedRowModel(),
+  facetedUniqueValues: createFacetedUniqueValues(),
+  facetedMinMaxValues: createFacetedMinMaxValues(),
   groupedRowModel: createGroupedRowModel(),
   sortedRowModel: createSortedRowModel(),
   expandedRowModel: createExpandedRowModel(),
   filterFns: {
     includesString: filterFn_includesString,
+    inNumberRange: filterFn_inNumberRange,
+    arrIncludesSome: filterFn_arrIncludesSome,
   },
   sortFns: {
     alphanumeric: sortFn_alphanumeric,
@@ -117,6 +134,9 @@ function ensurePerfMarks(): BenchPerfMarks {
       paintSeq: 0,
       rowModelMs: 0,
       cellEvalMs: 0,
+      actionMs: 0,
+      selectionMs: 0,
+      facetMs: 0,
       tableCoreMs: 0,
     }
   }
@@ -163,6 +183,59 @@ function VirtualEmployeeTable({
   const columns = useMemo(
     () =>
       columnHelper.columns([
+        columnHelper.display({
+          id: 'select',
+          size: 36,
+          enableSorting: false,
+          enableGrouping: false,
+          enableColumnFilter: false,
+          enableGlobalFilter: false,
+          header: ({ table: t }) => {
+            const perf = ensurePerfMarks()
+            const tSel0 = performance.now()
+            const isAllSelected = t.getIsAllRowsSelected()
+            const selElapsed = performance.now() - tSel0
+            perf.selectionMs += selElapsed
+            perf.tableCoreMs += selElapsed
+            const toggleAll = t.getToggleAllRowsSelectedHandler()
+            return (
+              <input
+                type="checkbox"
+                aria-label="Select all rows"
+                data-testid="select-all-checkbox"
+                checked={isAllSelected}
+                onChange={(e) => {
+                  const m = ensurePerfMarks()
+                  const tAct0 = performance.now()
+                  toggleAll(e)
+                  const actElapsed = performance.now() - tAct0
+                  m.actionMs += actElapsed
+                  m.tableCoreMs += actElapsed
+                }}
+              />
+            )
+          },
+          cell: ({ row }) => {
+            const isSelected = row.getIsSelected()
+            const toggleRow = row.getToggleSelectedHandler()
+            return (
+              <input
+                type="checkbox"
+                aria-label={`Select ${row.id}`}
+                data-testid="row-select-checkbox"
+                checked={isSelected}
+                onChange={(e) => {
+                  const m = ensurePerfMarks()
+                  const tAct0 = performance.now()
+                  toggleRow(e)
+                  const actElapsed = performance.now() - tAct0
+                  m.actionMs += actElapsed
+                  m.tableCoreMs += actElapsed
+                }}
+              />
+            )
+          },
+        }),
         columnHelper.accessor('id', {
           id: 'id',
           header: 'ID',
@@ -180,6 +253,7 @@ function VirtualEmployeeTable({
           header: 'Department',
           size: 110,
           sortFn: 'alphanumeric',
+          filterFn: 'includesString',
         }),
         columnHelper.accessor('region', {
           id: 'region',
@@ -199,6 +273,7 @@ function VirtualEmployeeTable({
           size: 80,
           enableGlobalFilter: false,
           sortFn: 'basic',
+          filterFn: 'inNumberRange',
           aggregationFn: 'sum',
           cell: (info) => {
             const v = info.getValue()
@@ -284,6 +359,7 @@ function VirtualEmployeeTable({
   )
 
   const tableContainerRef = useRef<HTMLDivElement>(null)
+  const [showFacetBar, setShowFacetBar] = useState(false)
 
   const explicitCanGlobalFilter = useCallback(() => true, [])
 
@@ -307,6 +383,48 @@ function VirtualEmployeeTable({
   const rowModelElapsed = performance.now() - tRowModel0
   marks.rowModelMs += rowModelElapsed
   marks.tableCoreMs += rowModelElapsed
+
+  const tSel0 = performance.now()
+  const isSomeRowsSelected = table.getIsSomeRowsSelected()
+  const selectedCount = isSomeRowsSelected
+    ? table.getSelectedRowModel().rows.length
+    : 0
+  const selElapsed = performance.now() - tSel0
+  marks.selectionMs += selElapsed
+  marks.tableCoreMs += selElapsed
+
+  const deptColumn = showFacetBar ? table.getColumn('department') : undefined
+  const salaryColumn = showFacetBar ? table.getColumn('salary') : undefined
+  const deptFilterValue = showFacetBar
+    ? String(deptColumn?.getFilterValue() ?? '')
+    : ''
+  const salaryFilterValue = showFacetBar
+    ? salaryColumn?.getFilterValue()
+    : undefined
+
+  let deptFacetCount = 0
+  let deptFacetChecksum = ''
+  let salaryFacetMinMax = ''
+
+  if (showFacetBar) {
+    const tFacet0 = performance.now()
+    const deptUniqueValues = deptColumn?.getFacetedUniqueValues()
+    const salaryMinMax = salaryColumn?.getFacetedMinMaxValues()
+    const facetElapsed = performance.now() - tFacet0
+    marks.facetMs += facetElapsed
+    marks.tableCoreMs += facetElapsed
+
+    if (deptUniqueValues) {
+      deptFacetCount = deptUniqueValues.size
+      deptFacetChecksum = Array.from(deptUniqueValues.entries())
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+        .map(([k, v]) => `${String(k)}=${v}`)
+        .join('|')
+    }
+    if (salaryMinMax) {
+      salaryFacetMinMax = `${salaryMinMax[0]}..${salaryMinMax[1]}`
+    }
+  }
 
   const rowVirtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
     count: rows.length,
@@ -337,11 +455,27 @@ function VirtualEmployeeTable({
     }
   }, [table])
 
+  const handleToggleFacetFilters = useCallback(() => {
+    if (!showFacetBar) {
+      setShowFacetBar(true)
+      table.setColumnFilters([{ id: 'salary', value: [70000, 180000] }])
+    } else {
+      setShowFacetBar(false)
+      table.resetColumnFilters(true)
+    }
+    if (tableContainerRef.current) {
+      tableContainerRef.current.scrollTop = 0
+    }
+  }, [showFacetBar, table])
+
   const handleResetAll = useCallback(() => {
     table.setGlobalFilter('')
     table.setSorting([])
     table.setGrouping([])
     table.setExpanded({})
+    table.resetColumnFilters(true)
+    table.resetRowSelection(true)
+    setShowFacetBar(false)
     if (tableContainerRef.current) {
       tableContainerRef.current.scrollTop = 0
     }
@@ -383,6 +517,13 @@ function VirtualEmployeeTable({
             ? 'Ungroup'
             : 'Group by Region -> Dept -> Role'}
         </button>
+        <button
+          type="button"
+          data-testid="toggle-facet-filters"
+          onClick={handleToggleFacetFilters}
+        >
+          {showFacetBar ? 'Disable Facet Filters' : 'Enable Col Filter + Facets'}
+        </button>
         <button type="button" data-testid="reset-all" onClick={handleResetAll}>
           Reset All
         </button>
@@ -397,6 +538,9 @@ function VirtualEmployeeTable({
         </span>
         <span>
           DOM Rows: <strong data-testid="rendered-dom-rows">{virtualItems.length}</strong>
+        </span>
+        <span>
+          Selected: <strong data-testid="selected-count">{selectedCount}</strong>
         </span>
         <span>
           Filter Mode:{' '}
@@ -427,6 +571,49 @@ function VirtualEmployeeTable({
         </span>
       </div>
 
+      {showFacetBar ? (
+        <div className="facet-bar" data-testid="facet-bar">
+          <label htmlFor="dept-filter-input">
+            Department Filter:
+            <input
+              id="dept-filter-input"
+              data-testid="dept-filter-input"
+              type="text"
+              placeholder="Filter department (e.g. eng)..."
+              value={deptFilterValue}
+              onChange={(e) => deptColumn?.setFilterValue(e.target.value)}
+            />
+          </label>
+          <span>
+            Dept Query:{' '}
+            <strong data-testid="dept-filter-value">{deptFilterValue}</strong>
+          </span>
+          <span>
+            Salary Range:{' '}
+            <strong data-testid="salary-filter-value">
+              {Array.isArray(salaryFilterValue)
+                ? `${String(salaryFilterValue[0])}..${String(salaryFilterValue[1])}`
+                : ''}
+            </strong>
+          </span>
+          <span>
+            Dept Facets:{' '}
+            <strong
+              data-testid="dept-facet-count"
+              data-facet-checksum={deptFacetChecksum}
+            >
+              {deptFacetCount}
+            </strong>
+          </span>
+          <span>
+            Salary Facet Min..Max:{' '}
+            <strong data-testid="salary-facet-minmax">
+              {salaryFacetMinMax}
+            </strong>
+          </span>
+        </div>
+      ) : null}
+
       <div className="table-container" ref={tableContainerRef}>
         <table style={{ display: 'grid' }}>
           <thead style={{ display: 'grid', height: '34px' }}>
@@ -437,12 +624,17 @@ function VirtualEmployeeTable({
               >
                 {headerGroup.headers.map((header) => {
                   const sorted = header.column.getIsSorted()
+                  const canSort = header.column.getCanSort()
                   return (
                     <th
                       key={header.id}
                       data-testid={`header-${header.id}`}
-                      className={header.column.getCanSort() ? 'sortable' : ''}
-                      onClick={header.column.getToggleSortingHandler()}
+                      className={canSort ? 'sortable' : ''}
+                      onClick={
+                        canSort
+                          ? header.column.getToggleSortingHandler()
+                          : undefined
+                      }
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -554,12 +746,18 @@ export function App() {
       marks.inputStart = performance.now()
       marks.rowModelMs = 0
       marks.cellEvalMs = 0
+      marks.actionMs = 0
+      marks.selectionMs = 0
+      marks.facetMs = 0
       marks.tableCoreMs = 0
     }
     const onClick = () => {
       marks.inputStart = performance.now()
       marks.rowModelMs = 0
       marks.cellEvalMs = 0
+      marks.actionMs = 0
+      marks.selectionMs = 0
+      marks.facetMs = 0
       marks.tableCoreMs = 0
     }
     window.addEventListener('keydown', onKeyDown, true)
