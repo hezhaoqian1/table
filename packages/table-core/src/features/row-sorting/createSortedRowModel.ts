@@ -49,6 +49,7 @@ interface ResolvedSortEntry<
   readonly sortFn: SortFn<TFeatures, TData>
   readonly isCreated: boolean
   readonly builtInKind: BuiltInSortFnKind | undefined
+  readonly isLowerString: boolean
   readonly sort: SortFnDef<TFeatures, TData>['sort'] | undefined
   readonly resolveDataValue: TransformDataValueFn | undefined
 }
@@ -193,6 +194,7 @@ function _createSortedRowModel<
       resolveDataValue === meta.resolveDataValue
         ? meta.kind
         : undefined
+    const isLowerString = Boolean(builtInKind && meta?.lowerCase)
 
     const plainKey = getPlainAccessorKey(column)
 
@@ -205,6 +207,7 @@ function _createSortedRowModel<
       sortFn,
       isCreated,
       builtInKind,
+      isLowerString,
       sort,
       resolveDataValue,
     })
@@ -363,7 +366,11 @@ function _createSortedRowModel<
         const col0Id = col0.id
         const col0PlainKey = col0.plainKey
         const col0IsCreated = col0.isCreated
+        const col0IsLower = col0.isLowerString
         const col0Resolve = col0.resolveDataValue
+        let lowerCache: Map<string, string> | null = col0IsLower
+          ? new Map<string, string>()
+          : null
 
         for (let i = 0; i < len; i++) {
           const row = rows[i]!
@@ -392,7 +399,24 @@ function _createSortedRowModel<
                 validCached.hasUndefined = true
               }
             } else if (col0IsCreated) {
-              keys[i] = col0Resolve ? col0Resolve(raw) : raw
+              if (col0IsLower && typeof raw === 'string') {
+                if (lowerCache) {
+                  let lower = lowerCache.get(raw)
+                  if (lower === undefined) {
+                    lower = raw.toLowerCase()
+                    if (lowerCache.size < 256) {
+                      lowerCache.set(raw, lower)
+                    } else {
+                      lowerCache = null
+                    }
+                  }
+                  keys[i] = lower
+                } else {
+                  keys[i] = raw.toLowerCase()
+                }
+              } else {
+                keys[i] = col0Resolve ? col0Resolve(raw) : raw
+              }
             } else {
               keys[i] = DEFINED_KEY
             }
@@ -449,6 +473,9 @@ function _createSortedRowModel<
         : (ia, ib) => rows[ia]!.index - rows[ib]!.index
     } else {
       const secondaryCaches = new Array<CachedSortKeys | undefined>(sortCount)
+      const secondaryLowerCaches = new Array<
+        Map<string, string> | null | undefined
+      >(sortCount)
 
       if (rowCache) {
         for (let k = 1; k < sortCount; k++) {
@@ -508,7 +535,28 @@ function _createSortedRowModel<
             val = UNDEFINED_KEY
             cache.hasUndefined = true
           } else if (entry.isCreated) {
-            val = entry.resolveDataValue ? entry.resolveDataValue(raw) : raw
+            if (entry.isLowerString && typeof raw === 'string') {
+              let lCache = secondaryLowerCaches[k]
+              if (lCache === undefined) {
+                lCache = secondaryLowerCaches[k] = new Map<string, string>()
+              }
+              if (lCache) {
+                let lower = lCache.get(raw)
+                if (lower === undefined) {
+                  lower = raw.toLowerCase()
+                  if (lCache.size < 256) {
+                    lCache.set(raw, lower)
+                  } else {
+                    secondaryLowerCaches[k] = null
+                  }
+                }
+                val = lower
+              } else {
+                val = raw.toLowerCase()
+              }
+            } else {
+              val = entry.resolveDataValue ? entry.resolveDataValue(raw) : raw
+            }
           } else {
             val = DEFINED_KEY
           }
@@ -659,10 +707,13 @@ function _createSortedRowModel<
   const rootResult = sortLevel(preSortedRowModel.rows, true)
   const out = {
     rows: rootResult.rows,
-    flatRows: rootResult.flatFastPath
-      ? rootResult.rows.slice()
-      : sortedFlatRows,
   } as RowModel<TFeatures, TData>
+
+  if (rootResult.flatFastPath) {
+    defineLazyProp(out, 'flatRows', () => rootResult.rows.slice())
+  } else {
+    out.flatRows = sortedFlatRows
+  }
 
   defineLazyProp(out, 'rowsById', () => {
     const base = preSortedRowModel.rowsById

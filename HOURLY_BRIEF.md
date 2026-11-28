@@ -1,12 +1,12 @@
-# Milestone Brief — PR-3 Complete (`1,518/1,518` Tests, `0 it.fails`) & Batch 2 Decision: STOP (`2026-11-29 03:46 +08:00`)
+# Milestone Brief — PR-4b Scope 1 Landed (`1,521/1,521` Tests, `0 it.fails`) & Batch 2 Decision: STOP (`2026-11-29 04:17 +08:00`)
 
 > **按需拆包明确结论：停，Batch 2 不继续拆。**
-> 第一批 `@tanstack/table-core/spreadsheet` 已将全量根包从 `29.85 kB` 降到 **`26.91 kB / 30 kB`（余量 `3.09 kB`）**，真实业务靠 v9 tree-shaking 早已落在 `5.4–16.4 kB`；而 Batch 2 任意拆法均会破坏多框架适配器、`useLegacyTable` 和 51–239 个示例，迁移成本远高于再省 `2.5–5.4 kB` 的收益。当前已提交 PR-3b 清空工作区，暂停开新活等待下一步指令。
+> 第一批 `@tanstack/table-core/spreadsheet` 已将全量根包从 `29.85 kB` 降到 **`27.06 kB / 30 kB`（余量 `2.94 kB`）**，真实业务靠 v9 tree-shaking 早已落在 `5.4–16.4 kB`；而 Batch 2 任意拆法均会破坏多框架适配器、`useLegacyTable` 和 51–239 个示例，迁移成本远高于再省 `2.5–5.4 kB` 的收益。当前已收口提交 PR-4b Scope 1 并彻底停手不扩范围。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
-**Workflow**: 15-min quiet heartbeat (`task-2289`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+**Workflow**: 15-min quiet heartbeat (`task-2561`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 21 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 22 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -28,11 +28,11 @@
 18. `b148d907` — **Audit P1 Micro-Commit B2 (P1-1.2 & remaining P2s)**: `fix(table-core): detect non-causal filtered output changes for autoReset and finish tree-shaking cleanups` (`APPROVE`, `26.44 kB / 30 kB`, 69/69 Vitest `1,496 passed`).
 19. `dd65c816` — `docs`: Recorded persistent subagent policy in `AGENTS.md` and Batch 2 conclusion in `HOURLY_BRIEF.md`.
 20. `79647678` — **PR-3a (`row-pinning`, ZERO `it.fails`!)**: `fix(table-core): fix row-pinning memo deps, O(N+P) unpaginated pinning, and flip all 10 fuzz it.fails` (`APPROVE`, `26.69 kB / 30 kB`, 69/69 Vitest `1,512/1,512`, 100k `row_pinning_unpaginated_keep_false` `156.6 ms -> 34.4 ms`).
-21. **Commit 21 (PR-3b — `column-pinning` + `column-visibility`)** — `fix(table-core): fix partial initialState.columnPinning crash, stale defaultColumn memos, and O(P) wide-table pinning` (`APPROVE`):
-    - **P0 crash fix**: Placed `...initialState` before normalized `columnPinning` in `getInitialState`; defensive partial controlled state handling across all pinning readers & writers.
-    - **Correctness**: Group-column mixed-leaf priority (`'start'` beats `'end'` across leaves), unregistered `columnVisibilityFeature` guard on `getStart/EndVisibleCells`, `buildHeaderGroups` empty-side `maxDepth` contract, stale `defaultColumn` fixed across all 8 column-pinning & column-visibility memos.
-    - **Perf**: `/* @__PURE__ */` WeakMap `getPinnedColumnMap` + `getLeafColumnIndexMap`, single-pass `orderByColumnPinning`, gated empty-side `getStart/EndVisibleCells` `memoDeps`, empty `columnVisibility` fast path eliminating double `allCells` scans & per-cell `column.getIsVisible()` memo churn; removed unused internal `getVisibleCellsByColumnId` stub.
-    - Verified: **`26.91 kB / 30 kB`** (`3.09 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn 236 B`, `aggFn 206 B`, **69/69 Vitest `1,518/1,518` passed (`0 expected fail`)**, `eslint ./src` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS; 100k `pinning_wide_50col` **`31.21 ms / 18.54 MB -> 10.14 ms / 10.04 MB` (`3.08×` faster, `-45.8%` heap)**.
+21. `7203f25a` — **PR-3b (`column-pinning` + `column-visibility`)**: `fix(table-core): fix partial initialState.columnPinning crash, stale defaultColumn memos, and O(P) wide-table pinning` (`APPROVE`, `26.92 kB / 30 kB`, 69/69 Vitest `1,518/1,518`, 100k `pinning_wide_50col` `31.21 ms / 18.54 MB -> 10.14 ms / 10.04 MB`).
+22. **Commit 22 (PR-4b Scope 1 — Zero-Regression Sort Heap & GC Diet)** — `perf(table-core): make flat sorted flatRows lazy and add bounded 256-cap lowerCache for CI string sorts` (`APPROVE`):
+    - Made `sortedRowModel.flatRows` lazy on `flatFastPath` via `defineLazyProp` (saves `~0.8 MB` eager 100k-array allocation per sort while staying enumerable, unaliased, and self-memoizing).
+    - Added ephemeral bounded 256-cap `lowerCache` (`Map<string, string> | null`, zero long-lived retention, saturating to `null` past 256 entries) for built-in case-insensitive `sortFn_alphanumeric` & `sortFn_text` primary and secondary tie-break key extraction (100% Unicode parity; disarms automatically on `.resolveDataValue`/`.sort` mutation).
+    - Verified: **`27.06 kB / 30 kB`** (`2.94 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn_text 249 B`, `aggFn 206 B`, **69/69 Vitest `1,521/1,521` passed (`0 expected fail`)**, `eslint ./src --max-warnings=0` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS; 100k `sort_multi_alphanumeric_cold` heap **`44.3 MB (main) / 9.2 MB (PR-4) -> 5.77 MB` (`-87.0%` vs `main`, `-37.3%` vs PR-4)**, warm toggle **`3.11 MB`**.
 
 ## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
 
@@ -174,6 +174,6 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
 ### 当前状态与节奏约束
-- **工作区已清空，暂停开新活等待确认**：PR-3a（`79647678`）与 PR-3b（Commit 21）均已通过全量校验门禁与只读复审并提交 — **全仓 69/69 Vitest `1,518/1,518` 通过（0 个 `expected fail`）**，全量根包 **`26.91 kB / 30 kB`（余量 `3.09 kB`）**；
+- **工作区已彻底清空并停手不扩范围**：PR-3a（`79647678`）、PR-3b（`7203f25a`）与 PR-4b Scope 1（Commit 22）全部通过全量门禁与只读复审并提交 — **全仓 69/69 Vitest `1,521/1,521` 通过（0 个 `expected fail`）**，全量根包 **`27.06 kB / 30 kB`（余量 `2.94 kB`）**，工作区 **0 未提交文件**；
 - **Batch 2 明确结论**：**停，不继续拆**；
-- **待用户确认后继续的下一批**：**PR-4b Scope 1（零回归排序堆内存减负 + 同窗口真实 Chromium 100k E2E 复测）** → **PR-7（`row-selection` + `cell-selection`）**。
+- **后续方向**：当前已按要求停止扩范围，静候下一步明确指令（如需可随时跑同窗口真实 Chromium 100k E2E 汇总或推送到 `github`）。

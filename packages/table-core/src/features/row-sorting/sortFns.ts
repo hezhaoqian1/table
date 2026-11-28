@@ -20,6 +20,7 @@ function createSortFn<
 >(
   def: SortFnDef<TFeatures, TData>,
   kind: BuiltInSortFnKind | 'custom',
+  lowerCase?: boolean,
 ): CreatedSortFn<TFeatures, TData> {
   const sortFn: CreatedSortFn<TFeatures, TData> = Object.assign(
     <TRowFeatures extends TableFeatures, TRowData extends RowData>(
@@ -51,6 +52,7 @@ function createSortFn<
       kind,
       sort: def.sort,
       resolveDataValue: def.resolveDataValue,
+      lowerCase,
     } satisfies CreatedSortFnMeta,
   })
   return sortFn
@@ -99,6 +101,7 @@ export const sortFn_alphanumeric = /* @__PURE__ */ createSortFn(
     sort: compareAlphanumeric,
   },
   'alphanumeric',
+  true,
 )
 
 /**
@@ -127,6 +130,7 @@ export const sortFn_text = /* @__PURE__ */ createSortFn(
     sort: compareText,
   },
   'text',
+  true,
 )
 
 // The text sort is more basic (less numeric support)

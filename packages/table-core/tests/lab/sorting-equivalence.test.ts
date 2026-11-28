@@ -3641,3 +3641,435 @@ describe('Audit P1 Commit B1: grouped->sorted canonical aggregation, lazy rowsBy
     expect(preSorted.rows[0]!.subRows.map((r) => r.id)).toEqual(['c2', 'c1'])
   })
 })
+
+// ---------------------------------------------------------------------------
+// 9. PR-4b Scope 1: Lazy flatRows on flatFastPath & Bounded 256-Cap lowerCache
+// ---------------------------------------------------------------------------
+
+describe('PR-4b Scope 1: lazy flatRows & bounded lowerCache sort parity', () => {
+  it('attaches lazy enumerable flatRows on flatFastPath (multi-row, 1-row, raw custom) while keeping DFS flatRows on trees', () => {
+    interface FlatLazyRow {
+      id: string
+      label: string
+      weight: number
+      subRows?: Array<FlatLazyRow>
+    }
+
+    const assertLazyFlatModel = (
+      model: RowModel<SortFeatures, FlatLazyRow>,
+      expectedIds: ReadonlyArray<string>,
+      label: string,
+    ) => {
+      // Enumerable & lazy BEFORE first access
+      expect(Object.keys(model), `${label} Object.keys`).toContain('flatRows')
+      expect(
+        typeof Object.getOwnPropertyDescriptor(model, 'flatRows')?.get,
+        `${label} flatRows getter defined`,
+      ).toBe('function')
+      expect(model.rows.map((r) => r.id), `${label} rows order`).toEqual(
+        expectedIds,
+      )
+
+      // First read materializes an unaliased copy and caches it
+      const firstFlat = model.flatRows
+      const secondFlat = model.flatRows
+      expect(firstFlat !== model.rows, `${label} unaliased`).toBe(true)
+      expect(firstFlat === secondFlat, `${label} cached ref`).toBe(true)
+      expect(
+        Object.getOwnPropertyDescriptor(model, 'flatRows')?.get,
+        `${label} memoized to data prop`,
+      ).toBeUndefined()
+      expect(firstFlat.map((r) => r.id), `${label} flatRows ids`).toEqual(
+        expectedIds,
+      )
+    }
+
+    // 1. Multi-row flat built-in sort
+    const flatTable = constructTable({
+      features: sortFeatures,
+      data: [
+        { id: 'r2', label: 'item10', weight: 20 },
+        { id: 'r0', label: 'item2', weight: 10 },
+        { id: 'r1', label: 'Item1', weight: 30 },
+      ],
+      columns: [
+        { id: 'label', accessorKey: 'label', sortFn: 'alphanumeric' },
+        {
+          id: 'weight',
+          accessorKey: 'weight',
+          sortFn: (a, b) => a.original.weight - b.original.weight,
+          sortUndefined: false,
+        },
+      ],
+      getRowId: (r) => r.id,
+      initialState: { sorting: [{ id: 'label', desc: false }] },
+    })
+
+    assertLazyFlatModel(
+      flatTable.getSortedRowModel(),
+      ['r1', 'r0', 'r2'],
+      'flat multi-row built-in',
+    )
+
+    // 2. Single-col raw custom sortFn flat fast path
+    flatTable.setSorting([{ id: 'weight', desc: true }])
+    assertLazyFlatModel(
+      flatTable.getSortedRowModel(),
+      ['r1', 'r2', 'r0'],
+      'flat raw custom sortFn',
+    )
+
+    // 3. Single-row flat table (len === 1)
+    const singleTable = constructTable({
+      features: sortFeatures,
+      data: [{ id: 'solo', label: 'Only', weight: 1 }],
+      columns: [{ id: 'label', accessorKey: 'label', sortFn: 'text' }],
+      getRowId: (r) => r.id,
+      initialState: { sorting: [{ id: 'label', desc: false }] },
+    })
+    assertLazyFlatModel(
+      singleTable.getSortedRowModel(),
+      ['solo'],
+      'flat single-row',
+    )
+
+    // 4. Nested subRows tree keeps accurate DFS flatRows
+    const treeTable = constructTable({
+      features: sortFeatures,
+      data: [
+        {
+          id: 'p2',
+          label: 'B',
+          weight: 2,
+          subRows: [
+            { id: 'c2', label: 'Z', weight: 2 },
+            { id: 'c1', label: 'A', weight: 1 },
+          ],
+        },
+        { id: 'p1', label: 'A', weight: 1 },
+      ],
+      columns: [{ id: 'label', accessorKey: 'label', sortFn: 'text' }],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      initialState: { sorting: [{ id: 'label', desc: false }] },
+    })
+    const treeSorted = treeTable.getSortedRowModel()
+    expect(treeSorted.rows.map((r) => r.id)).toEqual(['p1', 'p2'])
+    expect(treeSorted.flatRows.map((r) => r.id)).toEqual([
+      'p1',
+      'p2',
+      'c1',
+      'c2',
+    ])
+  })
+
+  it('matches oracle bit-for-bit across low-cardinality Unicode and >256 high-cardinality saturation for CI & CS built-in string sorts', () => {
+    interface StringCacheRow {
+      id: string
+      lowCard: unknown
+      lowRole: unknown
+      highCard: unknown
+    }
+
+    // Low-cardinality vocab (<= 20 distinct values) packed with tricky Unicode + non-strings
+    const lowVocab: ReadonlyArray<unknown> = [
+      'İ',
+      'i\u0307',
+      'ı',
+      'I',
+      'i',
+      'aΣ~',
+      'aΣa',
+      'ß',
+      'ẞ',
+      'K',
+      'k',
+      '中文2',
+      '中文10',
+      'É',
+      'é',
+      '😀2',
+      '😀10',
+      42,
+      NaN,
+      Infinity,
+      null,
+      undefined,
+    ]
+    const roleVocab: ReadonlyArray<string> = [
+      'Admin',
+      'admin',
+      'Éditor',
+      'editor',
+      'İntern',
+      'intern',
+    ]
+
+    const lowData: Array<StringCacheRow> = Array.from({ length: 88 }, (_, i) => ({
+      id: `lc-${i}`,
+      lowCard: lowVocab[i % lowVocab.length],
+      lowRole: roleVocab[(i * 3) % roleVocab.length],
+      highCard: `unused-${i}`,
+    }))
+
+    // High-cardinality dataset (340 rows crossing the 256 lowerCache saturation cap)
+    // mixes ASCII, tricky Unicode, and repeats both BEFORE and AFTER index 256.
+    const unicodeTags = ['İ', 'ı', 'aΣ~', 'aΣa', 'ß', 'ẞ', 'K', 'É', '中文', '😀']
+    const highData: Array<StringCacheRow> = Array.from(
+      { length: 340 },
+      (_, i) => {
+        let val: unknown
+        if (i === 10 || i === 290) {
+          val = 'Repeat_İ_10'
+        } else if (i === 20 || i === 300) {
+          val = 'repeat_i\u0307_2'
+        } else if (i === 260) {
+          val = undefined
+        } else if (i === 265) {
+          val = NaN
+        } else if (i === 270) {
+          val = 100
+        } else {
+          const u = unicodeTags[i % unicodeTags.length]!
+          const num = (i * 37) % 1000
+          val = i % 2 === 0 ? `${u}Item${num}` : `ITEM_${u}_${num}`
+        }
+        return {
+          id: `hc-${i}`,
+          lowCard: lowVocab[i % lowVocab.length],
+          lowRole: roleVocab[i % roleVocab.length],
+          highCard: val,
+        }
+      },
+    )
+
+    const strategies = [
+      'alphanumeric',
+      'text',
+      'alphanumericCaseSensitive',
+      'textCaseSensitive',
+    ] as const
+
+    for (const [datasetLabel, data, field] of [
+      ['low-cardinality', lowData, 'lowCard'],
+      ['high-cardinality >256', highData, 'highCard'],
+    ] as const) {
+      const indexed = data.map((row, index) => ({ row, index }))
+
+      for (const strategy of strategies) {
+        const table = constructTable({
+          features: sortFeatures,
+          data,
+          columns: [
+            {
+              id: 'target',
+              accessorKey: field,
+              sortFn: strategy,
+              sortUndefined: 1,
+            },
+            {
+              id: 'role',
+              accessorKey: 'lowRole',
+              sortFn: strategy,
+              sortUndefined: 1,
+            },
+          ],
+          getRowId: (r) => r.id,
+        })
+
+        const specsById: Record<string, RefSortColumnSpec<StringCacheRow>> = {
+          target: {
+            id: 'target',
+            strategy,
+            getValue: (r) => r[field],
+            sortUndefined: 1,
+            invertSorting: false,
+          },
+          role: {
+            id: 'role',
+            strategy,
+            getValue: (r) => r.lowRole,
+            sortUndefined: 1,
+            invertSorting: false,
+          },
+        }
+
+        const sortConfigs: ReadonlyArray<SortingState> = [
+          [{ id: 'target', desc: false }],
+          [{ id: 'target', desc: true }],
+          [
+            { id: 'target', desc: false },
+            { id: 'role', desc: true },
+          ],
+          [
+            { id: 'target', desc: true },
+            { id: 'role', desc: false },
+          ],
+        ]
+
+        for (const sorting of sortConfigs) {
+          table.setSorting(sorting)
+          const actualIds = table.getSortedRowModel().rows.map((r) => r.id)
+          const expectedIds = refSortRowRecords(indexed, sorting, specsById)
+          expect(
+            actualIds,
+            `${datasetLabel} ${strategy} ${JSON.stringify(sorting)}`,
+          ).toEqual(expectedIds)
+        }
+      }
+    }
+  })
+
+  it('invalidates lowerCache-backed keys cleanly on data, columns, defaultColumn, and stock .resolveDataValue mutations', () => {
+    interface InvalRow {
+      id: string
+      a: string
+      b: string
+    }
+
+    const data1: Array<InvalRow> = [
+      { id: 'r0', a: 'Beta', b: 'item10' },
+      { id: 'r1', a: 'alpha', b: 'item2' },
+      { id: 'r2', a: 'Gamma', b: 'item1' },
+    ]
+    const data2: Array<InvalRow> = [
+      { id: 'r0', a: 'Zulu', b: 'item1' },
+      { id: 'r1', a: 'Mike', b: 'item10' },
+      { id: 'r2', a: 'Alpha', b: 'item2' },
+    ]
+
+    const baseCols: Array<ColumnDef<SortFeatures, InvalRow, unknown>> = [
+      { id: 'label', accessorKey: 'a', sortFn: 'text' },
+      { id: 'code', accessorKey: 'b', sortFn: 'alphanumeric' },
+    ]
+
+    const table = constructTable({
+      features: sortFeatures,
+      data: data1,
+      columns: baseCols,
+      getRowId: (r) => r.id,
+      initialState: { sorting: [{ id: 'label', desc: false }] },
+    })
+
+    // 1. Initial warm sort on plain accessorKey 'label' ('alpha' < 'beta' < 'gamma')
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r1',
+      'r0',
+      'r2',
+    ])
+
+    // 2. Replace data reference -> must reflect data2 ('alpha' < 'mike' < 'zulu')
+    table.setOptions((prev) => ({ ...prev, data: data2 }))
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r2',
+      'r1',
+      'r0',
+    ])
+
+    // 3. Swap columns accessorKey -> sort 'label' by field 'b' ('item1' < 'item10' < 'item2' lexicographically)
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: [
+        { id: 'label', accessorKey: 'b', sortFn: 'text' },
+        { id: 'code', accessorKey: 'a', sortFn: 'alphanumeric' },
+      ],
+    }))
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r0',
+      'r1',
+      'r2',
+    ])
+
+    // 4. Warm 'code' via defaultColumn ('item1' < 'item2' < 'item10'), then swap defaultColumn -> field 'a'
+    const defaultColTable = constructTable({
+      features: sortFeatures,
+      data: data2,
+      columns: [{ id: 'code', header: 'Code', sortFn: 'alphanumeric' }],
+      defaultColumn: { accessorFn: (r: InvalRow) => r.b },
+      getRowId: (r) => r.id,
+      initialState: { sorting: [{ id: 'code', desc: false }] },
+    })
+    expect(defaultColTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r0',
+      'r2',
+      'r1',
+    ])
+    defaultColTable.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { accessorFn: (r: InvalRow) => r.a },
+    }))
+    expect(defaultColTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r2',
+      'r1',
+      'r0',
+    ])
+
+    // 5. Post-creation mutation of stock sortFn_alphanumeric.resolveDataValue and sortFn_text.resolveDataValue
+    const origAlphaResolve = sortFn_alphanumeric.resolveDataValue
+    const origTextResolve = sortFn_text.resolveDataValue
+    try {
+      const mutData = [
+        { id: 'm0', a: 'x3', b: 'c' },
+        { id: 'm1', a: 'a9', b: 'a' },
+        { id: 'm2', a: 'z1', b: 'b' },
+      ]
+      const mutTable = constructTable({
+        features: sortFeatures,
+        data: mutData,
+        columns: [
+          { id: 'a', accessorKey: 'a', sortFn: 'alphanumeric' },
+          { id: 'b', accessorKey: 'b', sortFn: 'text' },
+        ],
+        getRowId: (r) => r.id,
+        initialState: { sorting: [{ id: 'a', desc: false }] },
+      })
+      // Stock alphanumeric on 'a': 'a9' (m1) < 'x3' (m0) < 'z1' (m2)
+      expect(mutTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+        'm1',
+        'm0',
+        'm2',
+      ])
+
+      // Mutate stock resolveDataValue to sort by trailing digit ('1', '3', '9')
+      sortFn_alphanumeric.resolveDataValue = (v: unknown) => String(v).slice(1)
+      mutTable.setSorting([{ id: 'a', desc: true }])
+      expect(mutTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+        'm1',
+        'm0',
+        'm2',
+      ])
+      mutTable.setSorting([{ id: 'a', desc: false }])
+      expect(mutTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+        'm2',
+        'm0',
+        'm1',
+      ])
+
+      // Warm stock text on 'b': 'a' (m1) < 'b' (m2) < 'c' (m0)
+      mutTable.setSorting([{ id: 'b', desc: false }])
+      expect(mutTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+        'm1',
+        'm2',
+        'm0',
+      ])
+      // Mutate stock sortFn_text.resolveDataValue to map 'a'->'z', 'b'->'m', 'c'->'a'
+      sortFn_text.resolveDataValue = (v: unknown) =>
+        v === 'a' ? 'z' : v === 'b' ? 'm' : 'a'
+      mutTable.setSorting([{ id: 'b', desc: true }])
+      expect(mutTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+        'm1',
+        'm2',
+        'm0',
+      ])
+      mutTable.setSorting([{ id: 'b', desc: false }])
+      expect(mutTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+        'm0',
+        'm2',
+        'm1',
+      ])
+    } finally {
+      sortFn_alphanumeric.resolveDataValue = origAlphaResolve
+      sortFn_text.resolveDataValue = origTextResolve
+    }
+  })
+})

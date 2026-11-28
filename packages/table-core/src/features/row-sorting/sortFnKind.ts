@@ -6,6 +6,7 @@ export interface CreatedSortFnMeta {
   readonly kind: BuiltInSortFnKind | 'custom'
   readonly sort: unknown
   readonly resolveDataValue: unknown
+  readonly lowerCase?: boolean
 }
 
 function basicTypeRank(type: string): number {
