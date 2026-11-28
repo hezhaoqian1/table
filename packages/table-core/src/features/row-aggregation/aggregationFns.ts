@@ -359,14 +359,17 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn(
 )
 
 /** Collects distinct row values using JavaScript `Set` semantics. */
-export const aggregationFn_unique = /* @__PURE__ */ constructAggregationFn<
-  any,
-  any,
-  unknown,
-  Array<unknown>
->({
-  aggregate: (context) => Array.from(collectUnique(context)),
-})
+export const aggregationFn_unique = /* @__PURE__ */ tagAggFn(
+  /* @__PURE__ */ constructAggregationFn<
+    any,
+    any,
+    unknown,
+    Array<unknown>
+  >({
+    aggregate: (context) => Array.from(collectUnique(context)),
+  }),
+  4,
+)
 
 /** Counts distinct row values using JavaScript `Set` semantics. */
 export const aggregationFn_uniqueCount = /* @__PURE__ */ tagAggFn(
@@ -382,7 +385,7 @@ export const aggregationFn_count = /* @__PURE__ */ tagAggFn(
     aggregate: ({ rows }) => rows.length,
     merge: ({ subRowResults }) => mergeSum(subRowResults),
   }),
-  0,
+  3,
 )
 
 /** Returns the first row's value, including a nullish value. */
@@ -392,7 +395,7 @@ export const aggregationFn_first = /* @__PURE__ */ tagAggFn(
       context.rows[0] ? context.getValue(context.rows[0]) : undefined,
     merge: ({ subRowResults }) => subRowResults[0],
   }),
-  0,
+  3,
 )
 
 /** Returns the last row's value, including a nullish value. */
@@ -404,7 +407,7 @@ export const aggregationFn_last = /* @__PURE__ */ tagAggFn(
     },
     merge: ({ subRowResults }) => subRowResults[subRowResults.length - 1],
   }),
-  0,
+  3,
 )
 
 /**

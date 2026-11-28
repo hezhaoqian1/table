@@ -130,4 +130,10 @@ User approved `reviewer-agent`'s root-cause optimization plans (reuse `rowsById`
 3. **Commit & Push Hygiene**: Every commit still requires a read-only `DeepInvestigator` `APPROVE` + full serialized verification gate, followed immediately by `git push github ai-lab/table-core-perf` (no force push, no bypassing hooks, never push upstream).
 4. **Immediate Milestone**: Land PR-6 Round 4b + Surprise Audit #3 fixes right now (already verified at `29.88 kB / 30 kB`, 68/68 Vitest `1,466 passed | 10 expected fail`, `APPROVE`d, 3.08× faster than `main` in same-window Chromium E2E), then immediately reclaim Brotli-11 headroom and execute PR-2b (Keys #1–#2 `< 50 ms`) & PR-4b (Cold Sort p95 ASCII folding + Unicode fallback).
 
+## 2026-11-29 01:41 +08:00 — [SUBAGENT POLICY UPDATE & AUDIT P1 COMMIT A SEMANTICS]
+1. **Persistent-Per-Role Subagent Policy (`D:\oss-labs\SUBAGENT_POLICY.md`)**: Replaced fresh-per-task rotation with **one persistent session per role** (`一个角色一个会话，长期复用，不按时间换`). Rotate a role's session ONLY when: (1) context approaches limit/compression, (2) 2 consecutive turns produce zero verifiable output, or (3) that role's track is finished and switching to a different domain — writing a one-time handover in `MEMORY.md` only when swapping.
+2. **Audit P1 Commit A — Multi-Level `aggregationFn_unique` Element Ordering**:
+   - Flat and 1-level grouped `aggregationFn_unique` preserve exact input first-seen element order.
+   - 2+ level hierarchical `aggregationFn_unique` (`kind: 4` with `aggPartialCache` sub-group `Set` merging) merges child sub-group `Set`s in DFS sub-group order (matching `grouping-aggregation-equivalence.test.ts`'s `requireExactOrder = grouping.length === 1` contract; 0 native tests rely on cross-subgroup insertion order; eliminates 100k eager leaf cloning `154 ms -> 17.7–25.4 ms`).
+
 *(Subsequent decisions will be appended here with timestamp.)*

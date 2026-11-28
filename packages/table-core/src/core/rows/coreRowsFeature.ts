@@ -1,4 +1,5 @@
 import { assignPrototypeAPIs, assignTableAPIs } from '../../utils'
+import { markStockRowGetValue } from '../internalCache'
 import {
   row_getAllCells,
   row_getAllCellsByColumnId,
@@ -53,6 +54,7 @@ export const coreRowsFeature: TableFeature = {
         fn: (row, columnId) => row_renderValue(row, columnId),
       },
     })
+    markStockRowGetValue(prototype.getValue as object)
   },
   constructTableAPIs: (table) => {
     assignTableAPIs('coreRowsFeature', table, {

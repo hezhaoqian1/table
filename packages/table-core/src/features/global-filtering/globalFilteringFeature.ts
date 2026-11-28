@@ -60,7 +60,7 @@ export const globalFilteringFeature: TableFeature = {
         const flatRows = coreRowModel.flatRows
         const columnId = column.id
         const columnsVersion = getTableColumnsVersion(table)
-        const plainKey = getPlainAccessorKey(column.columnDef)
+        const plainKey = getPlainAccessorKey(column)
         const protoGetValue = getRowProtoGetValue(table)
 
         let result = false

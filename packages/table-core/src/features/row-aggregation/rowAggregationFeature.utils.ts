@@ -438,26 +438,32 @@ function mergePartials(
     }
     return [sum, count]
   }
-  const acc = new Set<unknown>()
-  for (let i = 0; i < parts.length; i++) {
+  if (parts.length === 0) return new Set<unknown>()
+  if (parts.length === 1) return parts[0] as Set<unknown>
+  const acc = new Set<unknown>(parts[0] as Set<unknown>)
+  for (let i = 1; i < parts.length; i++) {
     for (const v of parts[i] as Set<unknown>) acc.add(v)
   }
   return acc
 }
 
-function finishPartial(isMean: boolean, state: unknown): number | undefined {
-  if (isMean) {
+function finishPartial(
+  kind: 1 | 2 | 4,
+  state: unknown,
+): Array<unknown> | number | undefined {
+  if (kind === 1) {
     const [sum, count] = state as [number, number]
     return count ? sum / count : undefined
   }
-  return (state as Set<unknown>).size
+  const set = state as Set<unknown>
+  return kind === 2 ? set.size : Array.from(set)
 }
 
 function runHierarchicalPartial<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
-  isMean: boolean,
+  kind: 1 | 2 | 4,
   columnId: string,
   key: string,
   canMerge: boolean,
@@ -466,7 +472,12 @@ function runHierarchicalPartial<
   groupingRow: Row<TFeatures, TData> | undefined,
   getValue: (row: Row<TFeatures, TData>) => unknown,
   directKey?: string,
-): number | undefined {
+): Array<unknown> | number | undefined {
+  if (groupingRow) {
+    const cached = aggPartialCache.get(groupingRow)?.get(key)
+    if (cached !== undefined) return finishPartial(kind, cached)
+  }
+  const isMean = kind === 1
   let acc: [number, number] | Set<unknown> | undefined
   if (canMerge && subRows) {
     const parts = new Array<unknown>(subRows.length)
@@ -494,7 +505,7 @@ function runHierarchicalPartial<
     directKey,
   )
   if (groupingRow) setRowPartial(groupingRow, key, acc)
-  return finishPartial(isMean, acc)
+  return finishPartial(kind, acc)
 }
 
 function getSubRowResult(
@@ -534,7 +545,7 @@ export function aggregateColumnValue<
   const entries = column_getAggregationFns(internalColumn)
   const isMultiple = Array.isArray(internalColumn.columnDef.aggregationFn)
   const columnId = column.id
-  const plainKey = getPlainAccessorKey(internalColumn.columnDef)
+  const plainKey = getPlainAccessorKey(internalColumn)
   const columnsVersion = getTableColumnsVersion(internalColumn.table)
   const protoGetValue = getRowProtoGetValue(internalColumn.table)
 
@@ -580,6 +591,20 @@ export function aggregateColumnValue<
   const singleDef =
     !isMultiple && entries.length === 1 ? entries[0]?.aggregationFn : undefined
   const singleMeta = getTrustedBuiltInMeta(singleDef)
+  const singlePartialKind: 0 | 1 | 2 | 4 =
+    singleMeta?.kind === 1 || singleMeta?.kind === 2 || singleMeta?.kind === 4
+      ? singleMeta.kind
+      : 0
+  const singlePartialKey = singlePartialKind
+    ? `${singlePartialKind === 1 ? 'm' : 'u'}:${columnId}`
+    : ''
+
+  if (singlePartialKind && groupingRow) {
+    const cachedPart = aggPartialCache.get(groupingRow)?.get(singlePartialKey)
+    if (cachedPart !== undefined) {
+      return finishPartial(singlePartialKind, cachedPart)
+    }
+  }
 
   // Compact single-column subtree evaluator for trusted mergeable built-ins:
   // avoids re-entering aggregateColumnValue / re-allocating closures per group.
@@ -591,11 +616,9 @@ export function aggregateColumnValue<
     groupingRow &&
     uniqueRows &&
     maxDepth === 0 &&
-    (singleMeta.kind === 1 || singleMeta.kind === 2 || Boolean(singleDef.merge))
+    (singlePartialKind !== 0 || Boolean(singleDef.merge))
   ) {
-    const isPartial = singleMeta.kind === 1 || singleMeta.kind === 2
-    const isMean = singleMeta.kind === 1
-    const partialKey = isPartial ? `${isMean ? 'm' : 'u'}:${columnId}` : ''
+    const isMean = singlePartialKind === 1
     const mergeFn = singleDef.merge
     const ctx: AggregationMergeContext<TFeatures, TData, unknown, unknown> = {
       column,
@@ -610,8 +633,8 @@ export function aggregateColumnValue<
 
     const delegateNode = (node: Row<TFeatures, TData>): unknown => {
       const val = node.getValue(columnId)
-      if (!isPartial) return val
-      const part = aggPartialCache.get(node)?.get(partialKey)
+      if (!singlePartialKind) return val
+      const part = aggPartialCache.get(node)?.get(singlePartialKey)
       return part !== undefined ? part : EVAL_BAIL
     }
 
@@ -620,10 +643,14 @@ export function aggregateColumnValue<
       node: Row<TFeatures, TData>,
       res: unknown,
     ): unknown => {
+      if (singlePartialKind === 4) {
+        setRowPartial(node, singlePartialKey, res)
+        return res
+      }
       const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
-      if (isPartial) {
-        setRowPartial(node, partialKey, res)
-        cache[columnId] = finishPartial(isMean, res)
+      if (singlePartialKind) {
+        setRowPartial(node, singlePartialKey, res)
+        cache[columnId] = finishPartial(singlePartialKind, res)
       } else {
         cache[columnId] = res
       }
@@ -637,8 +664,8 @@ export function aggregateColumnValue<
         _aggregationValuesCache?: Record<string, unknown>
       }
       const aggCache = aggHost._aggregationValuesCache
-      if (isPartial) {
-        const cachedPart = aggPartialCache.get(node)?.get(partialKey)
+      if (singlePartialKind) {
+        const cachedPart = aggPartialCache.get(node)?.get(singlePartialKey)
         if (cachedPart !== undefined) return cachedPart
         if (aggCache && hasOwn(aggCache, columnId)) return EVAL_BAIL
       } else if (aggCache && hasOwn(aggCache, columnId)) {
@@ -677,7 +704,7 @@ export function aggregateColumnValue<
             results[i] = r
           }
           let res: unknown
-          if (isPartial) {
+          if (singlePartialKind) {
             res = mergePartials(isMean, results)
           } else {
             ctx.subRowResults = results
@@ -691,11 +718,12 @@ export function aggregateColumnValue<
       }
 
       const usePlain =
+        singleMeta.kind !== 3 &&
         directRead !== undefined &&
         protoGetValue !== undefined &&
         checkPlainRows(leafRows, columnsVersion, protoGetValue)
       let res: unknown
-      if (isPartial) {
+      if (singlePartialKind) {
         res = accumPartial(
           isMean,
           leafRows,
@@ -722,15 +750,16 @@ export function aggregateColumnValue<
       topResults[i] = r
     }
     if (!bailed) {
-      if (isPartial) {
+      if (singlePartialKind) {
         const part = mergePartials(isMean, topResults)
-        setRowPartial(groupingRow, partialKey, part)
-        return finishPartial(isMean, part)
+        setRowPartial(groupingRow, singlePartialKey, part)
+        return finishPartial(singlePartialKind, part)
       }
       ctx.subRowResults = topResults
       ctx.subRows = subRows
       return mergeFn!(ctx)
     }
+    canMerge = false
   }
 
   const deferredDeepest =
@@ -740,12 +769,12 @@ export function aggregateColumnValue<
   let resolvedClonedRows: ReadonlyArray<Row<TFeatures, TData>> | undefined
 
   const willScanLeaves =
-    !canMerge ||
-    (!singleDef?.merge && singleMeta?.kind !== 1 && singleMeta?.kind !== 2)
+    !canMerge || (!singleDef?.merge && !singlePartialKind)
   const useDirectOrig =
     directRead !== undefined &&
     protoGetValue !== undefined &&
-    Boolean(singleMeta) &&
+    singleMeta !== undefined &&
+    singleMeta.kind !== 3 &&
     willScanLeaves &&
     checkPlainRows(getAggregationRows(), columnsVersion, protoGetValue)
 
@@ -757,12 +786,14 @@ export function aggregateColumnValue<
 
     const aggMeta = getTrustedBuiltInMeta(definition)
 
-    if (aggMeta && (aggMeta.kind === 1 || aggMeta.kind === 2)) {
-      const isMean = aggMeta.kind === 1
+    if (
+      aggMeta &&
+      (aggMeta.kind === 1 || aggMeta.kind === 2 || aggMeta.kind === 4)
+    ) {
       return runHierarchicalPartial(
-        isMean,
+        aggMeta.kind,
         columnId,
-        `${isMean ? 'm' : 'u'}:${isMultiple ? `${columnId}\0${entry.id}` : columnId}`,
+        `${aggMeta.kind === 1 ? 'm' : 'u'}:${columnId}`,
         canMerge,
         subRows,
         getAggregationRows,

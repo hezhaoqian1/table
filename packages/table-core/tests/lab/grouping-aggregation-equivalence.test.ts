@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  aggregationFn_count,
   aggregationFn_extent,
+  aggregationFn_first,
+  aggregationFn_last,
   aggregationFn_mean,
   aggregationFn_median,
   aggregationFn_sum,
+  aggregationFn_unique,
   aggregationFns,
   columnFilteringFeature,
   columnGroupingFeature,
@@ -17,6 +21,7 @@ import {
   createPaginatedRowModel,
   createSortedRowModel,
   filterFns,
+  globalFilteringFeature,
   rowAggregationFeature,
   rowExpandingFeature,
   rowPaginationFeature,
@@ -35,6 +40,7 @@ import type {
   RowData,
   RowModel,
   Table,
+  TableFeature,
   TableFeatures,
 } from '../../src'
 
@@ -4275,5 +4281,1424 @@ describe('PR-6 Surprise Audit #3: custom .merge cloned rows, lazy pagination & O
       subRowsReadsById['t2a'],
       'uniqueCountCol t2a descents',
     ).toBeLessThanOrEqual(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Audit P1 Commit A Reproducers:
+// - P1-1.1: Stock prototype getValue, custom assignRowPrototype, wrapped accessorFn
+// - P1-4.1: O(1) complexity for count / first / last (no checkPlainRows scan)
+// - P1-4.2: Lazy hierarchical aggregationFn_unique + multi-agg parity
+// ---------------------------------------------------------------------------
+
+describe('Audit P1-1.1: plain-accessor fast paths respect prototype getValue and wrapped accessorFn', () => {
+  it('calls prototype getValue on custom class rows passed to column.getAggregationValue before getCoreRowModel runs', () => {
+    class CustomClassRow {
+      id: string
+      original: { amount: number; tag: string }
+      subRows: Array<CustomClassRow> = []
+      private readonly computedAmount: number
+      private readonly computedTag: string
+
+      constructor(id: string, amount: number, tag: string) {
+        this.id = id
+        this.original = { amount: 999, tag: 'STALE_ORIG' }
+        this.computedAmount = amount
+        this.computedTag = tag
+      }
+
+      getValue(columnId: string): unknown {
+        return columnId === 'uniqCol' || columnId === 'uniqCntCol'
+          ? this.computedTag
+          : this.computedAmount
+      }
+    }
+
+    const stockOnlyFeatures = testFeatures({
+      rowAggregationFeature,
+      aggregationFns,
+    })
+
+    const table = constructTable({
+      features: stockOnlyFeatures,
+      data: [] as Array<{ amount: number; tag: string }>,
+      columns: [
+        { id: 'amount', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'amount', aggregationFn: 'mean' },
+        { id: 'firstCol', accessorKey: 'amount', aggregationFn: 'first' },
+        { id: 'lastCol', accessorKey: 'amount', aggregationFn: 'last' },
+        { id: 'uniqCol', accessorKey: 'tag', aggregationFn: 'unique' },
+        { id: 'uniqCntCol', accessorKey: 'tag', aggregationFn: 'uniqueCount' },
+      ],
+    })
+
+    const customRows = [
+      new CustomClassRow('c0', 10, 'tA'),
+      new CustomClassRow('c1', 20, 'tB'),
+    ]
+
+    // Verify getValue is inherited on CustomClassRow.prototype, NOT an own property
+    expect(Object.prototype.hasOwnProperty.call(customRows[0], 'getValue')).toBe(
+      false,
+    )
+    // Verify table._rowPrototype is uninitialized before getAggregationValue runs
+    expect((table as unknown as { _rowPrototype?: unknown })._rowPrototype).toBe(
+      undefined,
+    )
+
+    // BEFORE _rowPrototype exists (empty data => getCoreRowModel builds 0 rows):
+    // must invoke CustomClassRow.prototype.getValue, NOT original.amount (1998)
+    expect(
+      table
+        .getColumn('amount')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(30)
+    expect((table as unknown as { _rowPrototype?: unknown })._rowPrototype).toBe(
+      undefined,
+    )
+    expect(
+      table
+        .getColumn('meanCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(15)
+    expect(
+      table
+        .getColumn('firstCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(10)
+    expect(
+      table
+        .getColumn('lastCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(20)
+    expect(
+      table
+        .getColumn('uniqCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toEqual(['tA', 'tB'])
+    expect(
+      table
+        .getColumn('uniqCntCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(2)
+    expect((table as unknown as { _rowPrototype?: unknown })._rowPrototype).toBe(
+      undefined,
+    )
+
+    // AFTER _rowPrototype exists on a populated table: custom class rows still must NOT match table._rowPrototype.getValue
+    const populatedTable = constructTable({
+      features: stockOnlyFeatures,
+      data: [{ amount: 1, tag: 'core' }],
+      columns: [
+        { id: 'amount', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'firstCol', accessorKey: 'amount', aggregationFn: 'first' },
+        { id: 'lastCol', accessorKey: 'amount', aggregationFn: 'last' },
+        { id: 'uniqCol', accessorKey: 'tag', aggregationFn: 'unique' },
+      ],
+    })
+    expect(populatedTable.getCoreRowModel().rows).toHaveLength(1)
+    expect(
+      (populatedTable as unknown as { _rowPrototype?: unknown })._rowPrototype,
+    ).toBeDefined()
+    expect(
+      populatedTable
+        .getColumn('amount')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(30)
+    expect(
+      populatedTable
+        .getColumn('firstCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(10)
+    expect(
+      populatedTable
+        .getColumn('lastCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toBe(20)
+    expect(
+      populatedTable
+        .getColumn('uniqCol')!
+        .getAggregationValue({ rows: customRows as any }),
+    ).toEqual(['tA', 'tB'])
+  })
+
+  it('respects custom assignRowPrototype getValue override across global filter, sort, groupBy, and aggregation', () => {
+    interface RowItem {
+      id: string
+      label: string
+      meta: { code: string }
+      sortKey: number
+      bucket: string
+      sub: string
+      amount: number
+    }
+
+    const customProtoFeature: TableFeature = {
+      assignRowPrototype: (prototype) => {
+        const baseGetValue = prototype.getValue as (
+          this: unknown,
+          columnId: string,
+        ) => unknown
+        prototype.getValue = function (this: unknown, columnId: string) {
+          const base = baseGetValue.call(this, columnId)
+          if (columnId === 'label' && typeof base === 'string') {
+            return `PROTO_${base}`
+          }
+          if (
+            columnId === 'meta' &&
+            base &&
+            typeof base === 'object' &&
+            'code' in base
+          ) {
+            return `CODE_${String((base as { code: string }).code)}`
+          }
+          if (columnId === 'sortKey' && typeof base === 'number') {
+            return 100 - base
+          }
+          if (columnId === 'bucket' && typeof base === 'string') {
+            return base === 'rawC' ? 'G2' : 'G1'
+          }
+          if (
+            (columnId === 'amount' ||
+              columnId === 'amountMean' ||
+              columnId === 'amountFirst' ||
+              columnId === 'amountLast' ||
+              columnId === 'amountUnique' ||
+              columnId === 'amountUniqueCount') &&
+            typeof base === 'number'
+          ) {
+            return base * 10
+          }
+          return base
+        }
+      },
+    }
+
+    const data: Array<RowItem> = [
+      {
+        id: 'r1',
+        label: 'alpha',
+        meta: { code: 'M1' },
+        sortKey: 1,
+        bucket: 'rawA',
+        sub: 'S1',
+        amount: 1,
+      },
+      {
+        id: 'r2',
+        label: 'beta',
+        meta: { code: 'M2' },
+        sortKey: 2,
+        bucket: 'rawB',
+        sub: 'S1',
+        amount: 2,
+      },
+      {
+        id: 'r3',
+        label: 'gamma',
+        meta: { code: 'M3' },
+        sortKey: 3,
+        bucket: 'rawB',
+        sub: 'S2',
+        amount: 2,
+      },
+      {
+        id: 'r4',
+        label: 'delta',
+        meta: { code: 'M4' },
+        sortKey: 4,
+        bucket: 'rawC',
+        sub: 'S2',
+        amount: 5,
+      },
+    ]
+
+    const baseFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      rowSortingFeature,
+      columnGroupingFeature,
+      rowAggregationFeature,
+      coreRowModel: createCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      sortedRowModel: createSortedRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      filterFns,
+      sortFns,
+      aggregationFns,
+    })
+    const features = {
+      ...baseFeatures,
+      customProtoFeature,
+    } as typeof baseFeatures
+
+    const table = constructTable({
+      features,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'label', accessorKey: 'label' },
+        { id: 'meta', accessorKey: 'meta' },
+        { id: 'sortKey', accessorKey: 'sortKey', sortFn: 'basic' },
+        { id: 'bucket', accessorKey: 'bucket' },
+        { id: 'sub', accessorKey: 'sub' },
+        { id: 'amount', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'amountMean', accessorKey: 'amount', aggregationFn: 'mean' },
+        { id: 'amountFirst', accessorKey: 'amount', aggregationFn: 'first' },
+        { id: 'amountLast', accessorKey: 'amount', aggregationFn: 'last' },
+        { id: 'amountUnique', accessorKey: 'amount', aggregationFn: 'unique' },
+        {
+          id: 'amountUniqueCount',
+          accessorKey: 'amount',
+          aggregationFn: 'uniqueCount',
+        },
+      ],
+      initialState: {
+        sorting: [{ id: 'sortKey', desc: false }],
+      },
+    })
+
+    // 1. Default getColumnCanGlobalFilter sees string returned by prototype getValue on object column
+    expect(table.getColumn('meta')!.getCanGlobalFilter()).toBe(true)
+
+    // 2. Global filtering (built-in includesString fast path) matches transformed strings
+    table.setGlobalFilter('proto_beta')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['r2'])
+    table.setGlobalFilter('code_m4')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['r4'])
+    table.setGlobalFilter('')
+
+    // 3. Sorting uses 100 - sortKey => descending raw order [r4, r3, r2, r1]
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r4',
+      'r3',
+      'r2',
+      'r1',
+    ])
+
+    // 4. Flat aggregation uses amount * 10 => [10, 20, 20, 50]
+    expect(table.getColumn('amount')!.getAggregationValue()).toBe(100)
+    expect(table.getColumn('amountMean')!.getAggregationValue()).toBe(25)
+    expect(table.getColumn('amountFirst')!.getAggregationValue()).toBe(10)
+    expect(table.getColumn('amountLast')!.getAggregationValue()).toBe(50)
+    expect(table.getColumn('amountUnique')!.getAggregationValue()).toEqual([
+      10, 20, 50,
+    ])
+    expect(table.getColumn('amountUniqueCount')!.getAggregationValue()).toBe(3)
+
+    // 5. Grouping + 2-level grouped aggregation uses overridden bucket & amount
+    table.setGrouping(['bucket', 'sub'])
+    const grouped = table.getGroupedRowModel()
+    expect(grouped.rows.map((r) => r.id)).toEqual(['bucket:G1', 'bucket:G2'])
+    const g1 = grouped.rows[0]!
+    const g2 = grouped.rows[1]!
+    expect(g1.getValue('amount')).toBe(50) // 10 + 20 + 20
+    expect(g1.getValue('amountMean')).toBeCloseTo(50 / 3, 10)
+    expect(g1.getValue('amountFirst')).toBe(10)
+    expect(g1.getValue('amountLast')).toBe(20)
+    assertUniqueSetEqual(
+      g1.getValue('amountUnique'),
+      [10, 20],
+      'proto g1 unique',
+      false,
+    )
+    expect(g1.getValue('amountUniqueCount')).toBe(2)
+    expect(g2.getValue('amount')).toBe(50)
+  })
+
+  it('respects custom initColumnInstanceData wrapping column.accessorFn across global filter, sort, groupBy, and aggregation', () => {
+    interface RowItem {
+      id: string
+      label: string
+      meta: { code: string }
+      sortKey: number
+      bucket: string
+      sub: string
+      amount: number
+    }
+
+    const wrapAccessorFeature: TableFeature = {
+      initColumnInstanceData: (column) => {
+        const col = column as unknown as {
+          id: string
+          accessorFn?: (row: unknown, idx: number) => unknown
+        }
+        const orig = col.accessorFn
+        if (!orig) return
+        if (col.id === 'label') {
+          col.accessorFn = (row, idx) => `WRAP_${String(orig(row, idx))}`
+        } else if (col.id === 'meta') {
+          col.accessorFn = (row, idx) => {
+            const v = orig(row, idx) as { code: string }
+            return `WRAPCODE_${v.code}`
+          }
+        } else if (col.id === 'sortKey') {
+          col.accessorFn = (row, idx) => 100 - Number(orig(row, idx))
+        } else if (col.id === 'bucket') {
+          col.accessorFn = (row, idx) =>
+            orig(row, idx) === 'rawC' ? 'W2' : 'W1'
+        } else if (col.id.startsWith('amount')) {
+          col.accessorFn = (row, idx) => Number(orig(row, idx)) * 100
+        }
+      },
+    }
+
+    const data: Array<RowItem> = [
+      {
+        id: 'r1',
+        label: 'alpha',
+        meta: { code: 'Z1' },
+        sortKey: 1,
+        bucket: 'rawA',
+        sub: 'S1',
+        amount: 1,
+      },
+      {
+        id: 'r2',
+        label: 'beta',
+        meta: { code: 'Z2' },
+        sortKey: 2,
+        bucket: 'rawB',
+        sub: 'S1',
+        amount: 2,
+      },
+      {
+        id: 'r3',
+        label: 'gamma',
+        meta: { code: 'Z3' },
+        sortKey: 3,
+        bucket: 'rawB',
+        sub: 'S2',
+        amount: 2,
+      },
+      {
+        id: 'r4',
+        label: 'delta',
+        meta: { code: 'Z4' },
+        sortKey: 4,
+        bucket: 'rawC',
+        sub: 'S2',
+        amount: 5,
+      },
+    ]
+
+    const baseFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      rowSortingFeature,
+      columnGroupingFeature,
+      rowAggregationFeature,
+      coreRowModel: createCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      sortedRowModel: createSortedRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      filterFns,
+      sortFns,
+      aggregationFns,
+    })
+    const features = {
+      ...baseFeatures,
+      wrapAccessorFeature,
+    } as typeof baseFeatures
+
+    const table = constructTable({
+      features,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'label', accessorKey: 'label' },
+        { id: 'meta', accessorKey: 'meta' },
+        { id: 'sortKey', accessorKey: 'sortKey', sortFn: 'basic' },
+        { id: 'bucket', accessorKey: 'bucket' },
+        { id: 'sub', accessorKey: 'sub' },
+        { id: 'amount', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'amountMean', accessorKey: 'amount', aggregationFn: 'mean' },
+        { id: 'amountFirst', accessorKey: 'amount', aggregationFn: 'first' },
+        { id: 'amountLast', accessorKey: 'amount', aggregationFn: 'last' },
+        { id: 'amountUnique', accessorKey: 'amount', aggregationFn: 'unique' },
+        {
+          id: 'amountUniqueCount',
+          accessorKey: 'amount',
+          aggregationFn: 'uniqueCount',
+        },
+      ],
+      initialState: {
+        sorting: [{ id: 'sortKey', desc: false }],
+      },
+    })
+
+    // 1. Default getColumnCanGlobalFilter sees string returned by wrapped accessorFn
+    expect(table.getColumn('meta')!.getCanGlobalFilter()).toBe(true)
+
+    // 2. Global filter matches wrapped strings
+    table.setGlobalFilter('wrap_gamma')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['r3'])
+    table.setGlobalFilter('wrapcode_z2')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['r2'])
+    table.setGlobalFilter('')
+
+    // 3. Sorting uses wrapped 100 - sortKey
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r4',
+      'r3',
+      'r2',
+      'r1',
+    ])
+
+    // 4. Flat aggregation uses wrapped amount * 100 => [100, 200, 200, 500]
+    expect(table.getColumn('amount')!.getAggregationValue()).toBe(1000)
+    expect(table.getColumn('amountMean')!.getAggregationValue()).toBe(250)
+    expect(table.getColumn('amountFirst')!.getAggregationValue()).toBe(100)
+    expect(table.getColumn('amountLast')!.getAggregationValue()).toBe(500)
+    expect(table.getColumn('amountUnique')!.getAggregationValue()).toEqual([
+      100, 200, 500,
+    ])
+    expect(table.getColumn('amountUniqueCount')!.getAggregationValue()).toBe(3)
+
+    // 5. Grouping + 2-level grouped aggregation uses wrapped bucket & amount
+    table.setGrouping(['bucket', 'sub'])
+    const grouped = table.getGroupedRowModel()
+    expect(grouped.rows.map((r) => r.id)).toEqual(['bucket:W1', 'bucket:W2'])
+    const w1 = grouped.rows[0]!
+    const w2 = grouped.rows[1]!
+    expect(w1.getValue('amount')).toBe(500)
+    expect(w1.getValue('amountMean')).toBeCloseTo(500 / 3, 10)
+    expect(w1.getValue('amountFirst')).toBe(100)
+    expect(w1.getValue('amountLast')).toBe(200)
+    assertUniqueSetEqual(
+      w1.getValue('amountUnique'),
+      [100, 200],
+      'wrapped w1 unique',
+      false,
+    )
+    expect(w1.getValue('amountUniqueCount')).toBe(2)
+    expect(w2.getValue('amount')).toBe(500)
+  })
+
+  it('calls row.getValue when rows from another stock table are passed to column.getAggregationValue', () => {
+    const aggOnlyFeatures = testFeatures({
+      rowAggregationFeature,
+      aggregationFns,
+    })
+
+    const sourceTable = constructTable({
+      features: aggOnlyFeatures,
+      data: [
+        { id: 's0', amount: 10, tag: 'rawA' },
+        { id: 's1', amount: 20, tag: 'rawB' },
+      ],
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'amount', accessorFn: (r) => r.amount * 100 },
+        { id: 'firstCol', accessorFn: (r) => r.amount * 100 },
+        { id: 'lastCol', accessorFn: (r) => r.amount * 100 },
+        { id: 'uniqCol', accessorFn: (r) => `SRC_${r.tag}` },
+        { id: 'uniqCntCol', accessorFn: (r) => `SRC_${r.tag}` },
+      ],
+    })
+
+    const targetTable = constructTable({
+      features: aggOnlyFeatures,
+      data: [{ id: 't0', amount: 1, tag: 'target' }],
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'amount', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'firstCol', accessorKey: 'amount', aggregationFn: 'first' },
+        { id: 'lastCol', accessorKey: 'amount', aggregationFn: 'last' },
+        { id: 'uniqCol', accessorKey: 'tag', aggregationFn: 'unique' },
+        { id: 'uniqCntCol', accessorKey: 'tag', aggregationFn: 'uniqueCount' },
+      ],
+    })
+
+    // Materialize stock _rowPrototype on sourceTable
+    const sourceRows = sourceTable.getCoreRowModel().rows
+
+    // 1. Pre-init empty targetTable (_rowPrototype === undefined):
+    // must still invoke sourceRow.getValue(columnId) rather than reading original directly.
+    const emptyTargetTable = constructTable({
+      features: aggOnlyFeatures,
+      data: [] as Array<{ id: string; amount: number; tag: string }>,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'amount', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'firstCol', accessorKey: 'amount', aggregationFn: 'first' },
+        { id: 'lastCol', accessorKey: 'amount', aggregationFn: 'last' },
+        { id: 'uniqCol', accessorKey: 'tag', aggregationFn: 'unique' },
+        { id: 'uniqCntCol', accessorKey: 'tag', aggregationFn: 'uniqueCount' },
+      ],
+    })
+    expect(
+      (emptyTargetTable as unknown as { _rowPrototype?: unknown })
+        ._rowPrototype,
+    ).toBe(undefined)
+    expect(
+      emptyTargetTable.getColumn('amount')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(3000)
+    expect(
+      emptyTargetTable.getColumn('firstCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(1000)
+    expect(
+      emptyTargetTable.getColumn('lastCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(2000)
+    expect(
+      emptyTargetTable.getColumn('uniqCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toEqual(['SRC_rawA', 'SRC_rawB'])
+    expect(
+      emptyTargetTable.getColumn('uniqCntCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(2)
+    expect(
+      (emptyTargetTable as unknown as { _rowPrototype?: unknown })
+        ._rowPrototype,
+    ).toBe(undefined)
+
+    // 2. Post-init targetTable (BOTH tables carry stockRowGetValues with distinct prototype.getValue identity)
+    expect(targetTable.getCoreRowModel().rows).toHaveLength(1)
+    expect(
+      (targetTable as unknown as { _rowPrototype?: unknown })._rowPrototype,
+    ).toBeDefined()
+
+    // Cross-table stock rows have distinct prototype.getValue function identity,
+    // so targetTable must invoke sourceRow.getValue(columnId) rather than reading original directly.
+    expect(
+      targetTable.getColumn('amount')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(3000)
+    expect(
+      targetTable.getColumn('firstCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(1000)
+    expect(
+      targetTable.getColumn('lastCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(2000)
+    expect(
+      targetTable.getColumn('uniqCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toEqual(['SRC_rawA', 'SRC_rawB'])
+    expect(
+      targetTable.getColumn('uniqCntCol')!.getAggregationValue({
+        rows: sourceRows as any,
+      }),
+    ).toBe(2)
+  })
+
+  it('disables plain-accessor fast paths when initColumnInstanceData clears accessorFn or mutates columnDef.accessorKey', () => {
+    interface MutColRow {
+      id: string
+      raw: string
+      alt: string
+      num: number
+      altNum: number
+    }
+
+    const mutateColFeature: TableFeature = {
+      initColumnInstanceData: (column) => {
+        const col = column as unknown as {
+          id: string
+          accessorFn?: unknown
+          columnDef: { accessorKey?: string }
+        }
+        if (col.id === 'cleared') {
+          col.accessorFn = undefined
+        } else if (col.id === 'rekeyed') {
+          col.columnDef.accessorKey = 'alt'
+        } else if (col.id === 'rekeyedNum') {
+          col.columnDef.accessorKey = 'altNum'
+        }
+      },
+    }
+
+    const baseFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      rowSortingFeature,
+      columnGroupingFeature,
+      rowAggregationFeature,
+      coreRowModel: createCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      sortedRowModel: createSortedRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      filterFns,
+      sortFns,
+      aggregationFns,
+    })
+    const features = {
+      ...baseFeatures,
+      mutateColFeature,
+    } as typeof baseFeatures
+
+    const data: Array<MutColRow> = [
+      { id: 'r1', raw: 'RAW_ONE', alt: 'ALT_Z', num: 1, altNum: 30 },
+      { id: 'r2', raw: 'RAW_TWO', alt: 'ALT_A', num: 2, altNum: 10 },
+    ]
+
+    const table = constructTable({
+      features,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        {
+          id: 'cleared',
+          accessorKey: 'raw',
+          enableGlobalFilter: true,
+          enableSorting: true,
+          aggregationFn: 'unique',
+        },
+        {
+          id: 'rekeyed',
+          accessorKey: 'raw',
+          enableGlobalFilter: true,
+          enableSorting: true,
+        },
+        {
+          id: 'rekeyedNum',
+          accessorKey: 'num',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+      initialState: {
+        sorting: [{ id: 'rekeyedNum', desc: false }],
+      },
+    })
+
+    // 1. Cleared accessorFn returns undefined across getValue, global filter, grouping, and aggregation
+    expect(table.getCoreRowModel().rows[0]!.getValue('cleared')).toBeUndefined()
+    table.setGlobalFilter('RAW_ONE')
+    expect(table.getFilteredRowModel().rows).toHaveLength(0)
+
+    // 2. Rekeyed accessorKey matches 'alt' (not stale 'raw') across global filter, sort, groupBy, and aggregation
+    table.setGlobalFilter('ALT_A')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['r2'])
+    table.setGlobalFilter('')
+
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r2',
+      'r1',
+    ])
+    expect(table.getColumn('cleared')!.getAggregationValue()).toEqual([
+      undefined,
+    ])
+    expect(table.getColumn('rekeyedNum')!.getAggregationValue()).toBe(40)
+
+    table.setGrouping(['cleared'])
+    expect(table.getGroupedRowModel().rows.map((r) => r.id)).toEqual([
+      'cleared:undefined',
+    ])
+
+    table.setGrouping(['rekeyed'])
+    expect(table.getGroupedRowModel().rows.map((r) => r.id)).toEqual([
+      'rekeyed:ALT_Z',
+      'rekeyed:ALT_A',
+    ])
+  })
+})
+
+describe('Audit P1-4.1: O(1) complexity for count, first, last (skip checkPlainRows)', () => {
+  it('reads 0 rows for count and at most 1 row for first/last on a 500-row flat table, and O(groups) on 3-level grouped tables', () => {
+    interface CountedRow {
+      id: string
+      g1: string
+      g2: string
+      g3: string
+      val: number
+    }
+
+    let origValReads = 0
+    let valuesCacheReads = 0
+    const rowCount = 500
+
+    const data: Array<CountedRow> = Array.from({ length: rowCount }, (_, i) => {
+      const backing = {
+        id: `row-${i}`,
+        g1: `G1_${i % 2}`,
+        g2: `G2_${Math.floor(i / 2) % 2}`,
+        g3: `G3_${Math.floor(i / 4) % 2}`,
+        val: i * 3 + 7,
+      }
+      return new Proxy(backing, {
+        get(target, prop, receiver) {
+          if (prop === 'val') origValReads++
+          return Reflect.get(target, prop, receiver)
+        },
+      })
+    })
+
+    const table = constructTable({
+      features: groupAggFeatures,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'g1', accessorKey: 'g1' },
+        { id: 'g2', accessorKey: 'g2' },
+        { id: 'g3', accessorKey: 'g3' },
+        { id: 'countCol', accessorKey: 'val', aggregationFn: 'count' },
+        { id: 'firstCol', accessorKey: 'val', aggregationFn: 'first' },
+        { id: 'lastCol', accessorKey: 'val', aggregationFn: 'last' },
+      ],
+    })
+
+    // Instrument _valuesCache getter on every core row while preserving stock prototype getValue
+    const coreRows = table.getCoreRowModel().rows
+    for (const row of coreRows) {
+      let backingCache = row._valuesCache
+      Object.defineProperty(row, '_valuesCache', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          valuesCacheReads++
+          return backingCache
+        },
+        set(next) {
+          backingCache = next
+        },
+      })
+    }
+
+    // Flat table O(1) checks
+    origValReads = 0
+    valuesCacheReads = 0
+    expect(table.getColumn('countCol')!.getAggregationValue()).toBe(500)
+    expect(origValReads, 'flat count original reads').toBe(0)
+    expect(valuesCacheReads, 'flat count _valuesCache reads').toBe(0)
+
+    origValReads = 0
+    valuesCacheReads = 0
+    expect(table.getColumn('firstCol')!.getAggregationValue()).toBe(7)
+    expect(origValReads, 'flat first original reads').toBeLessThanOrEqual(1)
+    expect(valuesCacheReads, 'flat first _valuesCache reads').toBeLessThanOrEqual(
+      1,
+    )
+
+    origValReads = 0
+    valuesCacheReads = 0
+    expect(table.getColumn('lastCol')!.getAggregationValue()).toBe(
+      499 * 3 + 7,
+    )
+    expect(origValReads, 'flat last original reads').toBeLessThanOrEqual(1)
+    expect(valuesCacheReads, 'flat last _valuesCache reads').toBeLessThanOrEqual(
+      1,
+    )
+
+    // 3-level grouped table (2 * 2 * 2 = 8 deepest groups) O(groups) checks
+    table.setGrouping(['g1', 'g2', 'g3'])
+    const grouped = table.getGroupedRowModel()
+    expect(grouped.rows).toHaveLength(2)
+
+    origValReads = 0
+    valuesCacheReads = 0
+    const counts = grouped.rows.map((r) => r.getValue('countCol'))
+    expect(counts).toEqual([250, 250])
+    expect(origValReads, '3-lvl count original reads').toBe(0)
+    expect(valuesCacheReads, '3-lvl count _valuesCache reads').toBe(0)
+
+    origValReads = 0
+    valuesCacheReads = 0
+    const firsts = grouped.rows.map((r) => r.getValue('firstCol'))
+    expect(firsts).toEqual([7, 10])
+    expect(origValReads, '3-lvl first original reads').toBeLessThanOrEqual(8)
+    expect(
+      valuesCacheReads,
+      '3-lvl first _valuesCache reads',
+    ).toBeLessThanOrEqual(8)
+
+    origValReads = 0
+    valuesCacheReads = 0
+    const lasts = grouped.rows.map((r) => r.getValue('lastCol'))
+    // Deepest group order under G1_0 ends with G2_1 > G3_1 (index 494: 494%2=0, floor(494/2)%2=1, floor(494/4)%2=1)
+    // and under G1_1 ends with G2_1 > G3_1 (index 495: 495%2=1, floor(495/2)%2=1, floor(495/4)%2=1)
+    expect(lasts).toEqual([494 * 3 + 7, 495 * 3 + 7])
+    expect(origValReads, '3-lvl last original reads').toBeLessThanOrEqual(8)
+    expect(
+      valuesCacheReads,
+      '3-lvl last _valuesCache reads',
+    ).toBeLessThanOrEqual(8)
+
+    // Deepest subRows must remain lazy (never materialized)
+    const deepest = grouped.rows[0]!.subRows[0]!.subRows[0]!
+    expect(
+      typeof Object.getOwnPropertyDescriptor(deepest, 'subRows')?.get,
+    ).toBe('function')
+
+    // Confirm built-in count/first/last public contract intact
+    expect(typeof aggregationFn_count.merge).toBe('function')
+    expect(typeof aggregationFn_first.merge).toBe('function')
+    expect(typeof aggregationFn_last.merge).toBe('function')
+  })
+})
+
+describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregation parity', () => {
+  it('keeps public contract intact and never materializes deepest subRows on collapsed 3-level groups', () => {
+    expect(aggregationFn_unique.merge).toBeUndefined()
+    expect(Object.keys(aggregationFn_unique)).toEqual(['aggregate'])
+
+    interface UniqueRow {
+      id: string
+      l1: string
+      l2: string
+      l3: string
+      tag: unknown
+    }
+
+    const data: Array<UniqueRow> = [
+      { id: 'u0', l1: 'A', l2: 'X', l3: 'P', tag: 'red' },
+      { id: 'u1', l1: 'A', l2: 'X', l3: 'P', tag: -0 },
+      { id: 'u2', l1: 'A', l2: 'X', l3: 'Q', tag: 'blue' },
+      { id: 'u3', l1: 'A', l2: 'X', l3: 'Q', tag: Number.NaN },
+      { id: 'u4', l1: 'A', l2: 'Y', l3: 'P', tag: 'red' },
+      { id: 'u5', l1: 'A', l2: 'Y', l3: 'P', tag: null },
+      { id: 'u6', l1: 'A', l2: 'Y', l3: 'Q', tag: undefined },
+      { id: 'u7', l1: 'A', l2: 'Y', l3: 'Q', tag: 0 },
+      { id: 'u8', l1: 'A', l2: 'Y', l3: 'Q', tag: Number.NaN },
+      { id: 'u9', l1: 'B', l2: 'X', l3: 'P', tag: 'green' },
+      { id: 'u10', l1: 'B', l2: 'Y', l3: 'Q', tag: 'red' },
+      { id: 'u11', l1: 'B', l2: 'Y', l3: 'Q', tag: 'green' },
+    ]
+
+    for (const grouping of [['l1'], ['l1', 'l2'], ['l1', 'l2', 'l3']]) {
+      for (const order of ['top-down', 'bottom-up'] as const) {
+        const table = constructTable({
+          features: groupAggFeatures,
+          data,
+          getRowId: (r) => r.id,
+          columns: [
+            { id: 'l1', accessorKey: 'l1' },
+            { id: 'l2', accessorKey: 'l2' },
+            { id: 'l3', accessorKey: 'l3', aggregationFn: 'unique' },
+            { id: 'uniq', accessorKey: 'tag', aggregationFn: 'unique' },
+            {
+              id: 'multiUniq',
+              accessorKey: 'tag',
+              aggregationFn: ['unique', 'uniqueCount'],
+            },
+            {
+              id: 'multiReversed',
+              accessorKey: 'tag',
+              aggregationFn: [
+                { id: 'uCnt', aggregationFn: 'uniqueCount' },
+                { id: 'uArr', aggregationFn: 'unique' },
+              ],
+            },
+          ],
+          initialState: { grouping },
+        })
+
+        const grouped = table.getGroupedRowModel()
+
+        // Collect all deepest group rows WITHOUT touching their lazy subRows
+        const deepestGroups: Array<Row<GroupAggFeatures, UniqueRow>> = []
+        const walkGroups = (
+          nodes: ReadonlyArray<Row<GroupAggFeatures, UniqueRow>>,
+          depth: number,
+        ) => {
+          for (const node of nodes) {
+            if (depth === grouping.length - 1) {
+              deepestGroups.push(node)
+            } else {
+              walkGroups(node.subRows, depth + 1)
+            }
+          }
+        }
+        walkGroups(grouped.rows, 0)
+
+        const verifyGroup = (
+          node: Row<GroupAggFeatures, UniqueRow>,
+          matchingRows: ReadonlyArray<UniqueRow>,
+          label: string,
+        ) => {
+          const expectedTags = refUnique(matchingRows.map((r) => r.tag))
+          const expectedCount = refUniqueCount(matchingRows.map((r) => r.tag))
+
+          assertUniqueSetEqual(
+            node.getValue('uniq'),
+            expectedTags,
+            `${label} uniq`,
+            grouping.length === 1,
+          )
+
+          const multi = node.getValue('multiUniq') as {
+            unique: Array<unknown>
+            uniqueCount: number
+          }
+          assertUniqueSetEqual(
+            multi.unique,
+            expectedTags,
+            `${label} multi.unique`,
+            grouping.length === 1,
+          )
+          expect(multi.uniqueCount, `${label} multi.uniqueCount`).toBe(
+            expectedCount,
+          )
+
+          const multiRev = node.getValue('multiReversed') as {
+            uCnt: number
+            uArr: Array<unknown>
+          }
+          expect(multiRev.uCnt, `${label} multiRev.uCnt`).toBe(expectedCount)
+          assertUniqueSetEqual(
+            multiRev.uArr,
+            expectedTags,
+            `${label} multiRev.uArr`,
+            grouping.length === 1,
+          )
+
+          // Deeper grouping column l3 aggregated with unique on ancestor levels
+          if (grouping.length === 3 && node.depth < 2) {
+            const expectedL3 = refUnique(matchingRows.map((r) => r.l3))
+            assertUniqueSetEqual(
+              node.getValue('l3'),
+              expectedL3,
+              `${label} deeper-l3 unique`,
+              false,
+            )
+          }
+        }
+
+        const filterMatching = (
+          nodeId: string,
+        ): ReadonlyArray<UniqueRow> => {
+          const parts = nodeId.split('>')
+          return data.filter((item) =>
+            parts.every((part) => {
+              const [col, val] = part.split(':')
+              return String(item[col as 'l1' | 'l2' | 'l3']) === val
+            }),
+          )
+        }
+
+        if (order === 'bottom-up') {
+          for (const d of deepestGroups) {
+            verifyGroup(d, filterMatching(d.id), `${grouping.join('>')} ${order} ${d.id}`)
+          }
+          for (const r of grouped.rows) {
+            verifyGroup(r, filterMatching(r.id), `${grouping.join('>')} ${order} ${r.id}`)
+          }
+        } else {
+          for (const r of grouped.rows) {
+            verifyGroup(r, filterMatching(r.id), `${grouping.join('>')} ${order} ${r.id}`)
+          }
+          for (const d of deepestGroups) {
+            verifyGroup(d, filterMatching(d.id), `${grouping.join('>')} ${order} ${d.id}`)
+          }
+        }
+
+        // Every deepest group's subRows must STILL be lazy (never cloned!)
+        for (const d of deepestGroups) {
+          const desc = Object.getOwnPropertyDescriptor(d, 'subRows')
+          expect(
+            typeof desc?.get,
+            `${grouping.join('>')} ${order} ${d.id} subRows remains lazy`,
+          ).toBe('function')
+        }
+      }
+    }
+
+    // Mutating a child's returned unique array must NOT corrupt parent's merged unique result
+    const mutTable = constructTable({
+      features: groupAggFeatures,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'l1', accessorKey: 'l1' },
+        { id: 'l2', accessorKey: 'l2' },
+        { id: 'uniq', accessorKey: 'tag', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['l1', 'l2'] },
+    })
+    const mutGrouped = mutTable.getGroupedRowModel()
+    const rootA = mutGrouped.rows[0]!
+    const childAX = rootA.subRows[0]!
+    const childArr = childAX.getValue('uniq') as Array<unknown>
+    childArr.push('INJECTED_MUTATION')
+    const rootArr = rootA.getValue('uniq') as Array<unknown>
+    expect(rootArr).not.toContain('INJECTED_MUTATION')
+    assertUniqueSetEqual(
+      rootArr,
+      ['red', 0, 'blue', Number.NaN, null, undefined],
+      'parent unaffected by child array mutation',
+      false,
+    )
+  })
+
+  it('bails out cleanly in evalNode without cascading child.getValue retries and keeps deepest subRows lazy', () => {
+    interface BailRow {
+      id: string
+      l1: string
+      l2: string
+      l3: string
+      tag: string
+    }
+
+    const data: Array<BailRow> = [
+      { id: 'b0', l1: 'A', l2: 'X', l3: 'P', tag: 't1' },
+      { id: 'b1', l1: 'A', l2: 'X', l3: 'Q', tag: 't2' },
+      { id: 'b2', l1: 'A', l2: 'Y', l3: 'P', tag: 't3' },
+      { id: 'b3', l1: 'A', l2: 'Y', l3: 'Q', tag: 't1' },
+    ]
+
+    // 1. Custom own getValue on a depth-2 grouped child: must invoke child.getValue ONLY once (not 3x)
+    const customChildTable = constructTable({
+      features: groupAggFeatures,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'l1', accessorKey: 'l1' },
+        { id: 'l2', accessorKey: 'l2' },
+        { id: 'l3', accessorKey: 'l3' },
+        { id: 'uniq', accessorKey: 'tag', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['l1', 'l2', 'l3'] },
+    })
+    const customGrouped = customChildTable.getGroupedRowModel()
+    const customRoot = customGrouped.rows[0]!
+    const customLeafGroup = customRoot.subRows[0]!.subRows[0]!
+    const origChildGetValue = customLeafGroup.getValue.bind(customLeafGroup)
+    let childCalls = 0
+    customLeafGroup.getValue = ((colId: string) => {
+      childCalls++
+      if (colId === 'uniq') return ['CUSTOM_OVERRIDE']
+      return origChildGetValue(colId)
+    }) as typeof customLeafGroup.getValue
+
+    assertUniqueSetEqual(
+      customRoot.getValue('uniq'),
+      ['t1', 't2', 't3'],
+      'bail custom child getValue parity',
+      true,
+    )
+    expect(childCalls, 'custom l3 child getValue called only once on bail').toBe(
+      1,
+    )
+    expect(
+      typeof Object.getOwnPropertyDescriptor(customLeafGroup, 'subRows')?.get,
+      'deepest subRows stays lazy on bail',
+    ).toBe('function')
+
+    // 2. Pre-populated _aggregationValuesCache without aggPartialCache entry
+    const prePopTable = constructTable({
+      features: groupAggFeatures,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'l1', accessorKey: 'l1' },
+        { id: 'l2', accessorKey: 'l2' },
+        { id: 'l3', accessorKey: 'l3' },
+        { id: 'uniq', accessorKey: 'tag', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['l1', 'l2', 'l3'] },
+    })
+    const prePopGrouped = prePopTable.getGroupedRowModel()
+    const prePopRoot = prePopGrouped.rows[0]!
+    const prePopLeafGroup = prePopRoot.subRows[0]!.subRows[0]!
+    ;(
+      prePopLeafGroup as unknown as {
+        _aggregationValuesCache?: Record<string, unknown>
+      }
+    )._aggregationValuesCache = { uniq: ['PREPOP_ONLY'] }
+
+    assertUniqueSetEqual(
+      prePopRoot.getValue('uniq'),
+      ['t1', 't2', 't3'],
+      'bail pre-populated _aggregationValuesCache parity',
+      true,
+    )
+    expect(
+      typeof Object.getOwnPropertyDescriptor(prePopLeafGroup, 'subRows')?.get,
+      'deepest subRows stays lazy on pre-pop bail',
+    ).toBe('function')
+  })
+
+  it('defers child unique array materialization until read, preserves child referential stability, and shares Set across multi-agg unique/uniqueCount', () => {
+    interface SpyUniqueRow {
+      id: string
+      l1: string
+      l2: string
+      l3: string
+      tag: string
+    }
+
+    let tagReads = 0
+    const rawItems: Array<SpyUniqueRow> = [
+      { id: 's0', l1: 'A', l2: 'X', l3: 'P', tag: 'red' },
+      { id: 's1', l1: 'A', l2: 'X', l3: 'Q', tag: 'blue' },
+      { id: 's2', l1: 'A', l2: 'Y', l3: 'P', tag: 'red' },
+      { id: 's3', l1: 'A', l2: 'Y', l3: 'Q', tag: 'green' },
+    ]
+    const data = rawItems.map(
+      (item) =>
+        new Proxy(item, {
+          get(target, prop, receiver) {
+            if (prop === 'tag') tagReads++
+            return Reflect.get(target, prop, receiver)
+          },
+        }),
+    )
+
+    const table = constructTable({
+      features: groupAggFeatures,
+      data,
+      getRowId: (r) => r.id,
+      columns: [
+        { id: 'l1', accessorKey: 'l1' },
+        { id: 'l2', accessorKey: 'l2' },
+        { id: 'l3', accessorKey: 'l3' },
+        { id: 'uniq', accessorKey: 'tag', aggregationFn: 'unique' },
+        {
+          id: 'multi',
+          accessorKey: 'tag',
+          aggregationFn: ['unique', 'uniqueCount'],
+        },
+      ],
+      initialState: { grouping: ['l1', 'l2', 'l3'] },
+    })
+
+    const grouped = table.getGroupedRowModel()
+    const rootA = grouped.rows[0]!
+    const midX = rootA.subRows[0]!
+    const deepP = midX.subRows[0]!
+
+    // 1. Single unique: reading root reads each leaf once; collapsed children stay unmaterialized
+    tagReads = 0
+    assertUniqueSetEqual(
+      rootA.getValue('uniq'),
+      ['red', 'blue', 'green'],
+      'rootA unique',
+      false,
+    )
+    expect(tagReads, 'single unique reads each leaf once').toBe(4)
+    expect(
+      (midX as unknown as { _aggregationValuesCache?: Record<string, unknown> })
+        ._aggregationValuesCache?.uniq,
+      'collapsed mid group does not eagerly allocate unique array',
+    ).toBeUndefined()
+
+    // Reading collapsed children later hits aggPartialCache with 0 leaf reads and stabilizes ref
+    tagReads = 0
+    const midArr1 = midX.getValue('uniq')
+    const midArr2 = midX.getValue('uniq')
+    const deepArr = deepP.getValue('uniq')
+    expect(tagReads, 'post-root child unique reads 0 leaves').toBe(0)
+    expect(midArr1).toBe(midArr2)
+    assertUniqueSetEqual(midArr1, ['red', 'blue'], 'midX unique', false)
+    assertUniqueSetEqual(deepArr, ['red'], 'deepP unique', true)
+    expect(
+      typeof Object.getOwnPropertyDescriptor(deepP, 'subRows')?.get,
+      'deepP subRows remains lazy',
+    ).toBe('function')
+
+    // 2. Multi-agg ['unique', 'uniqueCount']: shares Set under u:multi so each leaf is read ONCE
+    tagReads = 0
+    const multiVal = rootA.getValue('multi') as {
+      unique: Array<unknown>
+      uniqueCount: number
+    }
+    expect(tagReads, 'multi-agg unique+uniqueCount reads each leaf once').toBe(
+      4,
+    )
+    assertUniqueSetEqual(
+      multiVal.unique,
+      ['red', 'blue', 'green'],
+      'multi unique',
+      false,
+    )
+    expect(multiVal.uniqueCount).toBe(3)
+    expect(
+      typeof Object.getOwnPropertyDescriptor(deepP, 'subRows')?.get,
+      'deepP subRows remains lazy after multi-agg',
+    ).toBe('function')
+  })
+
+  it('matches frontier oracle for aggregationFn_unique and multi-agg with maxAggregationDepth > 0 on nested subRows trees', () => {
+    interface TreeUniqueRow {
+      id: string
+      l1: string
+      l2: string
+      tag: string
+      subRows?: Array<TreeUniqueRow>
+    }
+
+    const treeData: Array<TreeUniqueRow> = [
+      {
+        id: 't0',
+        l1: 'A',
+        l2: 'X',
+        tag: 'root0',
+        subRows: [
+          {
+            id: 't0-0',
+            l1: 'A',
+            l2: 'X',
+            tag: 'child1',
+            subRows: [
+              { id: 't0-0-0', l1: 'A', l2: 'X', tag: 'grand1' },
+              { id: 't0-0-1', l1: 'A', l2: 'X', tag: 'shared' },
+            ],
+          },
+          { id: 't0-1', l1: 'A', l2: 'X', tag: 'shared' },
+        ],
+      },
+      {
+        id: 't1',
+        l1: 'A',
+        l2: 'Y',
+        tag: 'root1',
+        subRows: [
+          { id: 't1-0', l1: 'A', l2: 'Y', tag: 'shared' },
+          { id: 't1-1', l1: 'A', l2: 'Y', tag: 'child2' },
+        ],
+      },
+      {
+        id: 't2',
+        l1: 'A',
+        l2: 'Y',
+        tag: 'ragged-leaf',
+      },
+    ]
+
+    for (const order of ['top-down', 'bottom-up'] as const) {
+      const table = constructTable({
+        features: groupAggFeatures,
+        data: treeData,
+        getRowId: (r) => r.id,
+        getSubRows: (r) => r.subRows,
+        columns: [
+          { id: 'l1', accessorKey: 'l1' },
+          { id: 'l2', accessorKey: 'l2' },
+          {
+            id: 'uniqD1',
+            accessorKey: 'tag',
+            aggregationFn: 'unique',
+            maxAggregationDepth: 1,
+          },
+          {
+            id: 'uniqInf',
+            accessorKey: 'tag',
+            aggregationFn: 'unique',
+            maxAggregationDepth: Infinity,
+          },
+          {
+            id: 'multiD1',
+            accessorKey: 'tag',
+            aggregationFn: ['unique', 'uniqueCount'],
+            maxAggregationDepth: 1,
+          },
+          {
+            id: 'multiInf',
+            accessorKey: 'tag',
+            aggregationFn: ['unique', 'uniqueCount'],
+            maxAggregationDepth: Infinity,
+          },
+        ],
+        initialState: { grouping: ['l1', 'l2'] },
+      })
+
+      const grouped = table.getGroupedRowModel()
+      const rootA = grouped.rows[0]!
+      const childX = rootA.subRows[0]!
+      const childY = rootA.subRows[1]!
+
+      const checkChildren = () => {
+        assertUniqueSetEqual(
+          childX.getValue('uniqD1'),
+          ['child1', 'shared'],
+          `${order} childX uniqD1`,
+          true,
+        )
+        assertUniqueSetEqual(
+          childX.getValue('uniqInf'),
+          ['grand1', 'shared'],
+          `${order} childX uniqInf`,
+          true,
+        )
+        assertUniqueSetEqual(
+          childY.getValue('uniqD1'),
+          ['shared', 'child2', 'ragged-leaf'],
+          `${order} childY uniqD1`,
+          true,
+        )
+        const multiXD1 = childX.getValue('multiD1') as {
+          unique: Array<unknown>
+          uniqueCount: number
+        }
+        assertUniqueSetEqual(
+          multiXD1.unique,
+          ['child1', 'shared'],
+          `${order} childX multiD1.unique`,
+          true,
+        )
+        expect(multiXD1.uniqueCount).toBe(2)
+      }
+
+      const checkRoot = () => {
+        // Depth-1 frontier across A: [child1, shared] U [shared, child2, ragged-leaf]
+        assertUniqueSetEqual(
+          rootA.getValue('uniqD1'),
+          ['child1', 'shared', 'child2', 'ragged-leaf'],
+          `${order} rootA uniqD1`,
+          false,
+        )
+        // Infinity frontier across A: [grand1, shared] U [shared, child2, ragged-leaf]
+        assertUniqueSetEqual(
+          rootA.getValue('uniqInf'),
+          ['grand1', 'shared', 'child2', 'ragged-leaf'],
+          `${order} rootA uniqInf`,
+          false,
+        )
+        const multiRootD1 = rootA.getValue('multiD1') as {
+          unique: Array<unknown>
+          uniqueCount: number
+        }
+        assertUniqueSetEqual(
+          multiRootD1.unique,
+          ['child1', 'shared', 'child2', 'ragged-leaf'],
+          `${order} rootA multiD1.unique`,
+          false,
+        )
+        expect(multiRootD1.uniqueCount).toBe(4)
+
+        const multiRootInf = rootA.getValue('multiInf') as {
+          unique: Array<unknown>
+          uniqueCount: number
+        }
+        assertUniqueSetEqual(
+          multiRootInf.unique,
+          ['grand1', 'shared', 'child2', 'ragged-leaf'],
+          `${order} rootA multiInf.unique`,
+          false,
+        )
+        expect(multiRootInf.uniqueCount).toBe(4)
+      }
+
+      if (order === 'bottom-up') {
+        checkChildren()
+        checkRoot()
+      } else {
+        checkRoot()
+        checkChildren()
+      }
+
+      expect(
+        typeof Object.getOwnPropertyDescriptor(childX, 'subRows')?.get,
+        `${order} childX subRows remains lazy`,
+      ).toBe('function')
+      expect(
+        typeof Object.getOwnPropertyDescriptor(childY, 'subRows')?.get,
+        `${order} childY subRows remains lazy`,
+      ).toBe('function')
+    }
   })
 })

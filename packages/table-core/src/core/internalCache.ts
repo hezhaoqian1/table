@@ -38,6 +38,8 @@ const groupedRowClonedResolvers = /* @__PURE__ */ new WeakMap<
 >()
 
 const groupedGetValues = /* @__PURE__ */ new WeakSet<object>()
+const stockRowGetValues = /* @__PURE__ */ new WeakSet<object>()
+const plainAccessorKeys = /* @__PURE__ */ new WeakMap<object, string>()
 
 export function markGroupedGetValue(fn: object): void {
   groupedGetValues.add(fn)
@@ -45,6 +47,14 @@ export function markGroupedGetValue(fn: object): void {
 
 export function isGroupedGetValue(fn: unknown): boolean {
   return typeof fn === 'function' && groupedGetValues.has(fn)
+}
+
+export function markStockRowGetValue(fn: object): void {
+  stockRowGetValues.add(fn)
+}
+
+export function markPlainAccessorFn(fn: object, key: string): void {
+  plainAccessorKeys.set(fn, key)
 }
 
 export function setGroupedRowRawRows(
@@ -280,12 +290,17 @@ export function isRowValuesCacheValid<
   )
 }
 
-export function getPlainAccessorKey(columnDef: unknown): string | undefined {
-  const def = columnDef as { accessorKey?: unknown; accessorFn?: unknown }
-  return typeof def.accessorKey === 'string' &&
-    !def.accessorKey.includes('.') &&
-    !def.accessorFn
-    ? def.accessorKey
+export function getPlainAccessorKey(column: {
+  accessorFn?: unknown
+  columnDef?: unknown
+}): string | undefined {
+  const fn = column.accessorFn
+  if (typeof fn !== 'function') return undefined
+  const key = plainAccessorKeys.get(fn)
+  return key !== undefined &&
+    (column.columnDef as { accessorKey?: unknown } | undefined)?.accessorKey ===
+      key
+    ? key
     : undefined
 }
 
@@ -293,7 +308,9 @@ export function getRowProtoGetValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): unknown {
-  return (table._rowPrototype as { getValue?: unknown } | undefined)?.getValue
+  const fn = (table._rowPrototype as { getValue?: unknown } | undefined)
+    ?.getValue
+  return typeof fn === 'function' && stockRowGetValues.has(fn) ? fn : undefined
 }
 
 export function readRowPlainOrCachedValue<
@@ -308,9 +325,8 @@ export function readRowPlainOrCachedValue<
 ): unknown {
   if (
     plainKey !== undefined &&
-    (protoGetValue !== undefined
-      ? row.getValue === protoGetValue
-      : !hasOwn(row, 'getValue'))
+    protoGetValue !== undefined &&
+    row.getValue === protoGetValue
   ) {
     const vc = row._valuesCache as Record<string, unknown> | undefined
     if (

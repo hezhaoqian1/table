@@ -101,7 +101,7 @@ function _createGroupedRowModel<
     if (col) {
       existingGrouping.push(columnId)
       groupingGetFns.push(col.columnDef.getGroupingValue)
-      groupingPlainKeys.push(getPlainAccessorKey(col.columnDef))
+      groupingPlainKeys.push(getPlainAccessorKey(col))
     }
   }
 

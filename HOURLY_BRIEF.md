@@ -1,9 +1,9 @@
-# Milestone Brief — Batch 1 On-Demand Split (`@tanstack/table-core/spreadsheet`) Landed (`2026-11-29 00:13 +08:00`)
+# Milestone Brief — Batch 1 Split Verified & Audit P1 Commit A Landed (`2026-11-29 02:06 +08:00`)
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
-**Workflow**: 15-min quiet heartbeat, fresh per-task `DeepCoder`/`DeepInvestigator` (`inherit`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+**Workflow**: 15-min quiet heartbeat (`task-2289`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 12 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 15 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -15,10 +15,15 @@
 8. `f29ad9c9` — PR-2b: First-keystroke global search optimization (allMatched `rowsById` reuse, lazy `rowsById`, bounded 256-cap `lowerCaches`, Section 9 25/25 tests, `APPROVE`, pushed to `github`).
 9. `566e84e9` — Commit 9c: Module-private tuples in selection/spanning/resizing utils (`APPROVE`, `29.95 kB -> 29.85 kB`).
 10. `6312df26` — `docs(lab)`: Fine-grained on-demand bundle split breakdown in `HOURLY_BRIEF.md`.
-11. **Commit 11 (`fix(build)`)** — Normalize Windows path separators in `scripts/rewrite-table-core-dts.mjs` so `dist/types/{Table,Column}.d.ts` pass strict `skipLibCheck: false` consumers (`APPROVE`).
-12. **Commit 12 (Batch 1 On-Demand Split)** — `feat(table-core): split spreadsheet features into on-demand ./spreadsheet subpath export` (`APPROVE`):
-    - Moved runtime `cellSelectionFeature` & `cellSpanningFeature` out of root `src/index.ts` and `stockFeatures` into `@tanstack/table-core/spreadsheet` (`src/spreadsheet.ts`, `package.json` `exports["./spreadsheet"]`, `tsdown.config.ts`, `spreadsheetFeatures`);
-    - Preserved 100% of root TypeScript types (`TableFeatures`, `Cell`, `ColumnDef`, `Table`, `TableOptions`, `TableState`, `.types`) and updated 6 `table-core` tests, 3 skill docs, and new unit + `declaration-emit` tests.
+11. `3ac5d061` — `fix(build)`: Normalize Windows path separators in `scripts/rewrite-table-core-dts.mjs` so `dist/types/{Table,Column}.d.ts` pass strict `skipLibCheck: false` consumers (`APPROVE`).
+12. `a858d773` — **Batch 1 On-Demand Split**: `feat(table-core): split spreadsheet features into on-demand ./spreadsheet subpath export` (`APPROVE`, `29.85 kB -> 26.07 kB`, `-3.78 kB`).
+13. `74c77b1d` — `docs(table-core)`: Updated 3 skill docs (`cell-selection.md`, `cell-spanning.md`, `architecture.md`) & `HOURLY_BRIEF.md` with Batch 1 before/after bundle numbers.
+14. `06af6c48` — `docs(lab)`: Recorded live Node.js ESM built-package smoke test results for `@tanstack/table-core/spreadsheet` (`ALL PASS`).
+15. **Commit 15 (Audit P1 Commit A — P1-1.1, P1-4.1, P1-4.2)** — `fix(table-core): harden plain-accessor fast paths, O(1) count/first/last, and lazy hierarchical unique aggregation` (`APPROVE`):
+    - **P1-1.1**: Track stock `prototype.getValue` (`stockRowGetValues` WeakSet) and stock `accessorFn` (`plainAccessorKeys` WeakMap) so custom class rows before `getCoreRowModel()`, `assignRowPrototype` `getValue` overrides, wrapped/cleared `accessorFn`, and cross-table rows never bypass `row.getValue`.
+    - **P1-4.1**: Tag `count`/`first`/`last` as `kind: 3` skipping `checkPlainRows` O(N) scans (flat 100k `2.6–2.8 ms -> 0.011–0.026 ms`, 3-level collapsed `15.4–19.7 ms -> 0.106–0.109 ms`).
+    - **P1-4.2**: Tag `aggregationFn_unique` as `kind: 4` with lazy hierarchical `aggPartialCache` (`u:${columnId}` shared with `uniqueCount`, DFS sub-group merge order on 2+ levels, input order preserved on flat & 1-level) — 3-level collapsed 100k `unique` `154 ms -> 17.7–25.4 ms` (`lazy=true`).
+    - Verified: **`26.18 kB / 30 kB`** (`3.82 kB` headroom), `constructTable 5.46 kB`, `aggregationFn_sum 206 B`, **69/69 Vitest** (`1,486 passed | 10 expected fail`, incl. 39/39 `grouping-aggregation-equivalence.test.ts` with pre-init empty-data reproducers), `eslint ./src` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS.
 
 ## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
 
@@ -133,15 +138,17 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k
 - **跨合并选区与键盘导航**：`setFocusedCell('r0', 'region')`（合并单元格计 1 格）→ `extendCellSelection('right')`（覆盖 2 行合并共 3 逻辑格）→ `moveCellSelection('down')`（正确跳过 2 行合并落到 `r2:region`）→ `table.reset()` 清空选区，全过；
 - **独立按需注册**：仅注册 `cellSelectionFeature` 或仅注册 `cellSpanningFeature` 均独立通过。
 
-### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患（下一步优先修复）
-1. **P1-1.1 原型/访问器绕过**：零插件调用 `column.getAggregationValue({ rows: customClassRows })` 在 `getCoreRowModel()` 之前会绕过 `CustomRow.prototype.getValue`；自定义插件 `assignRowPrototype` `getValue` 与 `initColumnInstanceData` 包装 `column.accessorFn` 也会被纯访问器快路径绕过。
-2. **P1-4.1 `O(1)` 聚合退化为 `O(N)`（比 `main` 慢 `40×–2,500×`）**：`count` / `first` / `last` 仍对 10 万行全扫 `checkPlainRows`（`2.60–2.82 ms` vs `<0.001 ms`）。
-3. **P1-4.2 `aggregationFn_unique` 漏标 `tagAggFn`**：被当成自定义聚合触发折叠分组全量克隆 10 万行叶节点（`154 ms` vs `13.4 ms`，慢于 `main` ~`125 ms`）。
-4. **P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项**：漏了 `globalFilterFn`、`getColumnCanGlobalFilter` 与 `groupedColumnMode`，切换后筛选行数缩水却未触发 `autoResetPageIndex` / `autoResetExpanded`。
-5. **P1-1.3 `grouped -> sorted` 聚合与排序次序矛盾**：克隆分组行丢弃 `_aggregationValuesCache` 后按排序后 `subRows` 重算 `first`/`last`/`unique`，导致分组显示次序倒置并与 `leafRows` 矛盾。
-6. **P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`**：`filtered -> sorted` 每次击键浪费 `+14 ms`，`tree -> sorted` `Object.assign` 耗 `120 ms`，`grouped -> sorted` 破坏全部 3 个懒属性（`464 ms` vs 分组 `32 ms`）。
+### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患
+- **已修复（Commit 15 / Audit P1 Commit A，`APPROVE`）**：
+  1. ~~P1-1.1 原型/访问器绕过~~ — 已用 `stockRowGetValues` + `plainAccessorKeys` 修复并补齐空数据预初始化与跨表复现测试；
+  2. ~~P1-4.1 `count`/`first`/`last` O(1) 退化为 O(N)~~ — 已标 `kind: 3` 跳过 `checkPlainRows`（100k `2.6–2.8 ms -> 0.011–0.026 ms`）；
+  3. ~~P1-4.2 `aggregationFn_unique` 漏标 `tagAggFn`~~ — 已标 `kind: 4` 并支持懒层级 `aggPartialCache`（100k 3 级折叠 `154 ms -> 17.7–25.4 ms`，`lazy=true`）。
+- **下一笔提交修复（Audit P1 Commit B，进行中）**：
+  4. **P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项**：漏了 `globalFilterFn`、`getColumnCanGlobalFilter` 与 `groupedColumnMode`，切换后筛选行数缩水却未触发 `autoResetPageIndex` / `autoResetExpanded`（需兼顾 React 内联箭头函数不误重置）。
+  5. **P1-1.3 `grouped -> sorted` 聚合与排序次序矛盾**：克隆分组行丢弃 `_aggregationValuesCache` 后按排序后 `subRows` 重算 `first`/`last`/`unique`，导致分组显示次序倒置并与 `leafRows` 矛盾。
+  6. **P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`**：`filtered -> sorted` 每次击键浪费 `+14 ms`，`tree -> sorted` `Object.assign` 耗 `120 ms`，`grouped -> sorted` 破坏全部 3 个懒属性（`464 ms` vs 分组 `32 ms`）。
 
 ### 当前状态与节奏约束
-- **工作区已清空（0 未提交文件）**：严格保持小步快提，绝不攒 20 个以上未提交文件；
-- **第二批拆包暂停**：等用户看过第一批 `29.85 kB -> 26.07 kB`（`-3.78 kB`）数字后再决定是否需要第二批；
-- **立刻推进（3.93 kB 余量充足）**：先用 2 个小提交修掉上面 6 个真实 P1 缺陷（均带复现测试 + 过只读复审），再接 **PR-3（清零最后 10 个 `it.fails`）** 和 **PR-4b Scope 1 + 真实浏览器 E2E**。
+- **严格小步快提**：已提交 Audit P1 Commit A（绝不攒 20 个以上未提交文件，保留用户未暂存的 `AGENTS.md`）；
+- **第二批拆包继续暂停**：等用户看过第一批 `29.85 kB -> 26.07 kB`（`-3.78 kB`）数字及冒烟测试后再决定是否需要第二批；
+- **立刻推进（3.82 kB 余量充足）**：继续用持久单会话 `table-core-coder` + `table-core-reviewer` 推进 **Audit P1 Commit B（剩余 3 个 P1 + 4 个 P2）** → **PR-3（清零最后 10 个 `it.fails`）** → **PR-4b Scope 1 + 真实浏览器 E2E**。

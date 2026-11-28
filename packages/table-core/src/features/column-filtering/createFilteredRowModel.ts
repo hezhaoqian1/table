@@ -425,7 +425,7 @@ function _createFilteredRowModel<
         for (let c = 0; c < numCols; c++) {
           const col = globallyFilterableColumns[c]!
           globalColIds[c] = col.id
-          globalPlainKeys[c] = getPlainAccessorKey(col.columnDef)
+          globalPlainKeys[c] = getPlainAccessorKey(col)
         }
 
         let slots = globalSearchCaches.get(rowModel)

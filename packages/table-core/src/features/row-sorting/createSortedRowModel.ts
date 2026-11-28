@@ -190,7 +190,7 @@ function _createSortedRowModel<
         ? meta.kind
         : undefined
 
-    const plainKey = getPlainAccessorKey(column.columnDef)
+    const plainKey = getPlainAccessorKey(column)
 
     resolvedSorting.push({
       id: sortEntry.id,
