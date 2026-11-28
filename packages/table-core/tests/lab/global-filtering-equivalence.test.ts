@@ -7,15 +7,19 @@ import {
   constructFilterFn,
   constructTable,
   createCoreRowModel,
+  createExpandedRowModel,
   createFacetedMinMaxValues,
   createFacetedRowModel,
   createFacetedUniqueValues,
   createFilteredRowModel,
   createGroupedRowModel,
+  createPaginatedRowModel,
   filterFn_includesString,
   filterFn_includesStringSensitive,
   filterFns,
   globalFilteringFeature,
+  rowExpandingFeature,
+  rowPaginationFeature,
 } from '../../src'
 import { testFeatures } from '../fixtures/features'
 import type {
@@ -3248,5 +3252,438 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
       'p5',
     ])
     expect(allAfterClear.rowsById).toBe(core.rowsById)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Audit P1 Commit B2 (P1-1.2): Non-Causal Filtered Output Change Detection
+// with React Inline-Arrow Stability & Lazy rowsById Preservation
+// ---------------------------------------------------------------------------
+
+describe('Audit P1-1.2: createFilteredRowModel non-causal autoReset & React inline-arrow stability', () => {
+  const autoResetFeatures = testFeatures({
+    columnFilteringFeature,
+    columnGroupingFeature,
+    globalFilteringFeature,
+    rowExpandingFeature,
+    rowPaginationFeature,
+    coreRowModel: createCoreRowModel(),
+    filteredRowModel: createFilteredRowModel(),
+    groupedRowModel: createGroupedRowModel(),
+    expandedRowModel: createExpandedRowModel(),
+    paginatedRowModel: createPaginatedRowModel(),
+    filterFns,
+  })
+
+  type AutoResetFeatures = typeof autoResetFeatures
+
+  interface AutoResetRow {
+    id: string
+    name: string
+    dept: string
+    tag: string
+    subRows?: Array<AutoResetRow>
+  }
+
+  const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  const flushAutoResets = async (table: { getRowModel: () => unknown }) => {
+    table.getRowModel()
+    await flushMicrotasks()
+    await flushMicrotasks()
+  }
+
+  it('resets pageIndex and expanded when globalFilterFn switches includesString -> equalsString', async () => {
+    const data: Array<AutoResetRow> = [
+      { id: 'r0', name: 'alpha', dept: 'd0', tag: 't0' },
+      { id: 'r1', name: 'alpha-1', dept: 'd1', tag: 't1' },
+      { id: 'r2', name: 'alpha-2', dept: 'd2', tag: 't2' },
+      { id: 'r3', name: 'alpha-3', dept: 'd3', tag: 't3' },
+      { id: 'r4', name: 'alpha-4', dept: 'd4', tag: 't4' },
+      { id: 'r5', name: 'alpha-5', dept: 'd5', tag: 't5' },
+    ]
+
+    const table = constructTable({
+      features: autoResetFeatures,
+      data,
+      columns: [
+        { id: 'name', accessorKey: 'name' },
+        { id: 'dept', accessorKey: 'dept' },
+      ],
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+      initialState: {
+        globalFilter: 'alpha',
+        pagination: { pageIndex: 0, pageSize: 2 },
+      },
+    })
+
+    await flushAutoResets(table)
+    table.setPageIndex(2)
+    table.setExpanded({ r0: true })
+    expect(table.atoms.pagination.get().pageIndex).toBe(2)
+    expect(table.getRowModel().rows.map((r) => r.id)).toEqual(['r4', 'r5'])
+
+    table.setOptions((old) => ({ ...old, globalFilterFn: 'equalsString' }))
+    await flushAutoResets(table)
+
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+    expect(table.atoms.expanded.get()).toEqual({})
+    expect(table.getRowModel().rows.map((r) => r.id)).toEqual(['r0'])
+  })
+
+  it('resets pageIndex and expanded when getColumnCanGlobalFilter restricts searchable columns', async () => {
+    const data: Array<AutoResetRow> = [
+      { id: 'r0', name: 'match-0', dept: 'd0', tag: 'match-only' },
+      { id: 'r1', name: 'match-1', dept: 'd1', tag: 'other' },
+      { id: 'r2', name: 'match-2', dept: 'd2', tag: 'other' },
+      { id: 'r3', name: 'match-3', dept: 'd3', tag: 'other' },
+      { id: 'r4', name: 'match-4', dept: 'd4', tag: 'other' },
+      { id: 'r5', name: 'match-5', dept: 'd5', tag: 'other' },
+    ]
+
+    const table = constructTable({
+      features: autoResetFeatures,
+      data,
+      columns: [
+        { id: 'name', accessorKey: 'name' },
+        { id: 'tag', accessorKey: 'tag' },
+      ],
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+      initialState: {
+        globalFilter: 'match',
+        pagination: { pageIndex: 0, pageSize: 2 },
+      },
+    })
+
+    await flushAutoResets(table)
+    table.setPageIndex(2)
+    table.setExpanded({ r0: true })
+    expect(table.atoms.pagination.get().pageIndex).toBe(2)
+
+    table.setOptions((old) => ({
+      ...old,
+      getColumnCanGlobalFilter: (col) => col.id === 'tag',
+    }))
+    await flushAutoResets(table)
+
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+    expect(table.atoms.expanded.get()).toEqual({})
+    expect(table.getRowModel().rows.map((r) => r.id)).toEqual(['r0'])
+  })
+
+  it('resets pageIndex and expanded when groupedColumnMode switches reorder -> remove under active grouping + globalFilter', async () => {
+    const data: Array<AutoResetRow> = [
+      { id: 'r0', name: 'eng-special', dept: 'eng-0', tag: 't0' },
+      { id: 'r1', name: 'user-1', dept: 'eng-1', tag: 't1' },
+      { id: 'r2', name: 'user-2', dept: 'eng-2', tag: 't2' },
+      { id: 'r3', name: 'user-3', dept: 'eng-3', tag: 't3' },
+      { id: 'r4', name: 'user-4', dept: 'eng-4', tag: 't4' },
+      { id: 'r5', name: 'user-5', dept: 'eng-5', tag: 't5' },
+    ]
+
+    const table = constructTable({
+      features: autoResetFeatures,
+      data,
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'name', accessorKey: 'name' },
+      ],
+      getRowId: (r) => r.id,
+      groupedColumnMode: 'reorder',
+      globalFilterFn: 'includesString',
+      initialState: {
+        grouping: ['dept'],
+        globalFilter: 'eng',
+        pagination: { pageIndex: 0, pageSize: 2 },
+      },
+    })
+
+    await flushAutoResets(table)
+    table.setPageIndex(2)
+    table.setExpanded({ 'dept:eng-0': true })
+    expect(table.atoms.pagination.get().pageIndex).toBe(2)
+    expect(table.getFilteredRowModel().rows).toHaveLength(6)
+
+    table.setOptions((old) => ({ ...old, groupedColumnMode: 'remove' }))
+    await flushAutoResets(table)
+
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['r0'])
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+    expect(table.atoms.expanded.get()).toEqual({})
+  })
+
+  it('resets pageIndex and expanded when custom globalFilterFn switches to different row membership with identical row count', async () => {
+    const data: Array<AutoResetRow> = [
+      { id: 'r0', name: 'n0', dept: 'd', tag: 'A' },
+      { id: 'r1', name: 'n1', dept: 'd', tag: 'A' },
+      { id: 'r2', name: 'n2', dept: 'd', tag: 'A' },
+      { id: 'r3', name: 'n3', dept: 'd', tag: 'B' },
+      { id: 'r4', name: 'n4', dept: 'd', tag: 'B' },
+      { id: 'r5', name: 'n5', dept: 'd', tag: 'B' },
+    ]
+
+    const matchGroupA: FilterFn<AutoResetFeatures, AutoResetRow> = (row) =>
+      row.original.tag === 'A'
+    const matchGroupB: FilterFn<AutoResetFeatures, AutoResetRow> = (row) =>
+      row.original.tag === 'B'
+
+    const table = constructTable({
+      features: autoResetFeatures,
+      data,
+      columns: [{ id: 'tag', accessorKey: 'tag' }],
+      getRowId: (r) => r.id,
+      globalFilterFn: matchGroupA,
+      initialState: {
+        globalFilter: 'active',
+        pagination: { pageIndex: 0, pageSize: 1 },
+      },
+    })
+
+    await flushAutoResets(table)
+    table.setPageIndex(2)
+    table.setExpanded({ r0: true })
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r0',
+      'r1',
+      'r2',
+    ])
+
+    // Same filtered length (3 === 3), completely different row membership (r3..r5)
+    table.setOptions((old) => ({ ...old, globalFilterFn: matchGroupB }))
+    await flushAutoResets(table)
+
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r3',
+      'r4',
+      'r5',
+    ])
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+    expect(table.atoms.expanded.get()).toEqual({})
+  })
+
+  it('resets pageIndex and expanded on tree subRows when globalFilterFn changes matched descendants under identical top-level parent IDs', async () => {
+    const data: Array<AutoResetRow> = [
+      {
+        id: 'p0',
+        name: 'root',
+        dept: 'd',
+        tag: 'root',
+        subRows: [
+          { id: 'c0-exact', name: 'root', dept: 'd', tag: 'a' },
+          { id: 'c0-extra', name: 'root-extra', dept: 'd', tag: 'b' },
+        ],
+      },
+      {
+        id: 'p1',
+        name: 'root',
+        dept: 'd',
+        tag: 'root',
+        subRows: [
+          { id: 'c1-exact', name: 'root', dept: 'd', tag: 'a' },
+          { id: 'c1-extra', name: 'root-extra', dept: 'd', tag: 'b' },
+        ],
+      },
+      {
+        id: 'p2',
+        name: 'root',
+        dept: 'd',
+        tag: 'root',
+        subRows: [
+          { id: 'c2-exact', name: 'root', dept: 'd', tag: 'a' },
+          { id: 'c2-extra', name: 'root-extra', dept: 'd', tag: 'b' },
+        ],
+      },
+    ]
+
+    const table = constructTable({
+      features: autoResetFeatures,
+      data,
+      columns: [{ id: 'name', accessorKey: 'name' }],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      globalFilterFn: 'includesString',
+      initialState: {
+        globalFilter: 'root',
+        pagination: { pageIndex: 0, pageSize: 2 },
+      },
+    })
+
+    await flushAutoResets(table)
+    table.setPageIndex(1)
+    table.setExpanded({ p0: true })
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'p0',
+      'p1',
+      'p2',
+    ])
+    expect(
+      table.getFilteredRowModel().rows[0]!.subRows.map((r) => r.id),
+    ).toEqual(['c0-exact', 'c0-extra'])
+
+    // Top-level parent IDs remain ['p0', 'p1', 'p2'], but subRows shrink to ['c*-exact']
+    table.setOptions((old) => ({ ...old, globalFilterFn: 'equalsString' }))
+    await flushAutoResets(table)
+
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'p0',
+      'p1',
+      'p2',
+    ])
+    expect(
+      table.getFilteredRowModel().rows[0]!.subRows.map((r) => r.id),
+    ).toEqual(['c0-exact'])
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+    expect(table.atoms.expanded.get()).toEqual({})
+
+    // Same subRows length (1 === 1) but different child ID under identical top-level parent IDs
+    table.setPageIndex(1)
+    table.setExpanded({ p0: true })
+    table.setOptions((old) => ({
+      ...old,
+      globalFilterFn: (row) =>
+        row.depth === 0 || row.original.tag === 'b',
+    }))
+    await flushAutoResets(table)
+
+    expect(
+      table.getFilteredRowModel().rows[0]!.subRows.map((r) => r.id),
+    ).toEqual(['c0-extra'])
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+    expect(table.atoms.expanded.get()).toEqual({})
+  })
+
+  it('does NOT reset pageIndex or expanded on React-style fresh inline arrow globalFilterFn / getColumnCanGlobalFilter producing identical filtered rows (flat & tree) and keeps filteredRowModel.rowsById lazy', async () => {
+    // 1. Flat table: fresh inline arrows producing identical filtered subset + lazy rowsById check
+    const flatData: Array<AutoResetRow> = [
+      { id: 'f0', name: 'keep-0', dept: 'd', tag: 'x' },
+      { id: 'f1', name: 'drop-1', dept: 'd', tag: 'x' },
+      { id: 'f2', name: 'keep-2', dept: 'd', tag: 'x' },
+      { id: 'f3', name: 'keep-3', dept: 'd', tag: 'x' },
+      { id: 'f4', name: 'keep-4', dept: 'd', tag: 'x' },
+      { id: 'f5', name: 'keep-5', dept: 'd', tag: 'x' },
+    ]
+
+    const flatTable = constructTable({
+      features: autoResetFeatures,
+      data: flatData,
+      columns: [
+        { id: 'name', accessorKey: 'name' },
+        { id: 'tag', accessorKey: 'tag' },
+      ],
+      getRowId: (r) => r.id,
+      globalFilterFn: (row, colId, val) =>
+        String(row.getValue(colId)).includes(String(val)),
+      getColumnCanGlobalFilter: (col) => col.id === 'name',
+      initialState: {
+        globalFilter: 'keep',
+        pagination: { pageIndex: 0, pageSize: 2 },
+      },
+    })
+
+    await flushAutoResets(flatTable)
+    flatTable.setPageIndex(2)
+    flatTable.setExpanded({ f0: true })
+
+    const prevFlatFiltered = flatTable.getFilteredRowModel()
+    expect(
+      typeof Object.getOwnPropertyDescriptor(prevFlatFiltered, 'rowsById')?.get,
+      'prevFlatFiltered.rowsById starts lazy',
+    ).toBe('function')
+
+    // Re-render with brand-new inline arrow references producing identical filtered rows
+    flatTable.setOptions((old) => ({
+      ...old,
+      columns: [...old.columns],
+      globalFilterFn: (row, colId, val) =>
+        String(row.getValue(colId)).includes(String(val)),
+      getColumnCanGlobalFilter: (col) => col.id === 'name',
+    }))
+    await flushAutoResets(flatTable)
+
+    const nextFlatFiltered = flatTable.getFilteredRowModel()
+    expect(
+      typeof Object.getOwnPropertyDescriptor(prevFlatFiltered, 'rowsById')?.get,
+      'prevFlatFiltered.rowsById stays lazy after non-causal comparison',
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(nextFlatFiltered, 'rowsById')?.get,
+      'nextFlatFiltered.rowsById stays lazy after non-causal comparison',
+    ).toBe('function')
+    expect(prevFlatFiltered !== nextFlatFiltered).toBe(true)
+    expect(flatTable.atoms.pagination.get().pageIndex).toBe(2)
+    expect(flatTable.atoms.expanded.get()).toEqual({ f0: true })
+
+    // Also verify lazy rowsById stays intact when non-causal change DOES alter filtered rows
+    flatTable.setOptions((old) => ({
+      ...old,
+      globalFilterFn: (row, colId) =>
+        String(row.getValue(colId)) === 'keep-0',
+    }))
+    await flushAutoResets(flatTable)
+    const narrowedFlatFiltered = flatTable.getFilteredRowModel()
+    expect(
+      typeof Object.getOwnPropertyDescriptor(narrowedFlatFiltered, 'rowsById')
+        ?.get,
+      'narrowedFlatFiltered.rowsById stays lazy after detected change',
+    ).toBe('function')
+    expect(flatTable.atoms.pagination.get().pageIndex).toBe(0)
+    expect(flatTable.atoms.expanded.get()).toEqual({})
+
+    // 2. Tree table: fresh inline arrow globalFilterFn producing identical tree does NOT reset
+    const treeData: Array<AutoResetRow> = [
+      {
+        id: 't0',
+        name: 'keep',
+        dept: 'd',
+        tag: 'a',
+        subRows: [
+          { id: 't0-c0', name: 'keep-child', dept: 'd', tag: 'a' },
+          { id: 't0-c1', name: 'drop-child', dept: 'd', tag: 'b' },
+        ],
+      },
+      {
+        id: 't1',
+        name: 'keep',
+        dept: 'd',
+        tag: 'a',
+        subRows: [{ id: 't1-c0', name: 'keep-child', dept: 'd', tag: 'a' }],
+      },
+      {
+        id: 't2',
+        name: 'keep',
+        dept: 'd',
+        tag: 'a',
+      },
+    ]
+
+    const treeTable = constructTable({
+      features: autoResetFeatures,
+      data: treeData,
+      columns: [{ id: 'name', accessorKey: 'name' }],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      globalFilterFn: (row, colId, val) =>
+        String(row.getValue(colId)).includes(String(val)),
+      initialState: {
+        globalFilter: 'keep',
+        pagination: { pageIndex: 0, pageSize: 2 },
+      },
+    })
+
+    await flushAutoResets(treeTable)
+    treeTable.setPageIndex(1)
+    treeTable.setExpanded({ t0: true })
+
+    treeTable.setOptions((old) => ({
+      ...old,
+      globalFilterFn: (row, colId, val) =>
+        String(row.getValue(colId)).includes(String(val)),
+    }))
+    await flushAutoResets(treeTable)
+
+    expect(treeTable.atoms.pagination.get().pageIndex).toBe(1)
+    expect(treeTable.atoms.expanded.get()).toEqual({ t0: true })
   })
 })

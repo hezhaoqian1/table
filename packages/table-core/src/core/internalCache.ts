@@ -182,11 +182,16 @@ export function createRevisionedRowModelMemo<
   getCausalKeys: (deps: NoInfer<TDeps>) => ReadonlyArray<unknown>,
   compute: () => RowModel<TFeatures, TData>,
   onAutoReset: () => void,
+  hasOutputChanged?: (
+    prev: RowModel<TFeatures, TData>,
+    next: RowModel<TFeatures, TData>,
+  ) => boolean,
 ): () => RowModel<TFeatures, TData> {
   let pendingAutoReset = false
   let outputRevision = 0
   let prevUpstreamKey: unknown
   let prevCausal: ReadonlyArray<unknown> | undefined
+  let prevResult: RowModel<TFeatures, TData> | undefined
 
   return tableMemo<
     TFeatures,
@@ -220,8 +225,17 @@ export function createRevisionedRowModelMemo<
 
       const rowModel = compute()
 
+      if (
+        !rowInputsChanged &&
+        prevResult !== undefined &&
+        hasOutputChanged?.(prevResult, rowModel)
+      ) {
+        rowInputsChanged = true
+      }
+
       prevUpstreamKey = upstreamKey
       prevCausal = causal
+      if (hasOutputChanged) prevResult = rowModel
 
       if (rowModel !== upstream) {
         if (!outputRevision || rowInputsChanged) {

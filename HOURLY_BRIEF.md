@@ -1,9 +1,9 @@
-# Milestone Brief — Audit P1 Commit A & Micro-Commit B1 Landed (`2026-11-29 02:38 +08:00`)
+# Milestone Brief — All 6/6 Quality Audit P1s Fixed & Verified (`2026-11-29 03:09 +08:00`)
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-2289`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 16 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 18 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -20,11 +20,12 @@
 13. `74c77b1d` — `docs(table-core)`: Updated 3 skill docs (`cell-selection.md`, `cell-spanning.md`, `architecture.md`) & `HOURLY_BRIEF.md` with Batch 1 before/after bundle numbers.
 14. `06af6c48` — `docs(lab)`: Recorded live Node.js ESM built-package smoke test results for `@tanstack/table-core/spreadsheet` (`ALL PASS`).
 15. `fa91cfbd` — **Audit P1 Commit A (P1-1.1, P1-4.1, P1-4.2)**: `fix(table-core): harden plain-accessor fast paths, O(1) count/first/last, and lazy unique aggregation` (`APPROVE`, `26.18 kB / 30 kB`, 69/69 Vitest `1,486 passed`).
-16. **Commit 16 (Audit P1 Micro-Commit B1 — P1-1.3, P1-4.3, P2-sort/dead-code)** — `fix(table-core): preserve grouped->sorted aggregation consistency and lazy rowsById/leafRows` (`APPROVE`):
-    - **P1-1.3**: Preserve canonical pre-sort grouping & aggregation semantics on cloned grouped rows (`createGroupedRowModel.ts` + `utils.ts` copy-on-write `_valuesCache` + read-through `_aggregationValuesCache`) so `grouped -> sorted` keeps valid parent sort order & parent/child `unique`/`first`/`last`/custom parity without mutating pre-sorted originals.
-    - **P1-4.3**: Replace eager `Object.assign(..., preSortedRowModel.rowsById)` with lazy `defineLazyProp` + `clonedOverrides` Map in `createSortedRowModel.ts`, and preserve lazy `leafRows`/`subRows` descriptors in `copyInstancePropertiesWithoutMemos` (`utils.ts`).
-    - **P2s**: Direct `rows.slice().sort` single-col raw custom `sortFn` fast path (`1.54×` faster), remove dead `GroupedRowRawInfo.isFlat` wrapper across 5 files, add `/* @__PURE__ */` on `sortKeysCache`.
-    - Verified: **`26.35 kB / 30 kB`** (`3.65 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn 236 B`, `aggFn 206 B`, **69/69 Vitest** (`1,490 passed | 10 expected fail`, incl. 37/37 `sorting-equivalence.test.ts`), `eslint ./src` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS.
+16. `fb5dbf0a` — **Audit P1 Micro-Commit B1 (P1-1.3, P1-4.3, P2-sort/dead-code)**: `fix(table-core): preserve grouped->sorted aggregation consistency and lazy rowsById/leafRows` (`APPROVE`, `26.35 kB / 30 kB`, 69/69 Vitest `1,490 passed`).
+17. `f6087330` — `docs(lab)`: Recorded measured Batch 2 on-demand split candidates (`2A`–`2F` + remaining 15 marginal sizes) on post-Batch-1 `26.35 kB` baseline.
+18. **Commit 18 (Audit P1 Micro-Commit B2 — P1-1.2 & remaining P2s)** — `fix(table-core): detect non-causal filtered output changes for autoReset and complete tree-shaking cleanups` (`APPROVE`):
+    - **P1-1.2**: Added `hasOutputChanged` hook to `createRevisionedRowModelMemo` + `hasRowTreeChanged` in `createFilteredRowModel.ts` so switching `globalFilterFn`, `getColumnCanGlobalFilter`, `groupedColumnMode`, or `columns` triggers `autoResetPageIndex`/`autoResetExpanded` whenever filtered rows/subRows actually change — while unmemoized React inline arrows returning identical trees do NOT falsely reset pagination/expansion, and `filteredRowModel.rowsById` stays lazy.
+    - **P2s**: Added `/* @__PURE__ */` on remaining 3 module-level `new WeakMap()`s (`rowModelFilterFlags`, `globalSearchCaches`, `defaultCanGlobalFilterCache`) and reused `row._valuesCacheVersion` in `columnGroupingFeature.ts:89`.
+    - Verified: **`26.44 kB / 30 kB`** (`3.56 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn 236 B`, `aggFn 206 B`, **69/69 Vitest** (`1,496 passed | 10 expected fail`, incl. 31/31 `global-filtering-equivalence.test.ts` + 34/34 `autoReset.test.ts`), `eslint ./src` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS.
 
 ## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
 
@@ -155,15 +156,15 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 #### 剩余 15 个内置特性的单特性边际 Brotli-11 排名（`fb5dbf0a` 基线 `26.33 kB`）
 `rowSorting` `-3,460 B` (`22.87 kB`) · `rowAggregation` `-3,058 B` (`23.27 kB`) · `columnFiltering` `-2,974 B` (`23.36 kB`) · `rowSelection` `-1,519 B` (`24.81 kB`) · `columnGrouping` `-1,343 B` (`24.99 kB`) · `columnPinning` `-1,124 B` (`25.20 kB`) · `columnResizing` `-908 B` (`25.42 kB`) · `rowExpanding` `-793 B` (`25.54 kB`) · `rowPagination` `-758 B` (`25.57 kB`) · `columnFaceting` `-710 B` (`25.62 kB`) · `columnSizing` `-549 B` · `rowPinning` `-549 B` · `columnVisibility` `-490 B` · `columnOrdering` `-382 B` · `globalFiltering` `-355 B`。
 
-### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患
-- **已修复（5/6，全过只读复审 `APPROVE`）**：
-  1. ~~P1-1.1 原型/访问器绕过~~（`fa91cfbd`）
-  2. ~~P1-4.1 `count`/`first`/`last` O(1) 退化为 O(N)~~（`fa91cfbd`）
-  3. ~~P1-4.2 `aggregationFn_unique` 漏标 `tagAggFn`~~（`fa91cfbd`）
-  4. ~~P1-1.3 `grouped -> sorted` 聚合与排序次序矛盾~~（Commit 16 / B1）
-  5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（Commit 16 / B1）
-- **最后 1 个 P1（Micro-Commit B2，约 4 个文件，立即推进）**：
-  6. **P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项**：漏了 `globalFilterFn`、`getColumnCanGlobalFilter` 与 `groupedColumnMode`，切换后筛选行数缩水却未触发 `autoResetPageIndex` / `autoResetExpanded`（需兼顾 React 内联箭头函数不误重置）+ 剩余 3 处 `/* @__PURE__ */` + `columnGroupingFeature.ts:89` 复用 `columnsVersion`。
+### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患 — **全部 6/6 已修复并过审 (`APPROVE`)**
+1. ~~P1-1.1 原型/访问器绕过~~（`fa91cfbd`）
+2. ~~P1-4.1 `count`/`first`/`last` O(1) 退化为 O(N)~~（`fa91cfbd`）
+3. ~~P1-4.2 `aggregationFn_unique` 漏标 `tagAggFn`~~（`fa91cfbd`）
+4. ~~P1-1.3 `grouped -> sorted` 聚合与排序次序矛盾~~（`fb5dbf0a`）
+5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
+6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
 ### 当前状态与节奏约束
-- **工作区已清空，已暂停开新活**：`fb5dbf0a` 已提交前 7+1 个文件；当前已补齐第二批拆包在 `26.35 kB` 基线上的全部实测数字，`table-core-coder`（`d211a53a`）已暂停在 0 文件改动状态，等用户拍板后再启动第二批拆包或继续 Micro-Commit B2 → PR-3 → PR-4b。
+- **小步快提零积压**：Micro-Commit B2（5 文件）已验证并提交；当前全量根包 **`26.44 kB / 30 kB`（余量 `3.56 kB`）**，69/69 Vitest `1,496 passed | 10 expected fail`；
+- **第二批拆包继续按住等待拍板**：实测对比表已在上方列出（`f6087330`），在用户定案前不动任何拆包导出；
+- **下一批（与拆包完全正交）**：拆成两笔小提交推进 **PR-3a（`row-pinning`，清零全部 10/10 剩余 `it.fails` + 100k 行固定提速 28–35×）** → **PR-3b（`column-pinning` + `column-visibility`，修 P0 部分 `initialState.columnPinning` 崩溃等边界）** → **PR-4b Scope 1 + 真实 Chromium 100k E2E**。

@@ -61,8 +61,45 @@ interface GlobalNarrowingRef {
   current: GlobalNarrowingState | undefined
 }
 
-const rowModelFilterFlags = new WeakMap<object, RowModelFilterFlags>()
-const globalSearchCaches = new WeakMap<object, GlobalSearchCacheSlots>()
+const rowModelFilterFlags = /* @__PURE__ */ new WeakMap<
+  object,
+  RowModelFilterFlags
+>()
+const globalSearchCaches = /* @__PURE__ */ new WeakMap<
+  object,
+  GlobalSearchCacheSlots
+>()
+
+function hasRowTreeChanged<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  prevRows: ReadonlyArray<Row<TFeatures, TData>>,
+  nextRows: ReadonlyArray<Row<TFeatures, TData>>,
+): boolean {
+  if (prevRows === nextRows) {
+    return false
+  }
+  const len = prevRows.length
+  if (len !== nextRows.length) {
+    return true
+  }
+  for (let i = 0; i < len; i++) {
+    const prevRow = prevRows[i]!
+    const nextRow = nextRows[i]!
+    if (prevRow === nextRow) {
+      continue
+    }
+    if (
+      prevRow.id !== nextRow.id ||
+      prevRow.original !== nextRow.original ||
+      hasRowTreeChanged(prevRow.subRows, nextRow.subRows)
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 function makeSequentialIndices(len: number): Array<number> {
   const indices = new Array<number>(len)
@@ -287,6 +324,7 @@ export function createFilteredRowModel<
       (deps) => [deps[1], deps[2], deps[5], deps[6], deps[8], deps[9]],
       () => _createFilteredRowModel(table, narrowingRef),
       () => autoResetPageIndex(table),
+      (prev, next) => hasRowTreeChanged(prev.rows, next.rows),
     )
   }
 }

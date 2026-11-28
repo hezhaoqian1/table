@@ -86,7 +86,8 @@ export const columnGroupingFeature: TableFeature = {
   initRowInstanceData: (row) => {
     const groupingRow = row as typeof row & Partial<Row_ColumnGrouping>
     groupingRow._groupingValuesCache = makeObjectMap()
-    groupingRow._groupingValuesCacheVersion = getTableColumnsVersion(row.table)
+    groupingRow._groupingValuesCacheVersion =
+      row._valuesCacheVersion ?? getTableColumnsVersion(row.table)
   },
 
   constructTableAPIs: (table) => {

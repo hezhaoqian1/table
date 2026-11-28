@@ -18,7 +18,7 @@ import {
 } from './globalFilteringFeature.utils'
 import type { TableFeature } from '../../types/TableFeatures'
 
-const defaultCanGlobalFilterCache = new WeakMap<
+const defaultCanGlobalFilterCache = /* @__PURE__ */ new WeakMap<
   object,
   WeakMap<object, boolean>
 >()
