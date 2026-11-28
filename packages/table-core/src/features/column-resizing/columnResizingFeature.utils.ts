@@ -123,14 +123,13 @@ export function header_getResizeHandler<
 
     const newColumnSizing: ColumnSizingState = makeObjectMap()
 
-    const updateOffset = (eventType: 'move' | 'end', clientXPos?: number) => {
+    const updateOffset = (isEnd: boolean, clientXPos?: number) => {
       if (typeof clientXPos !== 'number') {
         return
       }
 
       const table = column.table
-      const isCommit =
-        table.options.columnResizeMode === 'onChange' || eventType === 'end'
+      const isCommit = table.options.columnResizeMode === 'onChange' || isEnd
 
       // one notification flush per tick instead of two
       table._reactivity.batch(() => {
@@ -190,7 +189,7 @@ export function header_getResizeHandler<
     const flushMove = () => {
       if (hasPendingMove) {
         hasPendingMove = false
-        updateOffset('move', latestMoveX)
+        updateOffset(false, latestMoveX)
         moveRafId = requestAnimationFrame(flushMove)
       } else {
         moveRafId = null
@@ -200,14 +199,14 @@ export function header_getResizeHandler<
     const onMove = (clientXPos?: number) => {
       latestMoveX = clientXPos
       if (typeof requestAnimationFrame !== 'function') {
-        updateOffset('move', clientXPos)
+        updateOffset(false, clientXPos)
         return
       }
       if (moveRafId !== null) {
         hasPendingMove = true
         return
       }
-      updateOffset('move', clientXPos)
+      updateOffset(false, clientXPos)
       moveRafId = requestAnimationFrame(flushMove)
     }
 
@@ -222,7 +221,7 @@ export function header_getResizeHandler<
       column.table._reactivity.batch(() => {
         // touchend events carry no touch position, so fall back to the last
         // observed move position for the final commit
-        updateOffset('end', clientXPos ?? latestMoveX)
+        updateOffset(true, clientXPos ?? latestMoveX)
 
         table_setColumnResizing(column.table, (old) => ({
           ...old,
@@ -239,51 +238,41 @@ export function header_getResizeHandler<
     const contextDocument =
       _contextDocument || (typeof document !== 'undefined' ? document : null)
 
-    const mouseEvents = {
-      moveHandler: (e: MouseEvent) => onMove(e.clientX),
-      upHandler: (e: MouseEvent) => {
-        contextDocument?.removeEventListener(
-          'mousemove',
-          mouseEvents.moveHandler,
-        )
-        contextDocument?.removeEventListener('mouseup', mouseEvents.upHandler)
-        onEnd(e.clientX)
-      },
+    const mouseMoveHandler = (e: MouseEvent) => onMove(e.clientX)
+    const mouseUpHandler = (e: MouseEvent) => {
+      contextDocument?.removeEventListener('mousemove', mouseMoveHandler)
+      contextDocument?.removeEventListener('mouseup', mouseUpHandler)
+      onEnd(e.clientX)
     }
 
-    const touchEvents = {
-      moveHandler: (touchEvent: TouchEvent) => {
-        if (touchEvent.cancelable) {
-          touchEvent.preventDefault()
-          touchEvent.stopPropagation()
-        }
-        onMove(touchEvent.touches[0]!.clientX)
-        return false
-      },
-      upHandler: (e: TouchEvent) => {
-        removeTouchEvents()
-        if (e.cancelable) {
-          e.preventDefault()
-          e.stopPropagation()
-        }
-        onEnd(e.touches[0]?.clientX)
-      },
-      // the browser fires touchcancel instead of touchend when it takes over
-      // the gesture (system gesture, scroll takeover, tab switch); without
-      // this the non-passive touchmove listener stays on the document forever
-      cancelHandler: () => {
-        removeTouchEvents()
-        onEnd()
-      },
+    const touchMoveHandler = (touchEvent: TouchEvent) => {
+      if (touchEvent.cancelable) {
+        touchEvent.preventDefault()
+        touchEvent.stopPropagation()
+      }
+      onMove(touchEvent.touches[0]!.clientX)
+      return false
+    }
+    const touchUpHandler = (e: TouchEvent) => {
+      removeTouchEvents()
+      if (e.cancelable) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      onEnd(e.touches[0]?.clientX)
+    }
+    // the browser fires touchcancel instead of touchend when it takes over
+    // the gesture (system gesture, scroll takeover, tab switch); without
+    // this the non-passive touchmove listener stays on the document forever
+    const touchCancelHandler = () => {
+      removeTouchEvents()
+      onEnd()
     }
 
     const removeTouchEvents = () => {
-      contextDocument?.removeEventListener('touchmove', touchEvents.moveHandler)
-      contextDocument?.removeEventListener('touchend', touchEvents.upHandler)
-      contextDocument?.removeEventListener(
-        'touchcancel',
-        touchEvents.cancelHandler,
-      )
+      contextDocument?.removeEventListener('touchmove', touchMoveHandler)
+      contextDocument?.removeEventListener('touchend', touchUpHandler)
+      contextDocument?.removeEventListener('touchcancel', touchCancelHandler)
     }
 
     const passiveIfSupported = passiveEventSupported()
@@ -293,28 +282,28 @@ export function header_getResizeHandler<
     if (isTouchStartEvent(event)) {
       contextDocument?.addEventListener(
         'touchmove',
-        touchEvents.moveHandler,
+        touchMoveHandler,
         passiveIfSupported,
       )
       contextDocument?.addEventListener(
         'touchend',
-        touchEvents.upHandler,
+        touchUpHandler,
         passiveIfSupported,
       )
       contextDocument?.addEventListener(
         'touchcancel',
-        touchEvents.cancelHandler,
+        touchCancelHandler,
         passiveIfSupported,
       )
     } else {
       contextDocument?.addEventListener(
         'mousemove',
-        mouseEvents.moveHandler,
+        mouseMoveHandler,
         passiveIfSupported,
       )
       contextDocument?.addEventListener(
         'mouseup',
-        mouseEvents.upHandler,
+        mouseUpHandler,
         passiveIfSupported,
       )
     }

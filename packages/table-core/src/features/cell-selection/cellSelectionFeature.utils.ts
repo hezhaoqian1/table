@@ -511,11 +511,7 @@ function resolveCellPosition<
   TValue extends CellData = CellData,
 >(
   cell: Cell<TFeatures, TData, TValue>,
-): {
-  bounds: ReadonlyArray<CellSelectionBounds>
-  columnIndex: number
-  rowIndex: number
-} | null {
+): [ReadonlyArray<CellSelectionBounds>, number, number] | null {
   const table = cell.table
   const bounds = callMemoOrStaticFn(
     table,
@@ -539,7 +535,7 @@ function resolveCellPosition<
 
   if (columnIndex < 0) return null
 
-  return { bounds, rowIndex, columnIndex }
+  return [bounds, rowIndex, columnIndex]
 }
 
 /**
@@ -563,11 +559,7 @@ export function cell_getIsSelected<
 
   if (!position) return false
 
-  return isWithinBounds(
-    position.bounds,
-    position.rowIndex,
-    position.columnIndex,
-  )
+  return isWithinBounds(position[0], position[1], position[2])
 }
 
 /**
@@ -638,7 +630,7 @@ export function cell_getSelectionEdges<
 
   if (!position) return none
 
-  const { bounds, rowIndex, columnIndex } = position
+  const [bounds, rowIndex, columnIndex] = position
 
   if (!isWithinBounds(bounds, rowIndex, columnIndex)) return none
 
@@ -843,20 +835,16 @@ export function table_selectAllCells<
 /**
  * Resolves a direction into row and column deltas.
  */
-function getDirectionDelta(direction: CellSelectionDirection): {
-  rowDelta: number
-  columnDelta: number
-} {
-  switch (direction) {
-    case 'up':
-      return { rowDelta: -1, columnDelta: 0 }
-    case 'down':
-      return { rowDelta: 1, columnDelta: 0 }
-    case 'left':
-      return { rowDelta: 0, columnDelta: -1 }
-    default:
-      return { rowDelta: 0, columnDelta: 1 }
-  }
+function getDirectionDelta(
+  direction: CellSelectionDirection,
+): [number, number] {
+  return direction === 'up'
+    ? [-1, 0]
+    : direction === 'down'
+      ? [1, 0]
+      : direction === 'left'
+        ? [0, -1]
+        : [0, 1]
 }
 
 /**
@@ -871,7 +859,7 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
   rowId: string,
   columnId: string,
   direction: CellSelectionDirection,
-): { rowId: string; columnId: string } | null {
+): [string, string] | null {
   // Navigation is constrained to the final row model. In particular, the
   // pre-pagination display-order model contains rows from every page and
   // would let ArrowDown move focus into a row that is not rendered.
@@ -880,7 +868,7 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
 
   if (!rows.length || !columns.length) return null
 
-  const { rowDelta, columnDelta } = getDirectionDelta(direction)
+  const [rowDelta, columnDelta] = getDirectionDelta(direction)
   const rowIndex = rows.findIndex((row) => row.id === rowId)
   const columnIndex = columns.findIndex((column) => column.id === columnId)
 
@@ -987,10 +975,7 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
 
   if (!landingRow || !landingColumn) return null
 
-  return {
-    rowId: landingRow.id,
-    columnId: landingColumn.id,
-  }
+  return [landingRow.id, landingColumn.id]
 }
 
 /**
@@ -1030,7 +1015,7 @@ export function table_moveCellSelection<
 
   if (!next) return
 
-  table_setFocusedCell(table, next.rowId, next.columnId)
+  table_setFocusedCell(table, next[0], next[1])
 }
 
 /**
@@ -1069,8 +1054,8 @@ export function table_extendCellSelection<
 
     nextRanges.push({
       ...old[old.length - 1]!,
-      focusRowId: next.rowId,
-      focusColumnId: next.columnId,
+      focusRowId: next[0],
+      focusColumnId: next[1],
     })
 
     return nextRanges

@@ -42,15 +42,12 @@ function getRenderedRows<
   TData extends RowData,
 >(
   table: Table_Internal<TFeatures, TData>,
-): {
-  rows: ReadonlyArray<Row<TFeatures, TData>>
-  sectionStarts: ReadonlyArray<number>
-} {
+): [ReadonlyArray<Row<TFeatures, TData>>, ReadonlyArray<number>] {
   const rows = table.getRowModel().rows
   const rowPinning = table.atoms.rowPinning?.get()
 
   if (!rowPinning || (!rowPinning.top.length && !rowPinning.bottom.length)) {
-    return { rows, sectionStarts: NO_SECTION_STARTS }
+    return [rows, NO_SECTION_STARTS]
   }
 
   const pinnedTable = table as Table_Internal<TFeatures, TData> & {
@@ -62,10 +59,10 @@ function getRenderedRows<
   const center = pinnedTable.getCenterRows?.() ?? rows
   const bottom = pinnedTable.getBottomRows?.() ?? []
 
-  return {
-    rows: [...top, ...center, ...bottom],
-    sectionStarts: [top.length, top.length + center.length],
-  }
+  return [
+    [...top, ...center, ...bottom],
+    [top.length, top.length + center.length],
+  ]
 }
 
 /**
@@ -109,7 +106,7 @@ function getRenderedColumns<
     }
   }
 
-  return { columns, centerStart, centerEnd }
+  return [columns, centerStart, centerEnd] as const
 }
 
 /**
@@ -153,7 +150,7 @@ export function table_getCellSpanIndex<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): CellSpanIndex<TFeatures, TData> {
-  const { rows, sectionStarts } = getRenderedRows(table)
+  const [rows, sectionStarts] = getRenderedRows(table)
   const rowCount = rows.length
 
   const empty: CellSpanIndex<TFeatures, TData> = {
@@ -165,10 +162,7 @@ export function table_getCellSpanIndex<
 
   if (!rowCount || table.options.enableCellSpanning === false) return empty
 
-  const { columns, centerStart, centerEnd } = getRenderedColumns(
-    table,
-    rows[0]!,
-  )
+  const [columns, centerStart, centerEnd] = getRenderedColumns(table, rows[0]!)
   const columnCount = columns.length
   if (!columnCount) return empty
 
