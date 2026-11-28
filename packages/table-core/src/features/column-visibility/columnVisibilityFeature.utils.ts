@@ -5,6 +5,7 @@ import {
   makeObjectMap,
   setStateSlice,
 } from '../../utils'
+import { hasOwnCacheKey } from '../../core/internalCache'
 import { orderByColumnPinning } from '../../core/featureStubs'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -162,25 +163,27 @@ export function row_getVisibleCells<
   TData extends RowData,
 >(row: Row<TFeatures, TData>): Array<Cell<TFeatures, TData, unknown>> {
   const allCells = row.getAllCells()
-  const visibleCells: Array<Cell<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < allCells.length; i++) {
-    const cell = allCells[i]!
-    if (callMemoOrStaticFn(cell.column, 'getIsVisible', column_getIsVisible)) {
-      visibleCells.push(cell)
+  const columnVisibility = row.table.atoms.columnVisibility?.get()
+  let visibleCells: Array<Cell<TFeatures, TData, unknown>>
+  if (!columnVisibility || !hasOwnCacheKey(columnVisibility)) {
+    visibleCells = allCells
+  } else {
+    visibleCells = []
+    for (let i = 0; i < allCells.length; i++) {
+      const cell = allCells[i]!
+      const colId = cell.column.id
+      if (
+        (hasOwn(columnVisibility, colId)
+          ? columnVisibility[colId]
+          : undefined) ??
+        true
+      ) {
+        visibleCells.push(cell)
+      }
     }
   }
 
-  return orderByColumnPinning(
-    row.table,
-    visibleCells,
-    (cell) => cell.column.id,
-    () =>
-      callMemoOrStaticFn(
-        row,
-        'getVisibleCellsByColumnId',
-        row_getVisibleCellsByColumnId,
-      ),
-  )
+  return orderByColumnPinning(row.table, visibleCells, (cell) => cell.column.id)
 }
 
 /**
@@ -199,10 +202,20 @@ export function row_getVisibleCellsByColumnId<
 >(row: Row<TFeatures, TData>): Record<string, Cell<TFeatures, TData, unknown>> {
   const result = makeObjectMap<Cell<TFeatures, TData, unknown>>()
   const allCells = row.getAllCells()
+  const columnVisibility = row.table.atoms.columnVisibility?.get()
+  const hasVisibility =
+    columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
   for (let i = 0; i < allCells.length; i++) {
     const cell = allCells[i]!
-    if (callMemoOrStaticFn(cell.column, 'getIsVisible', column_getIsVisible)) {
-      result[cell.column.id] = cell
+    const colId = cell.column.id
+    if (
+      !hasVisibility ||
+      ((hasOwn(columnVisibility, colId)
+        ? columnVisibility[colId]
+        : undefined) ??
+        true)
+    ) {
+      result[colId] = cell
     }
   }
   return result

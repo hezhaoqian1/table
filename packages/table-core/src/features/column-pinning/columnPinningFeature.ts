@@ -10,7 +10,6 @@ import {
   column_getIsPinned,
   column_getPinnedIndex,
   column_pin,
-  getDefaultColumnPinningState,
   row_getCenterVisibleCells,
   row_getEndVisibleCells,
   row_getStartVisibleCells,
@@ -52,11 +51,11 @@ import type { TableFeature } from '../../types/TableFeatures'
 export const columnPinningFeature: TableFeature = {
   getInitialState: (initialState) => {
     return {
-      columnPinning: {
-        ...getDefaultColumnPinningState(),
-        ...initialState.columnPinning,
-      },
       ...initialState,
+      columnPinning: {
+        start: initialState.columnPinning?.start ?? [],
+        end: initialState.columnPinning?.end ?? [],
+      },
     }
   },
 
@@ -95,19 +94,21 @@ export const columnPinningFeature: TableFeature = {
       },
       row_getStartVisibleCells: {
         fn: (row) => row_getStartVisibleCells(row),
-        memoDeps: (row) => [
-          row.getAllCells(),
-          row.table.atoms.columnPinning?.get()?.start,
-          row.table.atoms.columnVisibility?.get(),
-        ],
+        memoDeps: (row) => {
+          const ids = row.table.atoms.columnPinning?.get()?.start
+          return ids?.length
+            ? [row.getAllCells(), ids, row.table.atoms.columnVisibility?.get()]
+            : [0]
+        },
       },
       row_getEndVisibleCells: {
         fn: (row) => row_getEndVisibleCells(row),
-        memoDeps: (row) => [
-          row.getAllCells(),
-          row.table.atoms.columnPinning?.get()?.end,
-          row.table.atoms.columnVisibility?.get(),
-        ],
+        memoDeps: (row) => {
+          const ids = row.table.atoms.columnPinning?.get()?.end
+          return ids?.length
+            ? [row.getAllCells(), ids, row.table.atoms.columnVisibility?.get()]
+            : [0]
+        },
       },
     })
   },
@@ -254,31 +255,22 @@ export const columnPinningFeature: TableFeature = {
       table_getStartLeafColumns: {
         fn: () => table_getStartLeafColumns(table),
         memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnPinning?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
+          table.getAllLeafColumnsById(),
+          table.atoms.columnPinning?.get()?.start,
         ],
       },
       table_getEndLeafColumns: {
         fn: () => table_getEndLeafColumns(table),
         memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnPinning?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
+          table.getAllLeafColumnsById(),
+          table.atoms.columnPinning?.get()?.end,
         ],
       },
       table_getCenterLeafColumns: {
         fn: () => table_getCenterLeafColumns(table),
         memoDeps: () => [
-          table.options.columns,
+          table.getAllLeafColumns(),
           table.atoms.columnPinning?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
         ],
       },
       table_getPinnedLeafColumns: {
@@ -289,34 +281,34 @@ export const columnPinningFeature: TableFeature = {
       table_getStartVisibleLeafColumns: {
         fn: () => table_getStartVisibleLeafColumns(table),
         memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnPinning?.get(),
+          callMemoOrStaticFn(
+            table,
+            'getStartLeafColumns',
+            table_getStartLeafColumns,
+          ),
           table.atoms.columnVisibility?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
         ],
       },
       table_getCenterVisibleLeafColumns: {
         fn: () => table_getCenterVisibleLeafColumns(table),
         memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnPinning?.get(),
+          callMemoOrStaticFn(
+            table,
+            'getCenterLeafColumns',
+            table_getCenterLeafColumns,
+          ),
           table.atoms.columnVisibility?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
         ],
       },
       table_getEndVisibleLeafColumns: {
         fn: () => table_getEndVisibleLeafColumns(table),
         memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnPinning?.get(),
+          callMemoOrStaticFn(
+            table,
+            'getEndLeafColumns',
+            table_getEndLeafColumns,
+          ),
           table.atoms.columnVisibility?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
         ],
       },
       table_getPinnedVisibleLeafColumns: {

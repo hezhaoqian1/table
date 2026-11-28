@@ -2,10 +2,20 @@ import { buildHeaderGroups } from '../../core/headers/buildHeaderGroups'
 import {
   getIsColumnVisible,
   getVisibleCells,
-  getVisibleCellsByColumnId,
   getVisibleLeafColumns,
 } from '../../core/featureStubs'
-import { callMemoOrStaticFn, cloneState, setStateSlice } from '../../utils'
+import { hasOwnCacheKey } from '../../core/internalCache'
+import {
+  callMemoOrStaticFn,
+  cloneState,
+  hasOwn,
+  makeObjectMap,
+  setStateSlice,
+} from '../../utils'
+import {
+  getLeafColumnIndexMap,
+  getPinnedColumnMap,
+} from './orderByColumnPinning'
 import type { Header } from '../../types/Header'
 import type { HeaderGroup } from '../../types/HeaderGroup'
 import type { Cell } from '../../types/Cell'
@@ -18,6 +28,19 @@ import type {
   ColumnPinningPosition,
   ColumnPinningState,
 } from './columnPinningFeature.types'
+
+function filterOutColumnIds(
+  ids: ReadonlyArray<string> | undefined,
+  exclude: Set<string>,
+): Array<string> {
+  const result: Array<string> = []
+  if (!ids) return result
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]!
+    if (!exclude.has(id)) result.push(id)
+  }
+  return result
+}
 
 // State
 
@@ -72,28 +95,26 @@ export function column_pin<
     const id = leafColumns[i]!.id
     if (id) columnIds.push(id)
   }
+  const idSet = new Set(columnIds)
 
   table_setColumnPinning(column.table, (old) => {
-    if (position === 'end') {
-      return {
-        start: old.start.filter((d) => !columnIds.includes(d)),
-        end: [...old.end.filter((d) => !columnIds.includes(d)), ...columnIds],
-      }
-    }
+    const prev = old as Partial<ColumnPinningState> | undefined
+    const nextStart = filterOutColumnIds(prev?.start, idSet)
+    const nextEnd = filterOutColumnIds(prev?.end, idSet)
 
     if (position === 'start') {
-      return {
-        start: [
-          ...old.start.filter((d) => !columnIds.includes(d)),
-          ...columnIds,
-        ],
-        end: old.end.filter((d) => !columnIds.includes(d)),
+      for (let i = 0; i < columnIds.length; i++) {
+        nextStart.push(columnIds[i]!)
+      }
+    } else if (position === 'end') {
+      for (let i = 0; i < columnIds.length; i++) {
+        nextEnd.push(columnIds[i]!)
       }
     }
 
     return {
-      start: old.start.filter((d) => !columnIds.includes(d)),
-      end: old.end.filter((d) => !columnIds.includes(d)),
+      start: nextStart,
+      end: nextEnd,
     }
   })
 }
@@ -147,22 +168,21 @@ export function column_getIsPinned<
 >(
   column: Column_Internal<TFeatures, TData, TValue>,
 ): ColumnPinningPosition | false {
+  const pinnedMap = getPinnedColumnMap(column.table.atoms.columnPinning?.get())
+  if (!pinnedMap) return false
+
+  if (!column.columns.length) {
+    return pinnedMap[column.id] ?? false
+  }
+
   const leafColumns = column.getLeafColumns()
-
-  const { start, end } =
-    column.table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-
+  let result: ColumnPinningPosition = false
   for (let i = 0; i < leafColumns.length; i++) {
-    if (start.includes(leafColumns[i]!.id)) {
-      return 'start'
-    }
+    const pos = pinnedMap[leafColumns[i]!.id]
+    if (pos === 'start') return 'start'
+    if (pos === 'end') result = 'end'
   }
-  for (let i = 0; i < leafColumns.length; i++) {
-    if (end.includes(leafColumns[i]!.id)) {
-      return 'end'
-    }
-  }
-  return false
+  return result
 }
 
 /**
@@ -183,10 +203,10 @@ export function column_getPinnedIndex<
 >(column: Column_Internal<TFeatures, TData, TValue>) {
   const position = column_getIsPinned(column)
 
-  return position
-    ? (column.table.atoms.columnPinning?.get()?.[position].indexOf(column.id) ??
-        -1)
-    : 0
+  if (!position) return 0
+  const ids: ReadonlyArray<string> | undefined =
+    column.table.atoms.columnPinning?.get()?.[position]
+  return ids ? ids.indexOf(column.id) : -1
 }
 
 // Row APIs
@@ -206,13 +226,98 @@ export function row_getCenterVisibleCells<
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
   const allCells = getVisibleCells(row)
-  const { start, end } =
-    row.table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  if (!start.length && !end.length) {
+  const pinnedMap = getPinnedColumnMap(row.table.atoms.columnPinning?.get())
+  if (!pinnedMap) {
     return allCells
   }
-  const startAndEnd: Array<string> = [...start, ...end]
-  return allCells.filter((d) => !startAndEnd.includes(d.column.id))
+  const len = allCells.length
+  const result = new Array<Cell<TFeatures, TData, unknown>>(len)
+  let outLen = 0
+  for (let i = 0; i < len; i++) {
+    const cell = allCells[i]!
+    if (!pinnedMap[cell.column.id]) {
+      result[outLen++] = cell
+    }
+  }
+  result.length = outLen
+  return result
+}
+
+function row_getPinnedVisibleCells<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  row: Row<TFeatures, TData>,
+  position: 'start' | 'end',
+): Array<Cell<TFeatures, TData, unknown>> {
+  const pinnedIds = row.table.atoms.columnPinning?.get()?.[position]
+  if (!pinnedIds?.length) return []
+
+  const hasVisibilityFeature =
+    typeof (row as { getVisibleCellsByColumnId?: unknown })
+      .getVisibleCellsByColumnId === 'function'
+  const columnVisibility = hasVisibilityFeature
+    ? row.table.atoms.columnVisibility?.get()
+    : undefined
+  const hasVisibilityMap =
+    columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
+
+  const allCells = row.getAllCells()
+  const leafColumns = row.table.getAllLeafColumns()
+  const indexMap =
+    allCells.length === leafColumns.length
+      ? getLeafColumnIndexMap(leafColumns)
+      : undefined
+  let fallbackMap: Record<string, Cell<TFeatures, TData, unknown>> | undefined
+
+  const getFallbackCell = (columnId: string) => {
+    if (!fallbackMap) {
+      fallbackMap = makeObjectMap<Cell<TFeatures, TData, unknown>>()
+      for (let j = 0; j < allCells.length; j++) {
+        const c = allCells[j]!
+        fallbackMap[c.column.id] = c
+      }
+    }
+    return fallbackMap[columnId]
+  }
+
+  const cells: Array<Cell<TFeatures, TData, unknown>> = []
+  for (let i = 0; i < pinnedIds.length; i++) {
+    const columnId = pinnedIds[i]!
+    if (
+      hasVisibilityMap &&
+      !((hasOwn(columnVisibility, columnId)
+        ? columnVisibility[columnId]
+        : undefined) ?? true)
+    ) {
+      continue
+    }
+
+    let cell: Cell<TFeatures, TData, unknown> | undefined
+    if (indexMap) {
+      const idx = indexMap[columnId]
+      if (idx !== undefined) {
+        const candidate = allCells[idx]
+        cell =
+          candidate?.column.id === columnId
+            ? candidate
+            : getFallbackCell(columnId)
+      }
+    } else {
+      cell = getFallbackCell(columnId)
+    }
+
+    if (cell) {
+      // Assign position property directly to preserve prototype chain
+      ;(
+        cell as Cell<TFeatures, TData, unknown> & {
+          position?: ColumnPinningPosition
+        }
+      ).position = position
+      cells.push(cell)
+    }
+  }
+  return cells
 }
 
 /**
@@ -230,21 +335,7 @@ export function row_getStartVisibleCells<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>): Array<Cell<TFeatures, TData, unknown>> {
-  const { start } =
-    row.table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  if (!start.length) return []
-  const allVisibleCells = getVisibleCellsByColumnId(row)
-  const cells: Array<Cell<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < start.length; i++) {
-    const columnId = start[i]!
-    const cell = allVisibleCells[columnId]
-    if (cell) {
-      // Assign position property directly to preserve prototype chain
-      ;(cell as any).position = 'start'
-      cells.push(cell)
-    }
-  }
-  return cells
+  return row_getPinnedVisibleCells(row, 'start')
 }
 
 /**
@@ -262,21 +353,7 @@ export function row_getEndVisibleCells<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
-  const { end } =
-    row.table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  if (!end.length) return [] as Array<Cell<TFeatures, TData, unknown>>
-  const allVisibleCells = getVisibleCellsByColumnId(row)
-  const cells: Array<Cell<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < end.length; i++) {
-    const columnId = end[i]!
-    const cell = allVisibleCells[columnId]
-    if (cell) {
-      // Assign position property directly to preserve prototype chain
-      ;(cell as any).position = 'end'
-      cells.push(cell)
-    }
-  }
-  return cells
+  return row_getPinnedVisibleCells(row, 'end')
 }
 
 // Table APIs
@@ -319,13 +396,17 @@ export function table_resetColumnPinning<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
+  const initial = table.initialState.columnPinning as
+    | Partial<ColumnPinningState>
+    | undefined
   table_setColumnPinning(
     table,
     defaultState
       ? getDefaultColumnPinningState()
-      : cloneState(
-          table.initialState.columnPinning ?? getDefaultColumnPinningState(),
-        ),
+      : {
+          start: cloneState(initial?.start ?? []),
+          end: cloneState(initial?.end ?? []),
+        },
   )
 }
 
@@ -344,15 +425,37 @@ export function table_getIsSomeColumnsPinned<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, position?: ColumnPinningPosition) {
-  const pinningState = table.atoms.columnPinning?.get()
+  const pinningState = table.atoms.columnPinning?.get() as
+    | Partial<ColumnPinningState>
+    | undefined
 
   if (!position) {
-    return Boolean(pinningState?.start.length || pinningState?.end.length)
+    return Boolean(pinningState?.start?.length || pinningState?.end?.length)
   }
-  return Boolean(pinningState?.[position].length)
+  return Boolean(pinningState?.[position]?.length)
 }
 
 // header groups
+
+function table_getPinnedHeaderGroups<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>, position: 'start' | 'end') {
+  const allColumns = table.getAllColumns()
+  const pinnedIds = table.atoms.columnPinning?.get()?.[position]
+  const orderedLeafColumns: Array<Column<TFeatures, TData, unknown>> = []
+  if (pinnedIds?.length) {
+    const leafColumnsById = table.getAllLeafColumnsById()
+    for (let i = 0; i < pinnedIds.length; i++) {
+      const column = leafColumnsById[pinnedIds[i]!]
+      if (column && getIsColumnVisible(column)) {
+        orderedLeafColumns.push(column)
+      }
+    }
+  }
+
+  return buildHeaderGroups(allColumns, orderedLeafColumns, table, position)
+}
 
 /**
  * Builds header groups for visible columns pinned to the start region.
@@ -369,20 +472,7 @@ export function table_getStartHeaderGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const allColumns = table.getAllColumns()
-  const leafColumnsById = table.getAllLeafColumnsById()
-  const { start } =
-    table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-
-  const orderedLeafColumns: Array<Column<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < start.length; i++) {
-    const column = leafColumnsById[start[i]!]
-    if (column && getIsColumnVisible(column)) {
-      orderedLeafColumns.push(column)
-    }
-  }
-
-  return buildHeaderGroups(allColumns, orderedLeafColumns, table, 'start')
+  return table_getPinnedHeaderGroups(table, 'start')
 }
 
 /**
@@ -400,20 +490,7 @@ export function table_getEndHeaderGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const allColumns = table.getAllColumns()
-  const leafColumnsById = table.getAllLeafColumnsById()
-  const { end } =
-    table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-
-  const orderedLeafColumns: Array<Column<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < end.length; i++) {
-    const column = leafColumnsById[end[i]!]
-    if (column && getIsColumnVisible(column)) {
-      orderedLeafColumns.push(column)
-    }
-  }
-
-  return buildHeaderGroups(allColumns, orderedLeafColumns, table, 'end')
+  return table_getPinnedHeaderGroups(table, 'end')
 }
 
 /**
@@ -435,13 +512,16 @@ export function table_getCenterHeaderGroups<
 ): Array<HeaderGroup<TFeatures, TData>> {
   const allColumns = table.getAllColumns()
   let leafColumns = getVisibleLeafColumns(table)
-  const { start, end } =
-    table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  if (start.length || end.length) {
-    const startAndEnd: Array<string> = [...start, ...end]
-    leafColumns = leafColumns.filter(
-      (column) => !startAndEnd.includes(column.id),
-    )
+  const pinnedMap = getPinnedColumnMap(table.atoms.columnPinning?.get())
+  if (pinnedMap) {
+    const center: Array<Column<TFeatures, TData, unknown>> = []
+    for (let i = 0; i < leafColumns.length; i++) {
+      const column = leafColumns[i]!
+      if (!pinnedMap[column.id]) {
+        center.push(column)
+      }
+    }
+    leafColumns = center
   }
   return buildHeaderGroups(allColumns, leafColumns, table, 'center')
 }
@@ -670,6 +750,21 @@ export function table_getCenterLeafHeaders<
 
 // leaf columns
 
+function table_getSideLeafColumns<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>, position: 'start' | 'end') {
+  const pinnedIds = table.atoms.columnPinning?.get()?.[position]
+  if (!pinnedIds?.length) return []
+  const leafColumnsById = table.getAllLeafColumnsById()
+  const result: Array<Column_Internal<TFeatures, TData, unknown>> = []
+  for (let i = 0; i < pinnedIds.length; i++) {
+    const column = leafColumnsById[pinnedIds[i]!]
+    if (column) result.push(column)
+  }
+  return result
+}
+
 /**
  * Resolves leaf columns pinned to the start region.
  *
@@ -685,15 +780,7 @@ export function table_getStartLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const { start } =
-    table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  const leafColumnsById = table.getAllLeafColumnsById()
-  const result: Array<Column_Internal<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < start.length; i++) {
-    const column = leafColumnsById[start[i]!]
-    if (column) result.push(column)
-  }
-  return result
+  return table_getSideLeafColumns(table, 'start')
 }
 
 /**
@@ -711,15 +798,7 @@ export function table_getEndLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const { end } =
-    table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  const leafColumnsById = table.getAllLeafColumnsById()
-  const result: Array<Column_Internal<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < end.length; i++) {
-    const column = leafColumnsById[end[i]!]
-    if (column) result.push(column)
-  }
-  return result
+  return table_getSideLeafColumns(table, 'end')
 }
 
 /**
@@ -736,13 +815,19 @@ export function table_getCenterLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const { start, end } =
-    table.atoms.columnPinning?.get() ?? getDefaultColumnPinningState()
-  if (!start.length && !end.length) {
-    return table.getAllLeafColumns()
+  const allLeafColumns = table.getAllLeafColumns()
+  const pinnedMap = getPinnedColumnMap(table.atoms.columnPinning?.get())
+  if (!pinnedMap) {
+    return allLeafColumns
   }
-  const startAndEnd: Array<string> = [...start, ...end]
-  return table.getAllLeafColumns().filter((d) => !startAndEnd.includes(d.id))
+  const result: Array<Column_Internal<TFeatures, TData, unknown>> = []
+  for (let i = 0; i < allLeafColumns.length; i++) {
+    const col = allLeafColumns[i]!
+    if (!pinnedMap[col.id]) {
+      result.push(col)
+    }
+  }
+  return result
 }
 
 /**

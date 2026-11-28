@@ -95,18 +95,6 @@ export function getVisibleCells<
   )
 }
 
-/** A row's visible cells by column id; all cells without the feature. */
-export function getVisibleCellsByColumnId<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(row: Row<TFeatures, TData>): Record<string, Cell<TFeatures, TData, unknown>> {
-  return (
-    (
-      row as Partial<Row_ColumnVisibility<TFeatures, TData>>
-    ).getVisibleCellsByColumnId?.() ?? row.getAllCellsByColumnId()
-  )
-}
-
 // Column ordering and grouping
 
 /**

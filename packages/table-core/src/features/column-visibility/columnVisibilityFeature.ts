@@ -86,21 +86,15 @@ export const columnVisibilityFeature: TableFeature = {
       table_getVisibleFlatColumns: {
         fn: () => table_getVisibleFlatColumns(table),
         memoDeps: () => [
+          table.getAllFlatColumns(),
           table.atoms.columnVisibility?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.columns,
-          table.options.groupedColumnMode,
         ],
       },
       table_getVisibleLeafColumns: {
         fn: () => table_getVisibleLeafColumns(table),
         memoDeps: () => [
+          table.getAllLeafColumns(),
           table.atoms.columnVisibility?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.grouping?.get(),
-          table.options.columns,
-          table.options.groupedColumnMode,
         ],
       },
       table_setColumnVisibility: {
