@@ -12,11 +12,12 @@ import {
   getRowProtoGetValue,
   getTableColumnsVersion,
   isRowValuesCacheValid,
+  readRowPlainOrCachedValue,
 } from '../../core/internalCache'
 import { FILTER_FN_KIND } from './filterFnKind'
 import { filterRows } from './filterRowsUtils'
 import { column_getFilterFn } from './columnFilteringFeature.utils'
-import type { BuiltInStringFilterMeta } from './filterFnKind'
+import type { BuiltInFilterFnKind, BuiltInFilterMeta } from './filterFnKind'
 import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -28,6 +29,23 @@ import type {
   ResolvedColumnFilter,
   Row_ColumnFiltering,
 } from './columnFilteringFeature.types'
+
+interface CompiledColumnFilter<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+> {
+  readonly id: string
+  readonly filterFn: FilterFn<TFeatures, TData>
+  readonly resolvedValue: unknown
+  readonly kind: 0 | BuiltInFilterFnKind
+  readonly plainKey: string | undefined
+  readonly min: number
+  readonly max: number
+  readonly strValue: string
+  readonly arrValue: ReadonlyArray<unknown> | undefined
+  readonly valueSet: Set<unknown> | undefined
+  lowerCache: Map<string, string> | null | undefined
+}
 
 interface RowModelFilterFlags {
   hadFilters: boolean
@@ -117,20 +135,103 @@ function buildFlatRowModel<
   rowModel: RowModel<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
   const rows = matchedRows ?? rowModel.rows.slice()
-  const flatRows = rows.slice()
+  const out = { rows } as RowModel<TFeatures, TData>
+  defineLazyProp(out, 'flatRows', () => rows.slice())
   if (!matchedRows) {
-    return { rows, flatRows, rowsById: rowModel.rowsById }
+    out.rowsById = rowModel.rowsById
+    return out
   }
-  const out = { rows, flatRows } as RowModel<TFeatures, TData>
   defineLazyProp(out, 'rowsById', () => {
     const map = makeObjectMap<Row<TFeatures, TData>>()
-    for (let i = 0; i < flatRows.length; i++) {
-      const r = flatRows[i]!
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]!
       map[r.id] = r
     }
     return map
   })
   return out
+}
+
+function evalFastColumnFilter<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  cf: CompiledColumnFilter<TFeatures, TData>,
+  row: Row<TFeatures, TData>,
+  columnsVersion: number,
+  protoGetValue: unknown,
+): boolean {
+  const raw = readRowPlainOrCachedValue(
+    row,
+    cf.id,
+    cf.plainKey,
+    columnsVersion,
+    protoGetValue,
+  )
+  const kind = cf.kind
+
+  if (kind === 3) {
+    return typeof raw === 'number' && raw >= cf.min && raw <= cf.max
+  }
+
+  if (kind === 4) {
+    if (cf.valueSet) return cf.valueSet.has(raw)
+    const arr = cf.arrValue!
+    for (let k = 0; k < arr.length; k++) {
+      if (raw === arr[k]) return true
+    }
+    return false
+  }
+
+  if (kind === 1 || kind === 6) {
+    if (raw == null) return false
+    const str = typeof raw === 'string' ? raw : String(raw)
+    let lower: string
+    let cache = cf.lowerCache
+    if (cache !== null) {
+      const cached = cache?.get(str)
+      if (cached !== undefined) {
+        lower = cached
+      } else {
+        lower = str.toLowerCase()
+        if (!cache) {
+          cache = cf.lowerCache = new Map<string, string>()
+        }
+        if (cache.size < 256) {
+          cache.set(str, lower)
+        } else {
+          cf.lowerCache = null
+        }
+      }
+    } else {
+      lower = str.toLowerCase()
+    }
+    return kind === 1 ? lower.includes(cf.strValue) : lower === cf.strValue
+  }
+
+  if (kind === 2 || kind === 7) {
+    if (raw == null) return false
+    const str = typeof raw === 'string' ? raw : String(raw)
+    return kind === 2 ? str.includes(cf.strValue) : str === cf.strValue
+  }
+
+  if (kind === 5) {
+    return raw === cf.resolvedValue
+  }
+
+  // kind === 8: arrIncludesSome
+  if (!Array.isArray(raw)) return false
+  if (cf.valueSet) {
+    for (let k = 0; k < raw.length; k++) {
+      if (cf.valueSet.has(raw[k])) return true
+    }
+    return false
+  }
+  const arr = cf.arrValue!
+  for (let k = 0; k < arr.length; k++) {
+    if (raw.includes(arr[k])) return true
+  }
+  return false
 }
 
 function matchRowGlobalFast<
@@ -251,10 +352,9 @@ function everyKeyPresent(
   return true
 }
 
-function hasUniqueColumnFilterIds<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(filters: ReadonlyArray<ResolvedColumnFilter<TFeatures, TData>>): boolean {
+function hasUniqueColumnFilterIds(
+  filters: ReadonlyArray<{ readonly id: string }>,
+): boolean {
   for (let i = 0; i < filters.length; i++) {
     const id = filters[i]!.id
     if (id === '__global__') {
@@ -367,11 +467,12 @@ function _createFilteredRowModel<
     return rowModel
   }
 
-  const resolvedColumnFilters: Array<ResolvedColumnFilter<TFeatures, TData>> =
+  const resolvedColumnFilters: Array<CompiledColumnFilter<TFeatures, TData>> =
     []
   const resolvedGlobalFilters: Array<ResolvedColumnFilter<TFeatures, TData>> =
     []
   const activeFilterKeys: Array<string> = []
+  let hasFastColFilter = false
 
   if (columnFilters) {
     for (let i = 0; i < columnFilters.length; i++) {
@@ -390,12 +491,77 @@ function _createFilteredRowModel<
         continue
       }
 
+      const resolvedValue: unknown =
+        filterFn.resolveFilterValue?.(columnFilter.value) ?? columnFilter.value
+      const meta = (
+        filterFn as FilterFn<TFeatures, TData> & {
+          [FILTER_FN_KIND]?: BuiltInFilterMeta
+        }
+      )[FILTER_FN_KIND]
+      const createdFn = filterFn as Partial<CreatedFilterFn<TFeatures, TData>>
+      let kind: 0 | BuiltInFilterFnKind =
+        meta &&
+        createdFn.filter === meta.filter &&
+        createdFn.resolveDataValue === meta.resolveDataValue &&
+        createdFn.resolveFilterValue === meta.resolveFilterValue
+          ? meta.kind
+          : 0
+
+      let min = 0
+      let max = 0
+      let strValue = ''
+      let arrValue: ReadonlyArray<unknown> | undefined
+      let valueSet: Set<unknown> | undefined
+
+      if (kind === 1 || kind === 2 || kind === 6 || kind === 7) {
+        if (typeof resolvedValue === 'string') {
+          strValue = resolvedValue
+        } else {
+          kind = 0
+        }
+      } else if (kind === 3) {
+        if (Array.isArray(resolvedValue)) {
+          min = resolvedValue[0] as number
+          max = resolvedValue[1] as number
+        } else {
+          kind = 0
+        }
+      } else if (kind === 4 || kind === 8) {
+        if (Array.isArray(resolvedValue)) {
+          arrValue = resolvedValue
+          if (resolvedValue.length >= 4) {
+            const set = new Set<unknown>()
+            for (let k = 0; k < resolvedValue.length; k++) {
+              const item = resolvedValue[k]
+              // arrHas uses strict `===`, where NaN never matches;
+              // arrIncludesSome uses Array.includes (SameValueZero), where NaN matches.
+              if (kind === 8 || !Number.isNaN(item)) {
+                set.add(item)
+              }
+            }
+            valueSet = set
+          }
+        } else {
+          kind = 0
+        }
+      }
+
+      if (kind > 0) {
+        hasFastColFilter = true
+      }
+
       resolvedColumnFilters.push({
         id: columnFilter.id,
         filterFn,
-        resolvedValue:
-          filterFn.resolveFilterValue?.(columnFilter.value) ??
-          columnFilter.value,
+        resolvedValue,
+        kind,
+        plainKey: kind > 0 ? getPlainAccessorKey(column) : undefined,
+        min,
+        max,
+        strValue,
+        arrValue,
+        valueSet,
+        lowerCache: undefined,
       })
       activeFilterKeys.push(columnFilter.id)
     }
@@ -410,8 +576,10 @@ function _createFilteredRowModel<
   let fastGlobalCaseSensitive = false
   let globalColIds: Array<string> | undefined
   let globalPlainKeys: Array<string | undefined> | undefined
-  let columnsVersion = 0
-  let protoGetValue: unknown
+  let columnsVersion = hasFastColFilter ? getTableColumnsVersion(table) : 0
+  let protoGetValue: unknown = hasFastColFilter
+    ? getRowProtoGetValue(table)
+    : undefined
 
   // A global filter value only exists when globalFilteringFeature is
   // registered, so its global filter fn is resolved only when one is set
@@ -433,7 +601,7 @@ function _createFilteredRowModel<
 
       const stringFilterMeta = (
         globalFilterFn as FilterFn<TFeatures, TData> & {
-          [FILTER_FN_KIND]?: BuiltInStringFilterMeta
+          [FILTER_FN_KIND]?: BuiltInFilterMeta
         }
       )[FILTER_FN_KIND]
 
@@ -443,6 +611,7 @@ function _createFilteredRowModel<
 
       if (
         stringFilterMeta &&
+        (stringFilterMeta.kind === 1 || stringFilterMeta.kind === 2) &&
         createdGlobalFn.filter === stringFilterMeta.filter &&
         createdGlobalFn.resolveDataValue ===
           stringFilterMeta.resolveDataValue &&
@@ -453,9 +622,11 @@ function _createFilteredRowModel<
         !resolvedGlobalValue.includes('\0')
       ) {
         fastGlobalQuery = resolvedGlobalValue
-        fastGlobalCaseSensitive = stringFilterMeta.caseSensitive
-        columnsVersion = getTableColumnsVersion(table)
-        protoGetValue = getRowProtoGetValue(table)
+        fastGlobalCaseSensitive = stringFilterMeta.kind === 2
+        if (!hasFastColFilter) {
+          columnsVersion = getTableColumnsVersion(table)
+          protoGetValue = getRowProtoGetValue(table)
+        }
 
         const numCols = globallyFilterableColumns.length
         globalColIds = new Array<string>(numCols)
@@ -661,19 +832,29 @@ function _createFilteredRowModel<
     let rowPasses = true
 
     if (colFilterCount > 0) {
-      activeRow = row
       for (let j = 0; j < colFilterCount; j++) {
         const currentColumnFilter = resolvedColumnFilters[j]!
         const id = currentColumnFilter.id
-        activeFilterId = id
 
         // Tag the row with the column filter state
-        const passed = currentColumnFilter.filterFn(
-          row,
-          id,
-          currentColumnFilter.resolvedValue,
-          addMeta,
-        )
+        let passed: boolean
+        if (currentColumnFilter.kind > 0) {
+          passed = evalFastColumnFilter(
+            currentColumnFilter,
+            row,
+            columnsVersion,
+            protoGetValue,
+          )
+        } else {
+          activeRow = row
+          activeFilterId = id
+          passed = currentColumnFilter.filterFn(
+            row,
+            id,
+            currentColumnFilter.resolvedValue,
+            addMeta,
+          )
+        }
         rowColumnFilters[id] = passed
         if (passed === false) {
           rowPasses = false

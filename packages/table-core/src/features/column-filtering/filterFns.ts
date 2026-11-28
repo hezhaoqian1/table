@@ -1,5 +1,5 @@
 import { FILTER_FN_KIND } from './filterFnKind'
-import type { BuiltInStringFilterMeta } from './filterFnKind'
+import type { BuiltInFilterFnKind, BuiltInFilterMeta } from './filterFnKind'
 import type {
   CreatedFilterFn,
   ExtractFilterMeta,
@@ -77,10 +77,13 @@ export function constructFilterFn<
  *
  * Uses JavaScript `===` comparison and auto-removes empty filter values.
  */
-export const filterFn_equals = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue) => dataValue === filterValue,
-  autoRemove: (val: any) => testFalsy(val),
-})
+export const filterFn_equals = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue, filterValue) => dataValue === filterValue,
+    autoRemove: (val: any) => testFalsy(val),
+  }),
+  5,
+)
 
 /**
  * Keeps rows whose column value is loosely equal to the filter value.
@@ -94,17 +97,17 @@ export const filterFn_weakEquals = /* @__PURE__ */ constructFilterFn({
 })
 
 /* @__NO_SIDE_EFFECTS__ */
-function tagStringFilterFn<T extends CreatedFilterFn<any, any>>(
+function tagFilterFn<T extends CreatedFilterFn<any, any>>(
   filterFn: T,
-  caseSensitive: boolean,
+  kind: BuiltInFilterFnKind,
 ): T {
   Object.defineProperty(filterFn, FILTER_FN_KIND, {
     value: {
-      caseSensitive,
+      kind,
       filter: filterFn.filter,
       resolveDataValue: filterFn.resolveDataValue,
       resolveFilterValue: filterFn.resolveFilterValue,
-    } satisfies BuiltInStringFilterMeta,
+    } satisfies BuiltInFilterMeta,
   })
   return filterFn
 }
@@ -116,17 +119,16 @@ function tagStringFilterFn<T extends CreatedFilterFn<any, any>>(
  *
  * Matching is case-sensitive and empty filter values are auto-removed.
  */
-export const filterFn_includesStringSensitive =
-  /* @__PURE__ */ tagStringFilterFn(
-    /* @__PURE__ */ constructFilterFn({
-      filter: (dataValue, filterValue) =>
-        Boolean(dataValue?.includes(filterValue)),
-      autoRemove: (val: any) => testFalsy(val),
-      resolveFilterValue: (val: any) => String(val),
-      resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
-    }),
-    true,
-  )
+export const filterFn_includesStringSensitive = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue, filterValue) =>
+      Boolean(dataValue?.includes(filterValue)),
+    autoRemove: (val: any) => testFalsy(val),
+    resolveFilterValue: (val: any) => String(val),
+    resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
+  }),
+  2,
+)
 
 /**
  * Keeps rows whose stringified column value includes the filter text.
@@ -134,7 +136,7 @@ export const filterFn_includesStringSensitive =
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_includesString = /* @__PURE__ */ tagStringFilterFn(
+export const filterFn_includesString = /* @__PURE__ */ tagFilterFn(
   /* @__PURE__ */ constructFilterFn({
     filter: (dataValue, filterValue) =>
       Boolean(dataValue?.includes(filterValue)),
@@ -143,7 +145,7 @@ export const filterFn_includesString = /* @__PURE__ */ tagStringFilterFn(
     resolveDataValue: (val: any) =>
       val == null ? undefined : String(val).toLowerCase(),
   }),
-  false,
+  1,
 )
 
 /**
@@ -152,26 +154,30 @@ export const filterFn_includesString = /* @__PURE__ */ tagStringFilterFn(
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_equalsString = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue) => dataValue === filterValue,
-  autoRemove: (val: any) => testFalsy(val),
-  resolveFilterValue: (val: any) => String(val).toLowerCase(),
-  resolveDataValue: (val: any) =>
-    val == null ? undefined : String(val).toLowerCase(),
-})
+export const filterFn_equalsString = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue, filterValue) => dataValue === filterValue,
+    autoRemove: (val: any) => testFalsy(val),
+    resolveFilterValue: (val: any) => String(val).toLowerCase(),
+    resolveDataValue: (val: any) =>
+      val == null ? undefined : String(val).toLowerCase(),
+  }),
+  6,
+)
 
 /**
  * Keeps rows whose stringified column value exactly equals the filter text.
  *
  * Matching is case-sensitive and empty filter values are auto-removed.
  */
-export const filterFn_equalsStringSensitive = /* @__PURE__ */ constructFilterFn(
-  {
+export const filterFn_equalsStringSensitive = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
     filter: (dataValue, filterValue) => dataValue === filterValue,
     autoRemove: (val: any) => testFalsy(val),
     resolveFilterValue: (val: any) => String(val),
     resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
-  },
+  }),
+  7,
 )
 
 /**
@@ -312,42 +318,45 @@ export const filterFn_betweenInclusive = /* @__PURE__ */ constructFilterFn({
  * range: non-numeric row values (`null`, `undefined`, strings, booleans)
  * never match.
  */
-export const filterFn_inNumberRange = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue: number, filterValue: [number, number]) => {
-    // Guard against non-numeric values: JavaScript's loose relational
-    // coercion would otherwise let values such as `null`, `''` and booleans
-    // slip into a numeric range (`null >= 0 && null <= 20` is true)
-    if (typeof dataValue !== 'number' || Number.isNaN(dataValue)) {
-      return false
-    }
-    const [min, max] = filterValue
-    return dataValue >= min && dataValue <= max
-  },
-  resolveFilterValue: (val: [any, any]) => {
-    const [unsafeMin, unsafeMax] = val
+export const filterFn_inNumberRange = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue: number, filterValue: [number, number]) => {
+      // Guard against non-numeric values: JavaScript's loose relational
+      // coercion would otherwise let values such as `null`, `''` and booleans
+      // slip into a numeric range (`null >= 0 && null <= 20` is true)
+      if (typeof dataValue !== 'number' || Number.isNaN(dataValue)) {
+        return false
+      }
+      const [min, max] = filterValue
+      return dataValue >= min && dataValue <= max
+    },
+    resolveFilterValue: (val: [any, any]) => {
+      const [unsafeMin, unsafeMax] = val
 
-    const parsedMin =
-      typeof unsafeMin !== 'number' ? parseFloat(unsafeMin) : unsafeMin
-    const parsedMax =
-      typeof unsafeMax !== 'number' ? parseFloat(unsafeMax) : unsafeMax
+      const parsedMin =
+        typeof unsafeMin !== 'number' ? parseFloat(unsafeMin) : unsafeMin
+      const parsedMax =
+        typeof unsafeMax !== 'number' ? parseFloat(unsafeMax) : unsafeMax
 
-    let min =
-      unsafeMin === null || Number.isNaN(parsedMin) ? -Infinity : parsedMin
-    let max =
-      unsafeMax === null || Number.isNaN(parsedMax) ? Infinity : parsedMax
+      let min =
+        unsafeMin === null || Number.isNaN(parsedMin) ? -Infinity : parsedMin
+      let max =
+        unsafeMax === null || Number.isNaN(parsedMax) ? Infinity : parsedMax
 
-    if (min > max) {
-      const temp = min
-      min = max
-      max = temp
-    }
+      if (min > max) {
+        const temp = min
+        min = max
+        max = temp
+      }
 
-    return [min, max] as const
-  },
-  autoRemove: (val: any) =>
-    testFalsy(val) ||
-    (Array.isArray(val) && testFalsy(val[0]) && testFalsy(val[1])),
-})
+      return [min, max] as const
+    },
+    autoRemove: (val: any) =>
+      testFalsy(val) ||
+      (Array.isArray(val) && testFalsy(val[0]) && testFalsy(val[1])),
+  }),
+  3,
+)
 
 // Date filters
 
@@ -391,17 +400,20 @@ export const filterFn_inDateRange = /* @__PURE__ */ constructFilterFn({
 /**
  * Keeps rows whose scalar column value equals at least one filter value.
  */
-export const filterFn_arrHas = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue: Array<unknown>) => {
-    for (let i = 0; i < filterValue.length; i++) {
-      if (dataValue === filterValue[i]) {
-        return true
+export const filterFn_arrHas = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue, filterValue: Array<unknown>) => {
+      for (let i = 0; i < filterValue.length; i++) {
+        if (dataValue === filterValue[i]) {
+          return true
+        }
       }
-    }
-    return false
-  },
-  autoRemove: (val: any) => testFalsy(val) || !val?.length,
-})
+      return false
+    },
+    autoRemove: (val: any) => testFalsy(val) || !val?.length,
+  }),
+  4,
+)
 
 /**
  * Keeps rows whose array or string column value includes at least one filter value.
@@ -441,18 +453,21 @@ export const filterFn_arrIncludesAll = /* @__PURE__ */ constructFilterFn({
 /**
  * Keeps rows whose array column value includes at least one filter value.
  */
-export const filterFn_arrIncludesSome = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue: Array<unknown>) => {
-    if (!Array.isArray(dataValue)) return false
-    for (let i = 0; i < filterValue.length; i++) {
-      if (dataValue.includes(filterValue[i])) {
-        return true
+export const filterFn_arrIncludesSome = /* @__PURE__ */ tagFilterFn(
+  /* @__PURE__ */ constructFilterFn({
+    filter: (dataValue, filterValue: Array<unknown>) => {
+      if (!Array.isArray(dataValue)) return false
+      for (let i = 0; i < filterValue.length; i++) {
+        if (dataValue.includes(filterValue[i])) {
+          return true
+        }
       }
-    }
-    return false
-  },
-  autoRemove: (val: any) => testFalsy(val) || !val?.length,
-})
+      return false
+    },
+    autoRemove: (val: any) => testFalsy(val) || !val?.length,
+  }),
+  8,
+)
 
 // Export
 

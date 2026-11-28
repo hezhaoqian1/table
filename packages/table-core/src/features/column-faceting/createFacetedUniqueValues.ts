@@ -1,6 +1,12 @@
 import { callMemoOrStaticFn, tableMemo } from '../../utils'
 import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
+  getPlainAccessorKey,
+  getRowProtoGetValue,
+  getTableColumnsVersion,
+  readRowPlainOrCachedValue,
+} from '../../core/internalCache'
+import {
   column_getFacetedRowModel,
   table_getGlobalFacetedRowModel,
 } from './columnFacetingFeature.utils'
@@ -60,6 +66,11 @@ export function createFacetedUniqueValues<
   }
 }
 
+function addFacetCount(map: Map<unknown, number>, value: unknown): void {
+  const prev = map.get(value)
+  map.set(value, prev === undefined ? 1 : prev + 1)
+}
+
 function _createFacetedUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData = any,
@@ -68,33 +79,85 @@ function _createFacetedUniqueValues<
   columnId: string,
   flatRows: Array<Row<TFeatures, TData>>,
 ): Map<any, number> {
+  const facetedUniqueValues = new Map<unknown, number>()
+  const rowCount = flatRows.length
+  if (!rowCount) return facetedUniqueValues
+
+  const columnsVersion = getTableColumnsVersion(table)
+  const protoGetValue = getRowProtoGetValue(table)
+
+  if (columnId !== '__global__') {
+    const column = table.getColumn(columnId)
+    if (!column?.accessorFn) return facetedUniqueValues
+
+    if (column.columnDef.getUniqueValues) {
+      for (let i = 0; i < rowCount; i++) {
+        const values = flatRows[i]!.getUniqueValues(columnId) as
+          | Array<unknown>
+          | undefined
+        if (!values) continue
+        for (let j = 0; j < values.length; j++) {
+          addFacetCount(facetedUniqueValues, values[j])
+        }
+      }
+      return facetedUniqueValues
+    }
+
+    const plainKey = getPlainAccessorKey(column)
+    for (let i = 0; i < rowCount; i++) {
+      const value = readRowPlainOrCachedValue(
+        flatRows[i]!,
+        columnId,
+        plainKey,
+        columnsVersion,
+        protoGetValue,
+      )
+      addFacetCount(facetedUniqueValues, value)
+    }
+    return facetedUniqueValues
+  }
+
   // The global context aggregates unique values across every column that
   // participates in global filtering
-  const columnIds =
-    columnId === '__global__'
-      ? table
-          .getAllLeafColumns()
-          .filter((column) => getCanGlobalFilter(column))
-          .map((column) => column.id)
-      : [columnId]
+  const leafColumns = table.getAllLeafColumns()
+  const cols: Array<{
+    readonly id: string
+    readonly plainKey: string | undefined
+    readonly hasCustomUnique: boolean
+  }> = []
+  for (let c = 0; c < leafColumns.length; c++) {
+    const col = leafColumns[c]!
+    if (col.accessorFn && getCanGlobalFilter(col)) {
+      cols.push({
+        id: col.id,
+        plainKey: getPlainAccessorKey(col),
+        hasCustomUnique: Boolean(col.columnDef.getUniqueValues),
+      })
+    }
+  }
 
-  const facetedUniqueValues = new Map<any, number>()
+  const colCount = cols.length
+  if (!colCount) return facetedUniqueValues
 
-  for (let i = 0; i < flatRows.length; i++) {
-    for (let c = 0; c < columnIds.length; c++) {
-      // the declared return type is Array, but rows return undefined for
-      // columns without an accessor (e.g. display columns)
-      const values = flatRows[i]!.getUniqueValues(columnIds[c]!) as
-        Array<unknown> | undefined
-      if (!values) continue
-
-      for (let j = 0; j < values.length; j++) {
-        const value = values[j]
-        const previousValue = facetedUniqueValues.get(value)
-        facetedUniqueValues.set(
-          value,
-          previousValue === undefined ? 1 : previousValue + 1,
+  for (let i = 0; i < rowCount; i++) {
+    const row = flatRows[i]!
+    for (let c = 0; c < colCount; c++) {
+      const col = cols[c]!
+      if (col.hasCustomUnique) {
+        const values = row.getUniqueValues(col.id) as Array<unknown> | undefined
+        if (!values) continue
+        for (let j = 0; j < values.length; j++) {
+          addFacetCount(facetedUniqueValues, values[j])
+        }
+      } else {
+        const value = readRowPlainOrCachedValue(
+          row,
+          col.id,
+          col.plainKey,
+          columnsVersion,
+          protoGetValue,
         )
+        addFacetCount(facetedUniqueValues, value)
       }
     }
   }

@@ -1,11 +1,11 @@
-# Milestone Brief — PR-7a (`row-selection`) Landed: `10.98×` Faster 100k Bulk Selection, `-77.8%` Heap (`2026-11-29 05:18 +08:00`)
+# Milestone Brief — PR-5 (`column-faceting` + `column-filtering`) Landed: `8–9×` Faster, `-93% ~ -99%` Heap (`2026-11-29 05:58 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（用户已确认收尾）。当前全量根包 **`27.72 kB / 30 kB`（余量 `2.28 kB`）**，全仓 **69/69 Vitest `1,526/1,526` 通过（0 个 `expected fail`）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`28.66 kB / 30 kB`（余量 `1.34 kB`）**，全仓 **70/70 Vitest `1,531/1,531` 通过（0 个 `expected fail`）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-2561`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 23 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 25 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -29,13 +29,19 @@
 20. `79647678` — **PR-3a (`row-pinning`, ZERO `it.fails`!)**: `fix(table-core): fix row-pinning memo deps, O(N+P) unpaginated pinning, and flip all 10 fuzz it.fails` (`APPROVE`, `26.69 kB / 30 kB`, 69/69 Vitest `1,512/1,512`, 100k `row_pinning_unpaginated_keep_false` `156.6 ms -> 34.4 ms`).
 21. `7203f25a` — **PR-3b (`column-pinning` + `column-visibility`)**: `fix(table-core): fix partial initialState.columnPinning crash, stale defaultColumn memos, and O(P) wide-table pinning` (`APPROVE`, `26.92 kB / 30 kB`, 69/69 Vitest `1,518/1,518`, 100k `pinning_wide_50col` `31.21 ms / 18.54 MB -> 10.14 ms / 10.04 MB`).
 22. `fa40cc04` — **PR-4b Scope 1 (Zero-Regression Sort Heap & GC Diet)**: `perf(table-core): make flat sorted flatRows lazy and add bounded 256-cap lowerCache for CI string sorts` (`APPROVE`, `27.06 kB / 30 kB`, 69/69 Vitest `1,521/1,521`, 100k `sort_multi_alphanumeric_cold` heap `44.3 MB -> 5.77 MB`).
-23. **Commit 23 (PR-7a — `row-selection`: 100k Bulk Selection & Tree Subtree Selection)** — `perf(table-core): optimize 100k row selection, memoize tree subrow status, and fix parent-clone/stale-id bugs` (`APPROVE`):
-    - **Bug fixes**: Synchronized cloned parents across `rows` / pre-order `flatRows` / lazy `rowsById` in `selectRowsRecursively`; fixed stale-ID & `{ '0': false }` false positives in `table_getIsAllRowsSelected` while preserving 0 `enableRowSelection` predicate calls; passed `row` directly into `mutateRowIsSelected` (avoiding `table.getRow` & preserving lazy `filteredRowModel.rowsById`).
-    - **Performance & V8 traps eliminated**: Replaced per-row `row_getIsSomeSelected`/`row_getIsAllSubRowsSelected` memos (200k closures) with table-scoped `/* @__PURE__ */` WeakMap `subRowSelectionCache` (O(N) bottom-up tree sharing); hoisted `isNullProto = Object.getPrototypeOf(rowSelection) === null` (killing 100k `hasOwn` double lookups); eliminated V8 100k `for..in` `EnumCache` triggers; added `/* @__PURE__ */` `allSelectedRowModelMap` + lazy `flatRows`/`rowsById` in `selectRowsFn`.
-    - Verified: **`27.72 kB / 30 kB`** (`2.28 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn_text 249 B`, `aggFn 206 B`, **69/69 Vitest `1,526/1,526` passed (`0 expected fail`)**, `eslint ./src --max-warnings=0` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS;
-    - **100k Benchmarks (`--expose-gc`, `NODE_ENV=production`)**:
-      - `selection_wide_50col`: **`259.58 ms / 61.04 MB` (`main`) → `23.64 ms / 13.54 MB` (`10.98×` faster, `-77.8%` heap!)**;
-      - `tree_selection_subrows`: **`173.25 ms / 36.60 MB` (`main`) → `108.55 ms` (`min 56.27 ms`) `/ 19.97 MB` (`1.60–3.08×` faster, `-45.4%` heap!)**.
+23. `1abd5321` — **PR-7a (`row-selection`)**: `perf(table-core): optimize 100k row selection, memoize tree subrow status, and fix parent-clone/stale-id bugs` (`APPROVE`, `27.72 kB / 30 kB`, 69/69 Vitest `1,526/1,526`, 100k `selection_wide_50col` **`259.6 ms / 61.0 MB -> 23.64 ms / 13.54 MB` `10.98×` / `-77.8%` heap**).
+24. `249408fb` — `test(lab)`: Expanded 100k React 19 + TanStack Virtual Chromium E2E harness with bulk selection & multi-column faceted filter scenarios.
+25. **Commit 25 (PR-5 — `column-faceting` + `column-filtering` multi-column & tree leaf filtering)** — `perf(table-core): eliminate facet self-filter invalidation, wrapper allocs, and accelerate multi-column/tree filtering` (`APPROVE`):
+    - **Faceting**: Eliminated self-filter over-invalidation in `createFacetedRowModel` (`otherFiltersRev` with shallow array comparison + `manualFiltering` coherence + O(1) unfiltered-column facet reuse); hoisted plain-accessor reads in `createFacetedUniqueValues` (zero 100k `[val]` wrapper arrays & `_uniqueValuesCache` pollution) and `createFacetedMinMaxValues` (`typeof raw === 'number'` fast path).
+    - **Filtering & Trees**: Made `flatRows` & `rowsById` lazy in `filterRowsUtils` and `createFilteredRowModel`, skipped unchanged parent cloning (`sameRowArray`), replaced `constructRow` with monomorphic `cloneRowWithSubRows`, and compiled all 8 built-in column filter kinds (`1..8` incl. `inNumberRange`, `NaN`-safe `Set` for `arrHas`/`arrIncludesSome`, bounded 256-cap `lowerCache`).
+    - Verified: **`28.66 kB / 30 kB`** (`1.34 kB` headroom), `constructTable 5.46 kB`, `filterFn_includesString 232 B` (`-6 B`!), `sortFn_text 249 B`, `aggFn 206 B`, **70/70 Vitest `1,531/1,531` passed (`0 expected fail`)**, `eslint ./src --max-warnings=0` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS;
+    - **100k Benchmarks (`--expose-gc`, `NODE_ENV=production`, exact checksum parity)**:
+      - `facet_unique_and_minmax`: **`113.97 ms / 20.56 MB` (`main`) → `14.10 ms / 0.33 MB` (`8.08×` faster, `-98.4%` heap!)**
+      - `facet_self_filter_edit`: **`170.24 ms / 43.85 MB` (`main`) → `26.57 ms / 0.39 MB` (`6.41×` faster, `-99.1%` heap!)**
+      - `filter_multi_column`: **`442.28 ms / 63.42 MB` (`main`) → `49.72 ms / 4.34 MB` (`8.89×` faster, `-93.2%` heap!)**
+      - `filter_multi_column_incremental`: **`117.03 ms / 42.13 MB` (`main`) → `30.53 ms / 3.39 MB` (`3.83×` faster, `-92.0%` heap!)**
+      - `tree_subrows_filter_from_root`: **`208.69 ms / 50.20 MB` (`main`) → `41.86 ms / 4.34 MB` (`4.99×` faster, `-91.4%` heap!)**
+      - `tree_subrows_filter_from_leafs`: **`394.02 ms / 74.57 MB` (`main`) → `133.59 ms` (`min 98.8 ms`) (`2.95–3.99×` faster!)**
 
 ## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
 
