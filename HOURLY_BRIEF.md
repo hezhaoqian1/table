@@ -1,9 +1,9 @@
-# Milestone Brief — Commit 8 (PR-2b Global Search First-Filter Optimization) Landed (`2026-11-28 20:02 +08:00`)
+# Milestone Brief — Batch 1 On-Demand Split (`@tanstack/table-core/spreadsheet`) Landed (`2026-11-29 00:13 +08:00`)
 
-**Branch**: `ai-lab/table-core-perf` (synced to `github/ai-lab/table-core-perf` after every commit; zero force push, never push upstream)  
+**Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat, fresh per-task `DeepCoder`/`DeepInvestigator` (`inherit`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 8 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 12 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -13,14 +13,17 @@
 6. `6e67bffa` — `test(lab)`: 100k virtualized React 19 + TanStack Virtual Playwright E2E harness with 3-layer attribution (`APPROVE`).
 7. `0e074734` — PR-6 + Surprise Audit #3: Single-pass N-level Trie grouping + lazy leaf cloning + lazy `flatRows`/`rowsById` + monomorphic `evalSubtree` + all 6 Surprise Audit #3 fixes (`APPROVE`).
 8. `f29ad9c9` — PR-2b: First-keystroke global search optimization (allMatched `rowsById` reuse, lazy `rowsById`, bounded 256-cap `lowerCaches`, Section 9 25/25 tests, `APPROVE`, pushed to `github`).
-9. **Commit 9c (`566e84e9` — landed locally, pending GitHub token refresh to push)** — `refactor(table-core): use module-private tuples in selection, spanning, and resizing utils` (`APPROVE`):
-   - Only 3 utils files (`cellSelectionFeature.utils.ts`, `cellSpanningFeature.utils.ts`, `columnResizingFeature.utils.ts`, `+70/-102`);
-   - Verified: 68/68 Vitest (`1,470 passed | 10 expected fail`), `eslint ./src` 0 errors/0 warnings, `tsc` + `declaration-emit` 0 errors, `publint --strict` PASS, `size-limit` **`29.85 kB / 30 kB`** (`-100 B` vs `f29ad9c9`).
+9. `566e84e9` — Commit 9c: Module-private tuples in selection/spanning/resizing utils (`APPROVE`, `29.95 kB -> 29.85 kB`).
+10. `6312df26` — `docs(lab)`: Fine-grained on-demand bundle split breakdown in `HOURLY_BRIEF.md`.
+11. **Commit 11 (`fix(build)`)** — Normalize Windows path separators in `scripts/rewrite-table-core-dts.mjs` so `dist/types/{Table,Column}.d.ts` pass strict `skipLibCheck: false` consumers (`APPROVE`).
+12. **Commit 12 (Batch 1 On-Demand Split)** — `feat(table-core): split spreadsheet features into on-demand ./spreadsheet subpath export` (`APPROVE`):
+    - Moved runtime `cellSelectionFeature` & `cellSpanningFeature` out of root `src/index.ts` and `stockFeatures` into `@tanstack/table-core/spreadsheet` (`src/spreadsheet.ts`, `package.json` `exports["./spreadsheet"]`, `tsdown.config.ts`, `spreadsheetFeatures`);
+    - Preserved 100% of root TypeScript types (`TableFeatures`, `Cell`, `ColumnDef`, `Table`, `TableOptions`, `TableState`, `.types`) and updated 6 `table-core` tests, 3 skill docs, and new unit + `declaration-emit` tests.
 
-## 2. Verification & Bundle Size (100% Green — Hard 30 kB Cap Respected)
+## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
 
-- **Tests**: **68/68 Vitest files passed** — **1,470 passed | 10 expected fail (1,480 total)** (incl. `global-filtering-equivalence` **25/25**, `grouping-aggregation-equivalence` 29/29, `sorting-equivalence` 33/33, `pipeline-oracle-fuzz` 57/57); `eslint ./src` 0 errors/0 warnings; `tsc` + `declaration-emit` 0 errors; `publint --strict` PASS.
-- **`size-limit` (brotli-11)**: Full **`29.95 kB / 30 kB`** (`+70 B` vs `0e074734`, `50 B` remaining -> Commit 9 Brotli-11 headroom reduction immediately next!), `constructTable` **`5.43 kB / 6 kB`** (`+0 B`), `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`236 B / 300 B`**, `aggregationFn_sum` **`206 B / 300 B`**.
+- **Tests**: **69/69 `@tanstack/table-core` Vitest files passed** — **1,476 passed | 10 expected fail (1,486 total)** (incl. `spreadsheetEntry.test.ts` 6/6); **`@tanstack/react-table` 6/6 Vitest (`37/37`) + `test:types` PASS**; `eslint ./src` 0 errors/0 warnings; `tsc` + `declaration-emit` + consumer `Bundler`/`NodeNext` (`skipLibCheck: false`) 0 errors; `publint --strict` PASS; skill snippets 8/8 PASS.
+- **`size-limit` (minified + brotli-11)**: Full **`26.07 kB / 30 kB`** (**`-3.78 kB` vs `29.85 kB`**, **`3.93 kB` headroom!**), `constructTable` **`5.43 kB / 6 kB`** (`+0 B`), `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`236 B / 300 B`**, `aggregationFn_sum` **`206 B / 300 B`**.
 
 ## 3. 100k Node Microbenchmarks (`main` Baseline vs Commit 7 vs Commit 8 PR-2b)
 
@@ -110,8 +113,28 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k
 | **选项 D（零破坏推荐）：增量新增按需子路径 + 保留根入口兼容** | 新增 `/spreadsheet`、`/analytics`、`/row-models` 等按需子路径供懒加载；保留根入口 100% 向后兼容 + 合入已测无损的 9b/9a（不改公开 API） | **`29.00 kB`**（余量 1.00 kB，足够 PR-3 + PR-4b） | **100% 向后兼容**（零破坏任何框架适配器） |
 | **选项 E：电子表格 + OLAP 全拆** | 选项 A + 选项 B | **`20.95 kB`** | 破坏面最大，需批量迁移多框架适配器与测试 |
 
-### 当前状态
-- **工作区已清理提交**：`566e84e9`（Commit 9c）与本简报提交均已在本地完成（待本机刷新 GitHub token 后推送）；
-- **9b / 9a 暂停**：不硬压，等你从 A / B / C / D / E 中定夺拆分方式；
-- **只读深度审计 (`6e71c7a8`) 进行中**：排查 `main..HEAD` 的缓存失效、排序稳定性、非 ASCII 偏差、体积与比原版更慢的场景；
-- **PR-3（行/列固定 + 清零最后 10 个 `it.fails`，净体积 `-45..+75 B`）与 PR-4b Scope 1（零回退懒 `flatRows` + 低基数 256 上限 `lowerCache`，净体积 `~+65 B`）** 蓝图已完备，随时按决策推进。
+### 第一批按需拆出实测前后对比（`@tanstack/table-core/spreadsheet`，已提交，第二批等你看过后再动）
+| 目标入口 / 产物 | 拆前（`6312df26`） | 拆后（Batch 1） | 净变化 | 预算上限 |
+| --- | ---: | ---: | ---: | ---: |
+| `@tanstack/table-core (everything)` | `29.85 kB` | **`26.07 kB`** | **`-3.78 kB`**（余量 **`3.93 kB`**） | `30 kB` |
+| `constructTable (core features only)` | `5.43 kB` | **`5.43 kB`** | `+0 B` | `6 kB` |
+| `filterFn_includesString` | `238 B` | **`238 B`** | `+0 B` | `300 B` |
+| `sortFn_text` | `236 B` | **`236 B`** | `+0 B` | `300 B` |
+| `aggregationFn_sum` | `206 B` | **`206 B`** | `+0 B` | `300 B` |
+| `@tanstack/table-core/spreadsheet`（全量 `spreadsheetFeatures`） | — | **`5.45 kB`** (`19.99 kB` raw) | 独立按需加载 | — |
+| ├ 动态 `import('@tanstack/table-core/spreadsheet')` 异步 chunk | — | **`4.62 kB`** (`17.49 kB` raw) | 懒加载块 | — |
+| ├ 仅引 `cellSelectionFeature` | — | **`4.48 kB`**（`0` spanning 泄漏） | 独立摇树 | — |
+| └ 仅引 `cellSpanningFeature` | — | **`1.76 kB`**（`0` selection 泄漏） | 独立摇树 | — |
+
+### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患（下一步优先修复）
+1. **P1-1.1 原型/访问器绕过**：零插件调用 `column.getAggregationValue({ rows: customClassRows })` 在 `getCoreRowModel()` 之前会绕过 `CustomRow.prototype.getValue`；自定义插件 `assignRowPrototype` `getValue` 与 `initColumnInstanceData` 包装 `column.accessorFn` 也会被纯访问器快路径绕过。
+2. **P1-4.1 `O(1)` 聚合退化为 `O(N)`（比 `main` 慢 `40×–2,500×`）**：`count` / `first` / `last` 仍对 10 万行全扫 `checkPlainRows`（`2.60–2.82 ms` vs `<0.001 ms`）。
+3. **P1-4.2 `aggregationFn_unique` 漏标 `tagAggFn`**：被当成自定义聚合触发折叠分组全量克隆 10 万行叶节点（`154 ms` vs `13.4 ms`，慢于 `main` ~`125 ms`）。
+4. **P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项**：漏了 `globalFilterFn`、`getColumnCanGlobalFilter` 与 `groupedColumnMode`，切换后筛选行数缩水却未触发 `autoResetPageIndex` / `autoResetExpanded`。
+5. **P1-1.3 `grouped -> sorted` 聚合与排序次序矛盾**：克隆分组行丢弃 `_aggregationValuesCache` 后按排序后 `subRows` 重算 `first`/`last`/`unique`，导致分组显示次序倒置并与 `leafRows` 矛盾。
+6. **P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`**：`filtered -> sorted` 每次击键浪费 `+14 ms`，`tree -> sorted` `Object.assign` 耗 `120 ms`，`grouped -> sorted` 破坏全部 3 个懒属性（`464 ms` vs 分组 `32 ms`）。
+
+### 当前状态与节奏约束
+- **工作区已清空（0 未提交文件）**：严格保持小步快提，绝不攒 20 个以上未提交文件；
+- **第二批拆包暂停**：等用户看过第一批 `29.85 kB -> 26.07 kB`（`-3.78 kB`）数字后再决定是否需要第二批；
+- **立刻推进（3.93 kB 余量充足）**：先用 2 个小提交修掉上面 6 个真实 P1 缺陷（均带复现测试 + 过只读复审），再接 **PR-3（清零最后 10 个 `it.fails`）** 和 **PR-4b Scope 1 + 真实浏览器 E2E**。

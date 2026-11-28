@@ -4,8 +4,11 @@
 
 ## Setup
 
+<!-- skill-snippet:check -->
+
 ```ts
-import { cellSelectionFeature, tableFeatures } from '@tanstack/table-core'
+import { tableFeatures } from '@tanstack/table-core'
+import { cellSelectionFeature } from '@tanstack/table-core/spreadsheet'
 
 type Person = { id: string; name: string }
 export const features = tableFeatures({ cellSelectionFeature })

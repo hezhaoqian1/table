@@ -31,25 +31,25 @@ Pass `features` to the adapter's v9 table constructor. Define it statically outs
 
 V8 bundled all stock features. V9 exposes an API only when its feature is present in `tableFeatures({...})`.
 
-| Capability                  | V9 feature                |
-| --------------------------- | ------------------------- |
-| Aggregation                 | `rowAggregationFeature`   |
-| Cell selection              | `cellSelectionFeature`    |
-| Cell spanning               | `cellSpanningFeature`     |
-| Column faceting             | `columnFacetingFeature`   |
-| Column filtering            | `columnFilteringFeature`  |
-| Column ordering             | `columnOrderingFeature`   |
-| Column pinning              | `columnPinningFeature`    |
-| Column sizes and offsets    | `columnSizingFeature`     |
-| Column visibility           | `columnVisibilityFeature` |
-| Global filtering            | `globalFilteringFeature`  |
-| Grouping                    | `columnGroupingFeature`   |
-| Interactive column resizing | `columnResizingFeature`   |
-| Pagination                  | `rowPaginationFeature`    |
-| Row expansion               | `rowExpandingFeature`     |
-| Row pinning                 | `rowPinningFeature`       |
-| Row selection               | `rowSelectionFeature`     |
-| Sorting                     | `rowSortingFeature`       |
+| Capability                  | V9 feature                                                  |
+| --------------------------- | ----------------------------------------------------------- |
+| Aggregation                 | `rowAggregationFeature`                                     |
+| Cell selection              | `cellSelectionFeature` (`@tanstack/table-core/spreadsheet`) |
+| Cell spanning               | `cellSpanningFeature` (`@tanstack/table-core/spreadsheet`)  |
+| Column faceting             | `columnFacetingFeature`                                     |
+| Column filtering            | `columnFilteringFeature`                                    |
+| Column ordering             | `columnOrderingFeature`                                     |
+| Column pinning              | `columnPinningFeature`                                      |
+| Column sizes and offsets    | `columnSizingFeature`                                       |
+| Column visibility           | `columnVisibilityFeature`                                   |
+| Global filtering            | `globalFilteringFeature`                                    |
+| Grouping                    | `columnGroupingFeature`                                     |
+| Interactive column resizing | `columnResizingFeature`                                     |
+| Pagination                  | `rowPaginationFeature`                                      |
+| Row expansion               | `rowExpandingFeature`                                       |
+| Row pinning                 | `rowPinningFeature`                                         |
+| Row selection               | `rowSelectionFeature`                                       |
+| Sorting                     | `rowSortingFeature`                                         |
 
 The core row model and core table/row/column/header/cell behavior are automatic. `stockFeatures` restores a v8-like all-features surface, but use it as an audit shortcut rather than the default production recommendation.
 

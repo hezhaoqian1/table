@@ -7,7 +7,8 @@ Cell spanning is stateless and fully derived: a memoized table-level span index 
 <!-- skill-snippet:check -->
 
 ```ts
-import { cellSpanningFeature, tableFeatures } from '@tanstack/table-core'
+import { tableFeatures } from '@tanstack/table-core'
+import { cellSpanningFeature } from '@tanstack/table-core/spreadsheet'
 
 export const features = tableFeatures({ cellSpanningFeature })
 ```
