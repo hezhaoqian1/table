@@ -5,6 +5,7 @@ import {
   hasOwn,
   makeObjectMap,
 } from '../../utils'
+import { defineLazyProp, hasOwnCacheKey } from '../../core/internalCache'
 import type { RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -14,6 +15,58 @@ import type {
   RowSelectionState,
   ToggleSelectedOptions,
 } from './rowSelectionFeature.types'
+
+type SubRowSelectedState = boolean | 'some' | 'all'
+
+interface SubRowSelectionCacheEntry {
+  readonly rowSelection: RowSelectionState
+  readonly enableRowSelection: unknown
+  readonly isNullProto: boolean
+  readonly map: WeakMap<object, SubRowSelectedState>
+}
+
+interface AllSelectedRowModelEntry {
+  readonly rowModel: object
+  readonly isFlat: boolean
+}
+
+const subRowSelectionCache = /* @__PURE__ */ new WeakMap<
+  object,
+  SubRowSelectionCacheEntry
+>()
+
+const allSelectedRowModelMap = /* @__PURE__ */ new WeakMap<
+  RowSelectionState,
+  AllSelectedRowModelEntry
+>()
+
+function hasSelectedRow(
+  rowSelection: RowSelectionState | undefined,
+): boolean {
+  if (!rowSelection) return false
+  if (allSelectedRowModelMap.has(rowSelection)) return true
+  const isNullProto = Object.getPrototypeOf(rowSelection) === null
+  for (const id in rowSelection) {
+    if ((isNullProto || hasOwn(rowSelection, id)) && rowSelection[id]) {
+      return true
+    }
+  }
+  return false
+}
+
+function buildRowsById<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+): Record<string, Row<TFeatures, TData>> {
+  const map = makeObjectMap<Row<TFeatures, TData>>()
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    map[row.id] = row
+  }
+  return map
+}
 
 // State APIs
 
@@ -112,7 +165,7 @@ export function table_toggleAllRowsSelected<
   // @ts-ignore - _lastSelectedRowId is part of the RowSelection feature
   table._lastSelectedRowId = null
   table_setRowSelection(table, (old) => {
-    value =
+    const resolvedValue =
       typeof value !== 'undefined'
         ? value
         : !callMemoOrStaticFn(
@@ -121,29 +174,125 @@ export function table_toggleAllRowsSelected<
             table_getIsAllRowsSelected,
           )
 
-    if (opts?.deselectAll && !value) {
-      // deselectAll opt: clear the whole selection map instead of deleting ids one-by-one
-      return makeObjectMap<true>()
+    if (!resolvedValue) {
+      if (opts?.deselectAll) {
+        // deselectAll opt: clear the whole selection map instead of deleting ids one-by-one
+        return makeObjectMap<true>()
+      }
+
+      const enableRowSelection = table.options.enableRowSelection
+      if (enableRowSelection === false) {
+        return Object.assign(makeObjectMap<true>(), old)
+      }
+
+      const oldAllEntry = allSelectedRowModelMap.get(old)
+      if (oldAllEntry) {
+        const preGroupedRowModel = table.getPreGroupedRowModel()
+        if (
+          (enableRowSelection === true || enableRowSelection === undefined) &&
+          oldAllEntry.rowModel === preGroupedRowModel
+        ) {
+          return makeObjectMap<true>()
+        }
+      } else if (!hasOwnCacheKey(old)) {
+        return makeObjectMap<true>()
+      }
+
+      const enableRowSelectionFn =
+        typeof enableRowSelection === 'function'
+          ? enableRowSelection
+          : undefined
+      const preGroupedRowModel = table.getPreGroupedRowModel()
+      const rowsByIdDesc = Object.getOwnPropertyDescriptor(
+        preGroupedRowModel,
+        'rowsById',
+      )
+
+      if (rowsByIdDesc && !rowsByIdDesc.get) {
+        const rowsById = preGroupedRowModel.rowsById
+        const isNullProtoOld = Object.getPrototypeOf(old) === null
+        const isNullProtoById = Object.getPrototypeOf(rowsById) === null
+        const next = makeObjectMap<true>()
+        for (const id in old) {
+          if (!isNullProtoOld && !hasOwn(old, id)) continue
+          const row =
+            isNullProtoById || hasOwn(rowsById, id) ? rowsById[id] : undefined
+          if (!row || (enableRowSelectionFn && !enableRowSelectionFn(row))) {
+            next[id] = old[id]!
+          }
+        }
+        return next
+      }
+
+      const rowSelection = Object.assign(makeObjectMap<true>(), old)
+      const preGroupedFlatRows = preGroupedRowModel.flatRows
+      for (let i = 0; i < preGroupedFlatRows.length; i++) {
+        const row = preGroupedFlatRows[i]!
+        if (
+          row.id in rowSelection &&
+          (!enableRowSelectionFn || enableRowSelectionFn(row))
+        ) {
+          delete rowSelection[row.id]
+        }
+      }
+      return rowSelection
     }
 
-    const rowSelection = Object.assign(makeObjectMap<true>(), old)
-    const preGroupedFlatRows = table.getPreGroupedRowModel().flatRows
+    const enableRowSelection = table.options.enableRowSelection
+    if (enableRowSelection === false) {
+      return Object.assign(makeObjectMap<true>(), old)
+    }
+
+    const preGroupedRowModel = table.getPreGroupedRowModel()
+    const preGroupedFlatRows = preGroupedRowModel.flatRows
+    const len = preGroupedFlatRows.length
+    const enableSubRowSelection = table.options.enableSubRowSelection
 
     // We don't use `mutateRowIsSelected` here for performance reasons.
     // All of the rows are flat already, so it wouldn't be worth it
-    if (value) {
-      const subtreeCache = new Map<string, boolean>()
-      preGroupedFlatRows.forEach((row) => {
-        if (isRowSelectableInSelectAll(row, subtreeCache)) {
-          rowSelection[row.id] = true
+    if (
+      (enableRowSelection === true || enableRowSelection === undefined) &&
+      (enableSubRowSelection === true || enableSubRowSelection === undefined)
+    ) {
+      const oldAllEntry = allSelectedRowModelMap.get(old)
+      if (oldAllEntry && oldAllEntry.rowModel === preGroupedRowModel) {
+        const rowSelection = Object.assign(makeObjectMap<true>(), old)
+        allSelectedRowModelMap.set(rowSelection, oldAllEntry)
+        return rowSelection
+      }
+
+      const hasOldKeys = hasOwnCacheKey(old)
+      const rowSelection = hasOldKeys
+        ? Object.assign(makeObjectMap<true>(), old)
+        : makeObjectMap<true>()
+      let isFlat = preGroupedRowModel.rows.length === len
+      for (let i = 0; i < len; i++) {
+        const row = preGroupedFlatRows[i]!
+        rowSelection[row.id] = true
+        if (isFlat && row.subRows.length) {
+          isFlat = false
         }
-      })
-    } else {
-      preGroupedFlatRows.forEach((row) => {
-        if (row_getCanSelect(row)) {
-          delete rowSelection[row.id]
-        }
-      })
+      }
+      if (len > 0 && !hasOldKeys) {
+        allSelectedRowModelMap.set(rowSelection, {
+          rowModel: preGroupedRowModel,
+          isFlat,
+        })
+      }
+      return rowSelection
+    }
+
+    const rowSelection = Object.assign(makeObjectMap<true>(), old)
+    let subtreeCache: Map<string, boolean> | undefined
+    const needSubtreeCache = typeof enableSubRowSelection === 'function'
+    for (let i = 0; i < len; i++) {
+      const row = preGroupedFlatRows[i]!
+      if (needSubtreeCache && row.parentId !== undefined) {
+        subtreeCache ??= new Map<string, boolean>()
+      }
+      if (isRowSelectableInSelectAll(row, subtreeCache)) {
+        rowSelection[row.id] = true
+      }
     }
 
     return rowSelection
@@ -191,16 +340,10 @@ export function table_toggleAllPageRowsSelected<
       old,
     )
 
-    table.getRowModel().rows.forEach((row) => {
-      mutateRowIsSelected(
-        rowSelection,
-        row.id,
-        resolvedValue,
-        true,
-        table,
-        true,
-      )
-    })
+    const rows = table.getRowModel().rows
+    for (let i = 0; i < rows.length; i++) {
+      mutateRowIsSelected(rowSelection, rows[i]!, resolvedValue, true, true)
+    }
 
     return rowSelection
   })
@@ -359,29 +502,53 @@ export function table_getIsAllRowsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const preGroupedFlatRows = table.getFilteredRowModel().flatRows
-  const rowSelection = table.atoms.rowSelection?.get() ?? {}
+  const filteredRowModel = table.getFilteredRowModel()
+  const preGroupedFlatRows = filteredRowModel.flatRows
+  const rowSelection = table.atoms.rowSelection?.get()
 
-  let isAllRowsSelected = Boolean(
-    preGroupedFlatRows.length && Object.keys(rowSelection).length,
-  )
+  if (!preGroupedFlatRows.length || !rowSelection) {
+    return false
+  }
 
-  if (isAllRowsSelected) {
-    // The cheap map lookup runs first so already-selected rows skip the
-    // capability checks entirely
-    const subtreeCache = new Map<string, boolean>()
-    if (
-      preGroupedFlatRows.some(
-        (row) =>
-          !isRowSelected(row, rowSelection) &&
-          isRowSelectableInSelectAll(row, subtreeCache),
-      )
-    ) {
-      isAllRowsSelected = false
+  const enableRowSelection = table.options.enableRowSelection
+  if (enableRowSelection === false) {
+    return false
+  }
+
+  const enableSubRowSelection = table.options.enableSubRowSelection
+  if (
+    (enableRowSelection === true || enableRowSelection === undefined) &&
+    (enableSubRowSelection === true || enableSubRowSelection === undefined) &&
+    allSelectedRowModelMap.get(rowSelection)?.rowModel === filteredRowModel
+  ) {
+    return true
+  }
+
+  // The cheap map lookup runs first so already-selected rows skip the
+  // capability checks entirely
+  const isNullProto = Object.getPrototypeOf(rowSelection) === null
+  const needSubtreeCache = typeof enableSubRowSelection === 'function'
+  let subtreeCache: Map<string, boolean> | undefined
+  let sawSelectedRow = false
+
+  for (let i = 0; i < preGroupedFlatRows.length; i++) {
+    const row = preGroupedFlatRows[i]!
+    const isSelected = isNullProto
+      ? Boolean(rowSelection[row.id])
+      : isRowSelected(row, rowSelection)
+    if (isSelected) {
+      sawSelectedRow = true
+    } else {
+      if (needSubtreeCache && row.parentId !== undefined) {
+        subtreeCache ??= new Map<string, boolean>()
+      }
+      if (isRowSelectableInSelectAll(row, subtreeCache)) {
+        return false
+      }
     }
   }
 
-  return isAllRowsSelected
+  return sawSelectedRow
 }
 
 /**
@@ -399,9 +566,31 @@ export function table_getIsAllPageRowsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const paginationFlatRows = table.getPaginatedRowModel().flatRows
-  const rowSelection = table.atoms.rowSelection?.get() ?? {}
-  const subtreeCache = new Map<string, boolean>()
+  const paginatedRowModel = table.getPaginatedRowModel()
+  const paginationFlatRows = paginatedRowModel.flatRows
+  const rowSelection = table.atoms.rowSelection?.get()
+
+  if (!paginationFlatRows.length || !rowSelection) {
+    return false
+  }
+
+  const enableRowSelection = table.options.enableRowSelection
+  if (enableRowSelection === false) {
+    return false
+  }
+
+  const enableSubRowSelection = table.options.enableSubRowSelection
+  if (
+    (enableRowSelection === true || enableRowSelection === undefined) &&
+    (enableSubRowSelection === true || enableSubRowSelection === undefined) &&
+    allSelectedRowModelMap.get(rowSelection)?.rowModel === paginatedRowModel
+  ) {
+    return true
+  }
+
+  const isNullProto = Object.getPrototypeOf(rowSelection) === null
+  const needSubtreeCache = typeof enableSubRowSelection === 'function'
+  let subtreeCache: Map<string, boolean> | undefined
 
   // Single pass, cheap map lookup first: an unselected row only matters if
   // select-all could have reached it, and once one selected eligible row is
@@ -409,15 +598,23 @@ export function table_getIsAllPageRowsSelected<
   let sawSelectableRow = false
   for (let i = 0; i < paginationFlatRows.length; i++) {
     const row = paginationFlatRows[i]!
-    if (!isRowSelected(row, rowSelection)) {
+    const isSelected = isNullProto
+      ? Boolean(rowSelection[row.id])
+      : isRowSelected(row, rowSelection)
+    if (!isSelected) {
+      if (needSubtreeCache && row.parentId !== undefined) {
+        subtreeCache ??= new Map<string, boolean>()
+      }
       if (isRowSelectableInSelectAll(row, subtreeCache)) {
         return false
       }
-    } else if (
-      !sawSelectableRow &&
-      isRowSelectableInSelectAll(row, subtreeCache)
-    ) {
-      sawSelectableRow = true
+    } else if (!sawSelectableRow) {
+      if (needSubtreeCache && row.parentId !== undefined) {
+        subtreeCache ??= new Map<string, boolean>()
+      }
+      if (isRowSelectableInSelectAll(row, subtreeCache)) {
+        sawSelectableRow = true
+      }
     }
   }
 
@@ -438,10 +635,7 @@ export function table_getIsSomeRowsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return (
-    callMemoOrStaticFn(table, 'getSelectedRowIds', table_getSelectedRowIds)
-      .length > 0
-  )
+  return hasSelectedRow(table.atoms.rowSelection?.get())
 }
 
 /**
@@ -456,14 +650,40 @@ export function table_getIsSomePageRowsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table
-    .getPaginatedRowModel()
-    .flatRows.filter((row) => row_getCanSelect(row))
-    .some(
-      (row) =>
-        row_getIsSelected(row) ||
-        callMemoOrStaticFn(row, 'getIsSomeSelected', row_getIsSomeSelected),
-    )
+  const enableRowSelection = table.options.enableRowSelection
+  if (enableRowSelection === false) {
+    return false
+  }
+
+  const enableRowSelectionFn =
+    typeof enableRowSelection === 'function' ? enableRowSelection : undefined
+  const rowSelection = table.atoms.rowSelection?.get()
+
+  if (!rowSelection && !enableRowSelectionFn) {
+    return false
+  }
+
+  const paginationFlatRows = table.getPaginatedRowModel().flatRows
+  const isNullProto =
+    rowSelection !== undefined && Object.getPrototypeOf(rowSelection) === null
+
+  for (let i = 0; i < paginationFlatRows.length; i++) {
+    const row = paginationFlatRows[i]!
+    if (enableRowSelectionFn && !enableRowSelectionFn(row)) {
+      continue
+    }
+    if (
+      rowSelection &&
+      ((isNullProto
+        ? Boolean(rowSelection[row.id])
+        : isRowSelected(row, rowSelection)) ||
+        (row.subRows.length > 0 && isSubRowSelected(row) === 'some'))
+    ) {
+      return true
+    }
+  }
+
+  return false
 }
 
 /**
@@ -538,19 +758,22 @@ export function row_toggleSelected<
   const isSelected = row_getIsSelected(row)
 
   table_setRowSelection(row.table, (old) => {
-    value = typeof value !== 'undefined' ? value : !isSelected
+    const resolvedValue = typeof value !== 'undefined' ? value : !isSelected
+    const canMultiSelect = row_getCanMultiSelect(row)
 
-    const rowSelection = Object.assign(makeObjectMap<true>(), old)
+    const rowSelection =
+      resolvedValue && !canMultiSelect
+        ? makeObjectMap<true>()
+        : Object.assign(makeObjectMap<true>(), old)
 
     mutateRowIsSelected(
       rowSelection,
-      row.id,
-      value,
-      (opts?.selectChildren ?? true) && row_getCanMultiSelect(row),
-      row.table,
+      row,
+      resolvedValue,
+      (opts?.selectChildren ?? true) && canMultiSelect,
     )
 
-    if (!value && opts?.deselectParents) {
+    if (!resolvedValue && opts?.deselectParents) {
       pruneAncestorRowIds(rowSelection, row)
     }
 
@@ -572,8 +795,8 @@ export function row_getIsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
-  const rowSelection = row.table.atoms.rowSelection?.get() ?? {}
-  return isRowSelected(row, rowSelection)
+  const rowSelection = row.table.atoms.rowSelection?.get()
+  return rowSelection ? isRowSelected(row, rowSelection) : false
 }
 
 /**
@@ -783,13 +1006,7 @@ function selectRowRange<TFeatures extends TableFeatures, TData extends RowData>(
       if (!row_getCanSelect(rangeRow) || !row_getCanMultiSelect(rangeRow)) {
         continue
       }
-      mutateRowIsSelected(
-        rowSelection,
-        rangeRow.id,
-        value,
-        includeChildren,
-        table,
-      )
+      mutateRowIsSelected(rowSelection, rangeRow, value, includeChildren)
       if (!value && opts?.deselectParents) {
         pruneAncestorRowIds(rowSelection, rangeRow)
       }
@@ -806,36 +1023,37 @@ function mutateRowIsSelected<
   TData extends RowData,
 >(
   rowSelection: RowSelectionState,
-  rowId: string,
+  row: Row<TFeatures, TData>,
   value: boolean,
   includeChildren: boolean,
-  table: Table_Internal<TFeatures, TData>,
   respectCanSelectOnDeselect?: boolean,
 ): void {
-  const row = table.getRow(rowId, true)
-
   if (value) {
     if (!row_getCanMultiSelect(row)) {
-      Object.keys(rowSelection).forEach((key) => delete rowSelection[key])
+      for (const key in rowSelection) {
+        if (hasOwn(rowSelection, key)) {
+          delete rowSelection[key]
+        }
+      }
     }
     if (row_getCanSelect(row)) {
-      rowSelection[rowId] = true
+      rowSelection[row.id] = true
     }
   } else if (!respectCanSelectOnDeselect || row_getCanSelect(row)) {
-    delete rowSelection[rowId]
+    delete rowSelection[row.id]
   }
 
   if (includeChildren && row.subRows.length && row_getCanSelectSubRows(row)) {
-    row.subRows.forEach((r) =>
+    const subRows = row.subRows
+    for (let i = 0; i < subRows.length; i++) {
       mutateRowIsSelected(
         rowSelection,
-        r.id,
+        subRows[i]!,
         value,
         includeChildren,
-        table,
         respectCanSelectOnDeselect,
-      ),
-    )
+      )
+    }
   }
 }
 
@@ -850,18 +1068,29 @@ function mutateRowIsSelected<
 function isRowSelectableInSelectAll<
   TFeatures extends TableFeatures,
   TData extends RowData,
->(row: Row<TFeatures, TData>, subtreeCache: Map<string, boolean>): boolean {
+>(
+  row: Row<TFeatures, TData>,
+  subtreeCache: Map<string, boolean> | undefined,
+): boolean {
   if (!row_getCanSelect(row)) return false
 
   const table = row.table
+  const enableSubRowSelection = table.options.enableSubRowSelection
   // Fast path: the default `true` means every selectable row is reachable
-  if (table.options.enableSubRowSelection === true) return true
+  if (enableSubRowSelection === true || enableSubRowSelection === undefined) {
+    return true
+  }
 
   const parentId = row.parentId
   if (parentId === undefined) return true
 
-  const cached = subtreeCache.get(parentId)
-  if (cached !== undefined) return cached
+  // Boolean `false` blocks every sub-row without walking ancestor chains
+  if (enableSubRowSelection === false) return false
+
+  if (subtreeCache) {
+    const cached = subtreeCache.get(parentId)
+    if (cached !== undefined) return cached
+  }
 
   // Walk uncached ancestors upward, then record the shared verdict for every
   // id visited. A blocked ancestor blocks its whole subtree.
@@ -870,21 +1099,26 @@ function isRowSelectableInSelectAll<
   let selectable = true
   let currentId: string | undefined = parentId
   while (currentId !== undefined) {
-    const known = subtreeCache.get(currentId)
+    const known = subtreeCache?.get(currentId)
     if (known !== undefined) {
       selectable = known
       break
     }
     visited.push(currentId)
-    const parent: Row<TFeatures, TData> =
-      rowsById[currentId] ?? table.getRow(currentId, true)
-    if (!row_getCanSelectSubRows(parent)) {
+    const parent: Row<TFeatures, TData> = hasOwn(rowsById, currentId)
+      ? rowsById[currentId]!
+      : table.getRow(currentId, true)
+    if (!enableSubRowSelection(parent)) {
       selectable = false
       break
     }
     currentId = parent.parentId
   }
-  visited.forEach((id) => subtreeCache.set(id, selectable))
+  if (subtreeCache) {
+    for (let i = 0; i < visited.length; i++) {
+      subtreeCache.set(visited[i]!, selectable)
+    }
+  }
   return selectable
 }
 
@@ -912,18 +1146,20 @@ function selectRowsRecursively<
 >(
   rows: Array<Row<TFeatures, TData>>,
   rowSelection: RowSelectionState,
+  isNullProto: boolean,
   selectedFlatRows: Array<Row<TFeatures, TData>>,
-  selectedRowsById: Record<string, Row<TFeatures, TData>>,
+  startIndex = 0,
+  result: Array<Row<TFeatures, TData>> = [],
 ): Array<Row<TFeatures, TData>> {
-  const result: Array<Row<TFeatures, TData>> = []
-
-  for (let i = 0; i < rows.length; i++) {
+  for (let i = startIndex; i < rows.length; i++) {
     const row = rows[i]!
-    const isSelected = isRowSelected(row, rowSelection)
+    const isSelected = isNullProto
+      ? Boolean(rowSelection[row.id])
+      : isRowSelected(row, rowSelection)
+    const flatIdx = selectedFlatRows.length
 
     if (isSelected) {
       selectedFlatRows.push(row)
-      selectedRowsById[row.id] = row
     }
 
     if (row.subRows.length) {
@@ -932,15 +1168,18 @@ function selectRowsRecursively<
       const newSubRows = selectRowsRecursively(
         row.subRows,
         rowSelection,
+        isNullProto,
         selectedFlatRows,
-        selectedRowsById,
       )
 
       if (isSelected) {
         // Preserve prototype chain so methods like getValue() remain accessible
-        const cloned = Object.create(Object.getPrototypeOf(row))
+        const cloned = Object.create(
+          Object.getPrototypeOf(row),
+        ) as Row<TFeatures, TData>
         copyInstancePropertiesWithoutMemos(cloned, row)
         cloned.subRows = newSubRows
+        selectedFlatRows[flatIdx] = cloned
         result.push(cloned)
       }
     } else if (isSelected) {
@@ -969,20 +1208,60 @@ export function selectRowsFn<
   rowModel: RowModel<TFeatures, TData>,
   table: Table_Internal<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
-  const newSelectedFlatRows: Array<Row<TFeatures, TData>> = []
-  const newSelectedRowsById = makeObjectMap<Row<TFeatures, TData>>()
-  const rowSelection = table.atoms.rowSelection?.get() ?? {}
-
-  return {
-    rows: selectRowsRecursively(
-      rowModel.rows,
-      rowSelection,
-      newSelectedFlatRows,
-      newSelectedRowsById,
-    ),
-    flatRows: newSelectedFlatRows,
-    rowsById: newSelectedRowsById,
+  const rowSelection = table.atoms.rowSelection?.get()
+  if (!rowSelection) {
+    return {
+      rows: [],
+      flatRows: [],
+      rowsById: makeObjectMap(),
+    }
   }
+
+  const allEntry = allSelectedRowModelMap.get(rowSelection)
+  if (allEntry && allEntry.rowModel === rowModel && allEntry.isFlat) {
+    const selectedRows = rowModel.rows.slice()
+    const out = { rows: selectedRows } as RowModel<TFeatures, TData>
+    defineLazyProp(out, 'flatRows', () => selectedRows.slice())
+    defineLazyProp(out, 'rowsById', () => rowModel.rowsById)
+    return out
+  }
+
+  const rows = rowModel.rows
+  const len = rows.length
+  const isNullProto = Object.getPrototypeOf(rowSelection) === null
+  const selectedRows: Array<Row<TFeatures, TData>> = []
+
+  for (let i = 0; i < len; i++) {
+    const row = rows[i]!
+    if (row.subRows.length) {
+      const selectedFlatRows = selectedRows.slice()
+      selectRowsRecursively(
+        rows,
+        rowSelection,
+        isNullProto,
+        selectedFlatRows,
+        i,
+        selectedRows,
+      )
+      const out = {
+        rows: selectedRows,
+        flatRows: selectedFlatRows,
+      } as RowModel<TFeatures, TData>
+      defineLazyProp(out, 'rowsById', () => buildRowsById(selectedFlatRows))
+      return out
+    }
+    const isSelected = isNullProto
+      ? Boolean(rowSelection[row.id])
+      : isRowSelected(row, rowSelection)
+    if (isSelected) {
+      selectedRows.push(row)
+    }
+  }
+
+  const out = { rows: selectedRows } as RowModel<TFeatures, TData>
+  defineLazyProp(out, 'flatRows', () => selectedRows.slice())
+  defineLazyProp(out, 'rowsById', () => buildRowsById(selectedRows))
+  return out
 }
 
 /**
@@ -997,7 +1276,87 @@ export function isRowSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, rowSelection: RowSelectionState): boolean {
-  return !!(hasOwn(rowSelection, row.id) && rowSelection[row.id])
+  return !!(
+    rowSelection[row.id] &&
+    (Object.getPrototypeOf(rowSelection) === null ||
+      hasOwn(rowSelection, row.id))
+  )
+}
+
+function isSubRowSelectedImpl<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  row: Row<TFeatures, TData>,
+  rowSelection: RowSelectionState,
+  isNullProto: boolean,
+  enableRowSelectionFn: ((row: Row<TFeatures, TData>) => boolean) | undefined,
+  statusMap: WeakMap<object, SubRowSelectedState>,
+): SubRowSelectedState {
+  const subRows = row.subRows
+  const len = subRows.length
+  if (!len) return false
+
+  const cached = statusMap.get(subRows)
+  if (cached !== undefined) return cached
+
+  let someSelected = false
+  let allChildrenSelected = true
+  let someSelectable = false
+
+  for (let i = 0; i < len; i++) {
+    const subRow = subRows[i]!
+
+    // Bail out early if we know both of these
+    if (someSelected && !allChildrenSelected) {
+      break
+    }
+
+    if (!enableRowSelectionFn || enableRowSelectionFn(subRow)) {
+      someSelectable = true
+      const isSelected = isNullProto
+        ? Boolean(rowSelection[subRow.id])
+        : isRowSelected(subRow, rowSelection)
+      if (isSelected) {
+        someSelected = true
+      } else {
+        allChildrenSelected = false
+      }
+    }
+
+    // Check row selection of nested subrows
+    if (subRow.subRows.length) {
+      const subRowChildrenSelected = isSubRowSelectedImpl(
+        subRow,
+        rowSelection,
+        isNullProto,
+        enableRowSelectionFn,
+        statusMap,
+      )
+      if (subRowChildrenSelected === 'all') {
+        someSelected = true
+        someSelectable = true
+      } else if (subRowChildrenSelected === 'some') {
+        someSelected = true
+        allChildrenSelected = false
+        someSelectable = true
+      } else {
+        allChildrenSelected = false
+      }
+    }
+  }
+
+  // A row with no selectable descendants can never be in a selected state
+  const result: SubRowSelectedState = !someSelectable
+    ? false
+    : allChildrenSelected
+      ? 'all'
+      : someSelected
+        ? 'some'
+        : false
+
+  statusMap.set(subRows, result)
+  return result
 }
 
 /**
@@ -1016,47 +1375,36 @@ export function isSubRowSelected<
 >(row: Row<TFeatures, TData>): boolean | 'some' | 'all' {
   if (!row.subRows.length) return false
 
-  const rowSelection = row.table.atoms.rowSelection?.get() ?? {}
+  const table = row.table
+  const enableRowSelection = table.options.enableRowSelection
+  if (enableRowSelection === false) return false
 
-  let someSelected = false
-  let allChildrenSelected = true
-  let someSelectable = false
+  const rowSelection = table.atoms.rowSelection?.get()
+  if (!rowSelection) return false
 
-  for (let i = 0; i < row.subRows.length; i++) {
-    const subRow = row.subRows[i]!
-
-    // Bail out early if we know both of these
-    if (someSelected && !allChildrenSelected) {
-      break
+  let entry = subRowSelectionCache.get(table)
+  if (
+    !entry ||
+    entry.rowSelection !== rowSelection ||
+    entry.enableRowSelection !== enableRowSelection
+  ) {
+    entry = {
+      rowSelection,
+      enableRowSelection,
+      isNullProto: Object.getPrototypeOf(rowSelection) === null,
+      map: new WeakMap<object, SubRowSelectedState>(),
     }
-
-    if (row_getCanSelect(subRow)) {
-      someSelectable = true
-      if (isRowSelected(subRow, rowSelection)) {
-        someSelected = true
-      } else {
-        allChildrenSelected = false
-      }
-    }
-
-    // Check row selection of nested subrows
-    if (subRow.subRows.length) {
-      const subRowChildrenSelected = isSubRowSelected(subRow)
-      if (subRowChildrenSelected === 'all') {
-        someSelected = true
-        someSelectable = true
-      } else if (subRowChildrenSelected === 'some') {
-        someSelected = true
-        allChildrenSelected = false
-        someSelectable = true
-      } else {
-        allChildrenSelected = false
-      }
-    }
+    subRowSelectionCache.set(table, entry)
   }
 
-  // A row with no selectable descendants can never be in a selected state
-  if (!someSelectable) return false
+  const enableRowSelectionFn =
+    typeof enableRowSelection === 'function' ? enableRowSelection : undefined
 
-  return allChildrenSelected ? 'all' : someSelected ? 'some' : false
+  return isSubRowSelectedImpl(
+    row,
+    rowSelection,
+    entry.isNullProto,
+    enableRowSelectionFn,
+    entry.map,
+  )
 }

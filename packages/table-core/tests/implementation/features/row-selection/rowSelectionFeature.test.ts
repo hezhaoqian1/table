@@ -900,4 +900,510 @@ describe('rowSelectionFeature', () => {
       expect(groupedSelected.rows[0]!.id).toBe('status:single')
     })
   })
+
+  describe('bulk selection correctness, cache coherence, and lazy row models', () => {
+    const filteredFeatures = testFeatures({
+      columnFilteringFeature,
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      rowSelectionFeature,
+    })
+
+    it('keeps selectRowsFn rows, flatRows, and rowsById synchronized on cloned parents and preserves lazy descriptors', () => {
+      // 1. Nested tree: partially selected children & grandchildren
+      const treeData = generateTestData(2, 2, 2)
+      const treeTable = constructTable<typeof features, Person>({
+        features,
+        data: treeData,
+        columns: generateColumnDefs(treeData),
+        getSubRows: (row) => row.subRows,
+        initialState: {
+          rowSelection: {
+            '0': true,
+            '0.0': true,
+            '0.0.1': true,
+          },
+        },
+      })
+
+      const coreModel = treeTable.getCoreRowModel()
+      const selectedTree = treeTable.getSelectedRowModel()
+
+      // rowsById must stay lazy until first accessed
+      expect(
+        typeof Object.getOwnPropertyDescriptor(selectedTree, 'rowsById')?.get,
+      ).toBe('function')
+      expect(Object.keys(selectedTree)).toEqual([
+        'rows',
+        'flatRows',
+        'rowsById',
+      ])
+
+      const clonedRoot = selectedTree.rows[0]!
+      const clonedChild = clonedRoot.subRows[0]!
+      const selectedLeaf = clonedChild.subRows[0]!
+
+      // Pre-order DFS flatRows and rowsById must reference the cloned parents
+      expect(selectedTree.flatRows.map((row) => row.id)).toEqual([
+        '0',
+        '0.0',
+        '0.0.1',
+      ])
+      expect(selectedTree.flatRows[0] === clonedRoot).toBe(true)
+      expect(selectedTree.flatRows[1] === clonedChild).toBe(true)
+      expect(selectedTree.flatRows[2] === selectedLeaf).toBe(true)
+
+      expect(selectedTree.rowsById['0'] === clonedRoot).toBe(true)
+      expect(selectedTree.rowsById['0.0'] === clonedChild).toBe(true)
+      expect(selectedTree.rowsById['0.0.1'] === selectedLeaf).toBe(true)
+      expect(Object.getPrototypeOf(selectedTree.rowsById)).toBeNull()
+
+      // Cloned parents only contain selected children; core rows remain unmutated
+      expect(clonedRoot.subRows.map((row) => row.id)).toEqual(['0.0'])
+      expect(clonedChild.subRows.map((row) => row.id)).toEqual(['0.0.1'])
+      expect(clonedRoot !== coreModel.rows[0]).toBe(true)
+      expect(coreModel.rows[0]!.subRows.map((row) => row.id)).toEqual([
+        '0.0',
+        '0.1',
+      ])
+      expect(
+        coreModel.rows[0]!.subRows[0]!.subRows.map((row) => row.id),
+      ).toEqual(['0.0.0', '0.0.1'])
+
+      // 2. Flat table: both flatRows and rowsById start lazy and unaliased
+      const flatData = generateTestData(5)
+      const flatTable = constructTable<typeof features, Person>({
+        features,
+        data: flatData,
+        columns: generateColumnDefs(flatData),
+        initialState: {
+          rowSelection: { '1': true, '3': true },
+        },
+      })
+      const selectedFlat = flatTable.getSelectedRowModel()
+      expect(
+        typeof Object.getOwnPropertyDescriptor(selectedFlat, 'flatRows')?.get,
+      ).toBe('function')
+      expect(
+        typeof Object.getOwnPropertyDescriptor(selectedFlat, 'rowsById')?.get,
+      ).toBe('function')
+      expect(selectedFlat.rows.map((row) => row.id)).toEqual(['1', '3'])
+      expect(selectedFlat.flatRows !== selectedFlat.rows).toBe(true)
+      expect(selectedFlat.flatRows.map((row) => row.id)).toEqual(['1', '3'])
+      expect(Object.getPrototypeOf(selectedFlat.rowsById)).toBeNull()
+      expect(selectedFlat.rowsById['1'] === selectedFlat.rows[0]).toBe(true)
+      expect(selectedFlat.rowsById['3'] === selectedFlat.rows[1]).toBe(true)
+
+      // 3. Mixed root (first row flat, second row has subRows)
+      const mixedData: Array<Person> = [
+        generateTestData(1)[0]!,
+        generateTestData(1, 2)[0]!,
+      ]
+      const mixedTable = constructTable<typeof features, Person>({
+        features,
+        data: mixedData,
+        columns: generateColumnDefs(mixedData),
+        getSubRows: (row) => row.subRows,
+        initialState: {
+          rowSelection: { '0': true, '1': true, '1.0': true },
+        },
+      })
+      const selectedMixed = mixedTable.getSelectedRowModel()
+      expect(
+        typeof Object.getOwnPropertyDescriptor(selectedMixed, 'rowsById')?.get,
+      ).toBe('function')
+      expect(selectedMixed.rows.map((row) => row.id)).toEqual(['0', '1'])
+      expect(selectedMixed.flatRows.map((row) => row.id)).toEqual([
+        '0',
+        '1',
+        '1.0',
+      ])
+      expect(selectedMixed.rowsById['1'] === selectedMixed.rows[1]).toBe(true)
+      expect(selectedMixed.rowsById['1']!.subRows.map((r) => r.id)).toEqual([
+        '1.0',
+      ])
+    })
+
+    it('rejects stale ids and explicit false entries in getIsAllRowsSelected / getIsSomeRowsSelected while keeping 0 predicate calls when all rows selected', () => {
+      // Stale selected id when remaining filtered rows are non-selectable
+      const filteredTable = constructTable<typeof filteredFeatures, Person>({
+        features: filteredFeatures,
+        data: getStaticTestData(),
+        columns: [
+          { accessorKey: 'firstName', id: 'firstName' },
+          { accessorKey: 'status', filterFn: 'equalsString', id: 'status' },
+        ],
+        enableRowSelection: (row) => row.id === '0',
+        initialState: {
+          columnFilters: [{ id: 'status', value: 'single' }],
+          rowSelection: { '0': true },
+        },
+      })
+
+      expect(filteredTable.getFilteredRowModel().flatRows.map((r) => r.id)).toEqual([
+        '2',
+      ])
+      expect(filteredTable.getIsAllRowsSelected()).toBe(false)
+      expect(filteredTable.getIsSomeRowsSelected()).toBe(true)
+
+      // Explicit false values in controlled rowSelection must not report selected
+      const falseSelection = { '0': false } as unknown as Record<string, true>
+      const treeData = generateTestData(2, 2)
+      const falseTable = constructTable<typeof features, Person>({
+        features,
+        data: treeData,
+        columns: generateColumnDefs(treeData),
+        getSubRows: (row) => row.subRows,
+        state: {
+          rowSelection: falseSelection,
+        },
+      })
+
+      expect(falseTable.getIsSomeRowsSelected()).toBe(false)
+      expect(falseTable.getIsAllRowsSelected()).toBe(false)
+      expect(falseTable.getIsAllPageRowsSelected()).toBe(false)
+      expect(falseTable.getIsSomePageRowsSelected()).toBe(false)
+      expect(falseTable.getSelectedRowModel().rows).toEqual([])
+      expect(
+        RowSelectionUtils.isSubRowSelected(
+          falseTable.getCoreRowModel().rows[0]!,
+        ),
+      ).toBe(false)
+
+      // enableRowSelection: false must return false even with existing selection
+      const disabledTable = constructTable<typeof features, Person>({
+        features,
+        data: generateTestData(3),
+        columns: generateColumnDefs(generateTestData(3)),
+        enableRowSelection: false,
+        initialState: { rowSelection: { '0': true, '1': true, '2': true } },
+      })
+      expect(disabledTable.getIsAllRowsSelected()).toBe(false)
+      expect(disabledTable.getIsAllPageRowsSelected()).toBe(false)
+      expect(disabledTable.getIsSomePageRowsSelected()).toBe(false)
+
+      // Predicate must still have 0 calls when all filtered rows are selected
+      const enableRowSelection = vi.fn(() => true)
+      const allSelectedFiltered = constructTable<
+        typeof filteredFeatures,
+        Person
+      >({
+        features: filteredFeatures,
+        data: getStaticTestData(),
+        columns: [
+          { accessorKey: 'firstName', id: 'firstName' },
+          { accessorKey: 'status', filterFn: 'equalsString', id: 'status' },
+        ],
+        enableRowSelection,
+        initialState: {
+          columnFilters: [{ id: 'status', value: 'single' }],
+          rowSelection: { '2': true },
+        },
+      })
+
+      expect(allSelectedFiltered.getIsAllRowsSelected()).toBe(true)
+      expect(enableRowSelection).not.toHaveBeenCalled()
+    })
+
+    it('preserves toggleAllRowsSelected(false) parity across unfiltered, filtered (lazy rowsById), non-selectable, and prototype-named ids', () => {
+      // 1. Unfiltered full deselect clears cleanly (exercises allSelectedRowModelMap fast path)
+      const data = generateTestData(5)
+      const unfiltered = constructTable<typeof features, Person>({
+        features,
+        data,
+        columns: generateColumnDefs(data),
+      })
+      unfiltered.toggleAllRowsSelected(true)
+      expect(Object.keys(unfiltered.atoms.rowSelection.get())).toHaveLength(5)
+      expect(unfiltered.getIsAllRowsSelected()).toBe(true)
+      expect(unfiltered.getIsAllPageRowsSelected()).toBe(true)
+      const allSelectedModel = unfiltered.getSelectedRowModel()
+      expect(
+        typeof Object.getOwnPropertyDescriptor(allSelectedModel, 'flatRows')
+          ?.get,
+      ).toBe('function')
+      expect(
+        typeof Object.getOwnPropertyDescriptor(allSelectedModel, 'rowsById')
+          ?.get,
+      ).toBe('function')
+      expect(allSelectedModel.rows.length).toBe(5)
+      expect(allSelectedModel.rows !== unfiltered.getCoreRowModel().rows).toBe(
+        true,
+      )
+      expect(allSelectedModel.rowsById['0'] === allSelectedModel.rows[0]).toBe(
+        true,
+      )
+      unfiltered.toggleAllRowsSelected(false)
+      expect(Object.keys(unfiltered.atoms.rowSelection.get())).toEqual([])
+
+      // 1b. toggleAllRowsSelected(true) -> changing enableRowSelection -> toggleAllRowsSelected(false)
+      // must NOT shortcut past the new predicate and must preserve non-selectable row '0'
+      unfiltered.toggleAllRowsSelected(true)
+      unfiltered.setOptions((prev) => ({
+        ...prev,
+        enableRowSelection: (row) => row.id !== '0',
+      }))
+      unfiltered.toggleAllRowsSelected(false)
+      expect(Object.keys(unfiltered.atoms.rowSelection.get())).toEqual(['0'])
+
+      // 1c. toggleAllRowsSelected(true) when old already has an out-of-filter id ->
+      // toggleAllRowsSelected(false) must preserve the out-of-filter id
+      const filteredWithPrior = constructTable<typeof filteredFeatures, Person>(
+        {
+          features: filteredFeatures,
+          data: getStaticTestData(),
+          columns: [
+            { accessorKey: 'firstName', id: 'firstName' },
+            { accessorKey: 'status', filterFn: 'equalsString', id: 'status' },
+          ],
+          initialState: {
+            columnFilters: [{ id: 'status', value: 'single' }],
+            rowSelection: { '0': true },
+          },
+        },
+      )
+      filteredWithPrior.toggleAllRowsSelected(true)
+      expect(
+        Object.keys(filteredWithPrior.atoms.rowSelection.get()).sort(),
+      ).toEqual(['0', '2'])
+      filteredWithPrior.toggleAllRowsSelected(false)
+      expect(Object.keys(filteredWithPrior.atoms.rowSelection.get())).toEqual([
+        '0',
+      ])
+
+      // 2. Filtered deselect preserves out-of-filter rows and keeps filtered rowsById lazy
+      const filtered = constructTable<typeof filteredFeatures, Person>({
+        features: filteredFeatures,
+        data: getStaticTestData(),
+        columns: [
+          { accessorKey: 'firstName', id: 'firstName' },
+          { accessorKey: 'status', filterFn: 'equalsString', id: 'status' },
+        ],
+        initialState: {
+          columnFilters: [{ id: 'status', value: 'single' }],
+          rowSelection: { '0': true, '1': true, '2': true },
+        },
+      })
+      const filteredModel = filtered.getFilteredRowModel()
+      expect(
+        typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
+      ).toBe('function')
+
+      filtered.toggleAllRowsSelected(false)
+      expect(Object.keys(filtered.atoms.rowSelection.get()).sort()).toEqual([
+        '0',
+        '1',
+      ])
+      expect(
+        typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
+      ).toBe('function')
+
+      // 3. Prototype-polluting ids remain safe across select, query, and deselect
+      const protoIds = ['__proto__', 'constructor', 'toString', 'hasOwnProperty']
+      const protoRows = protoIds.map((id) => ({ id, label: id }))
+      const protoTable = constructTable<
+        typeof features,
+        { id: string; label: string }
+      >({
+        features,
+        data: protoRows,
+        columns: [{ accessorKey: 'label', id: 'label' }],
+        getRowId: (row) => row.id,
+        enableRowSelection: (row) => row.id !== '__proto__',
+      })
+
+      // Seed __proto__ (non-selectable) and select all selectable rows
+      const protoSeed = Object.create(null) as Record<string, true>
+      protoSeed['__proto__'] = true
+      protoTable.setRowSelection(protoSeed)
+      protoTable.toggleAllRowsSelected(true)
+      const afterSelect = protoTable.atoms.rowSelection.get()
+      expect(Object.getPrototypeOf(afterSelect)).toBeNull()
+      for (const id of protoIds) {
+        expect(Object.prototype.hasOwnProperty.call(afterSelect, id)).toBe(true)
+      }
+      expect(protoTable.getIsAllRowsSelected()).toBe(true)
+
+      // Deselect keeps non-selectable '__proto__', clears the other 3
+      protoTable.toggleAllRowsSelected(false)
+      const afterDeselect = protoTable.atoms.rowSelection.get()
+      expect(Object.getPrototypeOf(afterDeselect)).toBeNull()
+      expect(Object.keys(afterDeselect)).toEqual(['__proto__'])
+
+      // deselectAll clears everything including '__proto__'
+      protoTable.toggleAllRowsSelected(false, { deselectAll: true })
+      expect(Object.keys(protoTable.atoms.rowSelection.get())).toEqual([])
+    })
+
+    it('keeps isSubRowSelected WeakMap cache coherent across selection toggles, option changes, data replacement, and shared rowSelection objects', () => {
+      // Independent brute-force reference oracle matching exact pinned semantics
+      const refIsSubRowSelected = (
+        row: Row<typeof features, Person>,
+      ): boolean | 'some' | 'all' => {
+        if (!row.subRows.length) return false
+        const sel = row.table.atoms.rowSelection.get()
+        let someSelected = false
+        let allChildrenSelected = true
+        let someSelectable = false
+        for (const subRow of row.subRows) {
+          if (someSelected && !allChildrenSelected) break
+          if (row.table.options.enableRowSelection === false) {
+            // not selectable
+          } else if (
+            typeof row.table.options.enableRowSelection !== 'function' ||
+            row.table.options.enableRowSelection(subRow)
+          ) {
+            someSelectable = true
+            if (Object.prototype.hasOwnProperty.call(sel, subRow.id) && sel[subRow.id]) {
+              someSelected = true
+            } else {
+              allChildrenSelected = false
+            }
+          }
+          if (subRow.subRows.length) {
+            const sub = refIsSubRowSelected(subRow)
+            if (sub === 'all') {
+              someSelected = true
+              someSelectable = true
+            } else if (sub === 'some') {
+              someSelected = true
+              allChildrenSelected = false
+              someSelectable = true
+            } else {
+              allChildrenSelected = false
+            }
+          }
+        }
+        if (!someSelectable) return false
+        return allChildrenSelected ? 'all' : someSelected ? 'some' : false
+      }
+
+      const verifyAllRows = (table: ReturnType<typeof constructTable<typeof features, Person>>) => {
+        for (const row of table.getCoreRowModel().flatRows) {
+          const expected = refIsSubRowSelected(row)
+          expect(RowSelectionUtils.isSubRowSelected(row)).toBe(expected)
+          expect(row.getIsSomeSelected()).toBe(expected === 'some')
+          expect(row.getIsAllSubRowsSelected()).toBe(expected === 'all')
+        }
+      }
+
+      const data = generateTestData(2, 2, 2)
+      const columns = generateColumnDefs(data)
+      const table = constructTable<typeof features, Person>({
+        features,
+        data,
+        columns,
+        getSubRows: (row) => row.subRows,
+      })
+
+      // 1. Initial empty selection
+      verifyAllRows(table)
+
+      // 2. Partial grandchild toggle -> full subtree toggle -> deselect
+      table.getRow('0.0.1').toggleSelected(true)
+      verifyAllRows(table)
+      expect(table.getRow('0').getIsSomeSelected()).toBe(true)
+      expect(table.getRow('0.0').getIsSomeSelected()).toBe(true)
+
+      table.getRow('0').toggleSelected(true)
+      verifyAllRows(table)
+      expect(table.getRow('0').getIsAllSubRowsSelected()).toBe(true)
+
+      table.getRow('0.1.0').toggleSelected(false)
+      verifyAllRows(table)
+      expect(table.getRow('0').getIsSomeSelected()).toBe(true)
+      expect(table.getRow('0.0').getIsAllSubRowsSelected()).toBe(true)
+
+      // 3. Switch enableRowSelection via setOptions (including unselectable-sibling contract)
+      table.setRowSelection({ '0.0.1': true })
+      table.setOptions((prev) => ({
+        ...prev,
+        enableRowSelection: (row) => row.id === '0.0.1',
+      }))
+      verifyAllRows(table)
+      expect(RowSelectionUtils.isSubRowSelected(table.getRow('0'))).toBe('some')
+      expect(RowSelectionUtils.isSubRowSelected(table.getRow('0.0'))).toBe('all')
+
+      table.setOptions((prev) => ({ ...prev, enableRowSelection: false }))
+      verifyAllRows(table)
+
+      table.setOptions((prev) => ({ ...prev, enableRowSelection: true }))
+      verifyAllRows(table)
+
+      // 4. Replace data via setOptions
+      const replacementData = generateTestData(2, 3, 2)
+      table.setOptions((prev) => ({ ...prev, data: replacementData }))
+      verifyAllRows(table)
+
+      // 5. Two tables sharing the exact same rowSelection reference with different enableRowSelection
+      const sharedSelection: Record<string, true> = { '0.0': true }
+      const sharedData = generateTestData(2, 2)
+      const sharedCols = generateColumnDefs(sharedData)
+      const tableAllSelectable = constructTable<typeof features, Person>({
+        features,
+        data: sharedData,
+        columns: sharedCols,
+        getSubRows: (row) => row.subRows,
+        enableRowSelection: true,
+        state: { rowSelection: sharedSelection },
+      })
+      const tableOnlyFirstSelectable = constructTable<typeof features, Person>({
+        features,
+        data: sharedData,
+        columns: sharedCols,
+        getSubRows: (row) => row.subRows,
+        enableRowSelection: (row) => row.id === '0.0',
+        state: { rowSelection: sharedSelection },
+      })
+
+      expect(tableAllSelectable.getRow('0').getIsSomeSelected()).toBe(true)
+      expect(tableAllSelectable.getRow('0').getIsAllSubRowsSelected()).toBe(
+        false,
+      )
+      expect(tableOnlyFirstSelectable.getRow('0').getIsSomeSelected()).toBe(
+        false,
+      )
+      expect(
+        tableOnlyFirstSelectable.getRow('0').getIsAllSubRowsSelected(),
+      ).toBe(true)
+      // Re-query first table to prove second table did not overwrite its cache
+      expect(tableAllSelectable.getRow('0').getIsSomeSelected()).toBe(true)
+      expect(tableAllSelectable.getRow('0').getIsAllSubRowsSelected()).toBe(
+        false,
+      )
+    })
+
+    it('keeps filteredRowModel.rowsById lazy when toggling rows via mutateRowIsSelected', () => {
+      const table = constructTable<typeof filteredFeatures, Person>({
+        features: filteredFeatures,
+        data: getStaticTestData(),
+        columns: [
+          { accessorKey: 'firstName', id: 'firstName' },
+          { accessorKey: 'status', filterFn: 'equalsString', id: 'status' },
+        ],
+        initialState: {
+          columnFilters: [{ id: 'status', value: 'single' }],
+        },
+      })
+
+      const filteredModel = table.getFilteredRowModel()
+      expect(
+        typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
+      ).toBe('function')
+
+      // Toggling a filtered row directly must not call table.getRow() and materialize rowsById
+      filteredModel.rows[0]!.toggleSelected(true)
+      expect(table.atoms.rowSelection.get()).toEqual({ '2': true })
+      expect(
+        typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
+      ).toBe('function')
+
+      // toggleAllPageRowsSelected must also keep filteredModel.rowsById lazy
+      table.toggleAllPageRowsSelected(false)
+      expect(table.atoms.rowSelection.get()).toEqual({})
+      expect(
+        typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
+      ).toBe('function')
+    })
+  })
 })
