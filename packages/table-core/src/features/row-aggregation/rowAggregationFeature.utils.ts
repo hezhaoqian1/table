@@ -675,7 +675,7 @@ export function aggregateColumnValue<
       const raw = getGroupedRowRawRows(node)
       let leafRows: ReadonlyArray<Row<TFeatures, TData>>
       if (raw) {
-        leafRows = raw.rows as ReadonlyArray<Row<TFeatures, TData>>
+        leafRows = raw as ReadonlyArray<Row<TFeatures, TData>>
       } else {
         const children = node.subRows
         let allGroupedOther = children.length > 0

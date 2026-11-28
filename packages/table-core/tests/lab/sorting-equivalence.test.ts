@@ -3,9 +3,11 @@ import {
   aggregationFns,
   columnFilteringFeature,
   columnGroupingFeature,
+  constructAggregationFn,
   constructSortFn,
   constructTable,
   createCoreRowModel,
+  createFilteredRowModel,
   createGroupedRowModel,
   createSortedRowModel,
   filterFns,
@@ -2908,5 +2910,734 @@ describe('PR-4 Red-Team Audit #2: cache throw recovery, strict weak ordering, Sy
         }
       }
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 8. Audit P1 Commit B1: grouped->sorted Canonical Aggregation, Lazy rowsById
+//    & leafRows Preservation, and Single-Col Raw Custom sortFn Fast Path
+// ---------------------------------------------------------------------------
+
+describe('Audit P1 Commit B1: grouped->sorted canonical aggregation, lazy rowsById/leafRows, and raw custom sortFn fast path', () => {
+  it('P1-1.3 (1-level): cloned grouped rows preserve canonical pre-sort aggregation and sort order for cached and unread order-sensitive columns', () => {
+    interface FirstRow {
+      id: string
+      dept: string
+      name: string
+      score: number
+    }
+
+    const data: Array<FirstRow> = [
+      { id: 'r1', dept: 'A', name: 'Carol', score: 10 },
+      { id: 'r2', dept: 'A', name: 'Dan', score: 50 },
+      { id: 'r3', dept: 'B', name: 'Alice', score: 20 },
+      { id: 'r4', dept: 'B', name: 'Zara', score: 80 },
+    ]
+
+    const customOrderAgg = constructAggregationFn<
+      typeof groupedSortFeatures,
+      FirstRow,
+      unknown,
+      string
+    >({
+      aggregate: ({ rows, getValue }) =>
+        rows.map((r) => String(getValue(r))).join('>'),
+    })
+
+    const table = constructTable({
+      features: groupedSortFeatures,
+      data,
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        {
+          id: 'name',
+          accessorKey: 'name',
+          aggregationFn: 'first',
+          sortFn: 'text',
+        },
+        {
+          id: 'lastCol',
+          accessorKey: 'name',
+          aggregationFn: 'last',
+        },
+        {
+          id: 'uniqueCol',
+          accessorKey: 'name',
+          aggregationFn: 'unique',
+        },
+        {
+          id: 'customOrderCol',
+          accessorKey: 'name',
+          aggregationFn: customOrderAgg,
+        },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+      getRowId: (r) => r.id,
+      initialState: {
+        grouping: ['dept'],
+        sorting: [{ id: 'name', desc: true }],
+      },
+    })
+
+    const grouped = table.getGroupedRowModel()
+    const sorted = table.getSortedRowModel()
+
+    // Sub-rows reordered inside both groups ('Dan' before 'Carol', 'Zara' before 'Alice'),
+    // forcing createSortedRowModel to clone both parent group rows.
+    expect(sorted.rows.map((r) => r.id)).toEqual(['dept:A', 'dept:B'])
+    expect(sorted.rows[0]).not.toBe(grouped.rows[0])
+    expect(sorted.rows[1]).not.toBe(grouped.rows[1])
+    expect(sorted.rows[0]!.subRows.map((r) => r.original.name)).toEqual([
+      'Dan',
+      'Carol',
+    ])
+    expect(sorted.rows[1]!.subRows.map((r) => r.original.name)).toEqual([
+      'Zara',
+      'Alice',
+    ])
+
+    // Cached during sort: displayed values stay in valid DESC sort order ('Carol' > 'Alice'),
+    // NOT post-sort ('Dan' before 'Zara')!
+    expect(sorted.rows.map((r) => r.getValue('name'))).toEqual([
+      'Carol',
+      'Alice',
+    ])
+
+    // Unread during sort: cache misses on cloned group rows still evaluate against canonical pre-sort rows!
+    expect(sorted.rows.map((r) => r.getValue('lastCol'))).toEqual([
+      'Dan',
+      'Zara',
+    ])
+    expect(sorted.rows.map((r) => r.getValue('uniqueCol'))).toEqual([
+      ['Carol', 'Dan'],
+      ['Alice', 'Zara'],
+    ])
+    expect(sorted.rows.map((r) => r.getValue('customOrderCol'))).toEqual([
+      'Carol>Dan',
+      'Alice>Zara',
+    ])
+
+    // Reading unread aggregations and grouping values on cloned rows does NOT mutate original group caches
+    const origA = grouped.rows[0]! as Row<
+      typeof groupedSortFeatures,
+      FirstRow
+    > & {
+      _aggregationValuesCache?: Record<string, unknown>
+    }
+    expect(origA._aggregationValuesCache?.lastCol).toBeUndefined()
+    expect(origA._aggregationValuesCache?.customOrderCol).toBeUndefined()
+    expect('dept' in origA._valuesCache).toBe(false)
+    expect(sorted.rows[0]!.getValue('dept')).toBe('A')
+    expect('dept' in origA._valuesCache).toBe(false)
+    expect(origA.getValue('dept')).toBe('A')
+
+    // Consistent with canonical pre-sort leafRows
+    const sortedALeaves = (
+      sorted.rows[0] as Row<typeof groupedSortFeatures, FirstRow> & {
+        leafRows?: ReadonlyArray<Row<typeof groupedSortFeatures, FirstRow>>
+      }
+    ).leafRows!
+    expect(sortedALeaves.map((r) => r.original.name)).toEqual(['Carol', 'Dan'])
+  })
+
+  it('P1-1.3 (2-level): parent vs sole-child unique order and multi-child order-sensitive aggregations stay consistent across read orders', () => {
+    interface MultiLevelRow {
+      id: string
+      dept: string
+      team: string
+      name: string
+      score: number
+    }
+
+    const customMergeOrder = constructAggregationFn<
+      typeof groupedSortFeatures,
+      MultiLevelRow,
+      unknown,
+      string
+    >({
+      aggregate: ({ rows, getValue }) =>
+        rows.map((r) => String(getValue(r))).join('|'),
+      merge: ({ subRowResults }) => subRowResults.join('::'),
+    })
+
+    const customNoMergeOrder = constructAggregationFn<
+      typeof groupedSortFeatures,
+      MultiLevelRow,
+      unknown,
+      string
+    >({
+      aggregate: ({ rows, getValue }) =>
+        rows.map((r) => String(getValue(r))).join(','),
+    })
+
+    // Part A: Sole-child 2-level group where deepest leaves reorder -> both parent & child clone
+    const soleChildData: Array<MultiLevelRow> = [
+      { id: 's1', dept: 'A', team: 'T1', name: 'Alice', score: 10 },
+      { id: 's2', dept: 'A', team: 'T1', name: 'Zara', score: 50 },
+    ]
+
+    for (const readOrder of ['parent-first', 'child-first'] as const) {
+      const table = constructTable({
+        features: groupedSortFeatures,
+        data: soleChildData,
+        columns: [
+          { id: 'dept', accessorKey: 'dept' },
+          { id: 'team', accessorKey: 'team' },
+          { id: 'name', accessorKey: 'name', aggregationFn: 'first' },
+          { id: 'lastName', accessorKey: 'name', aggregationFn: 'last' },
+          { id: 'uniqueName', accessorKey: 'name', aggregationFn: 'unique' },
+          {
+            id: 'score',
+            accessorKey: 'score',
+            aggregationFn: 'sum',
+            sortFn: 'basic',
+          },
+        ],
+        getRowId: (r) => r.id,
+        initialState: {
+          grouping: ['dept', 'team'],
+          sorting: [{ id: 'score', desc: true }],
+        },
+      })
+
+      const grouped = table.getGroupedRowModel()
+      const sorted = table.getSortedRowModel()
+      const sortedParent = sorted.rows[0]!
+      const sortedChild = sortedParent.subRows[0]!
+
+      expect(sortedParent).not.toBe(grouped.rows[0])
+      expect(sortedChild).not.toBe(grouped.rows[0]!.subRows[0])
+      expect(sortedChild.subRows.map((r) => r.original.name)).toEqual([
+        'Zara',
+        'Alice',
+      ])
+
+      let parentUnique: unknown
+      let childUnique: unknown
+      if (readOrder === 'parent-first') {
+        parentUnique = sortedParent.getValue('uniqueName')
+        childUnique = sortedChild.getValue('uniqueName')
+      } else {
+        childUnique = sortedChild.getValue('uniqueName')
+        parentUnique = sortedParent.getValue('uniqueName')
+      }
+
+      expect(parentUnique, `${readOrder} parent unique`).toEqual([
+        'Alice',
+        'Zara',
+      ])
+      expect(childUnique, `${readOrder} child unique`).toEqual([
+        'Alice',
+        'Zara',
+      ])
+      expect(sortedParent.getValue('name')).toBe('Alice')
+      expect(sortedChild.getValue('name')).toBe('Alice')
+      expect(sortedParent.getValue('lastName')).toBe('Zara')
+      expect(sortedChild.getValue('lastName')).toBe('Zara')
+    }
+
+    // Part B: Multi-child 2-level groups where both sub-groups and leaves reorder
+    const multiChildData: Array<MultiLevelRow> = [
+      { id: 'm1', dept: 'A', team: 'T1', name: 'Carol', score: 10 },
+      { id: 'm2', dept: 'A', team: 'T1', name: 'Dan', score: 50 },
+      { id: 'm3', dept: 'A', team: 'T2', name: 'Bob', score: 100 },
+      { id: 'm4', dept: 'A', team: 'T2', name: 'Erin', score: 200 },
+      { id: 'm5', dept: 'B', team: 'T3', name: 'Alice', score: 1 },
+      { id: 'm6', dept: 'B', team: 'T3', name: 'Zara', score: 5 },
+    ]
+
+    const makeMultiTable = (sorting: SortingState) =>
+      constructTable({
+        features: groupedSortFeatures,
+        data: multiChildData,
+        columns: [
+          { id: 'dept', accessorKey: 'dept' },
+          { id: 'team', accessorKey: 'team' },
+          {
+            id: 'firstName',
+            accessorKey: 'name',
+            aggregationFn: 'first',
+            sortFn: 'text',
+          },
+          { id: 'lastName', accessorKey: 'name', aggregationFn: 'last' },
+          { id: 'uniqueName', accessorKey: 'name', aggregationFn: 'unique' },
+          {
+            id: 'customMerge',
+            accessorKey: 'name',
+            aggregationFn: customMergeOrder,
+          },
+          {
+            id: 'customNoMerge',
+            accessorKey: 'name',
+            aggregationFn: customNoMergeOrder,
+          },
+          {
+            id: 'score',
+            accessorKey: 'score',
+            aggregationFn: 'sum',
+            sortFn: 'basic',
+          },
+        ],
+        getRowId: (r) => r.id,
+        initialState: { grouping: ['dept', 'team'], sorting },
+      })
+
+    // Sort by score desc: all unread order-sensitive columns read after sort
+    const scoreTable = makeMultiTable([{ id: 'score', desc: true }])
+    const scoreSorted = scoreTable.getSortedRowModel()
+    const sortedA = scoreSorted.rows[0]!
+    expect(sortedA.id).toBe('dept:A')
+    expect(sortedA.subRows.map((r) => r.id)).toEqual([
+      'dept:A>team:T2',
+      'dept:A>team:T1',
+    ])
+    expect(sortedA.getValue('firstName')).toBe('Carol')
+    expect(sortedA.getValue('lastName')).toBe('Erin')
+    expect(sortedA.getValue('uniqueName')).toEqual([
+      'Carol',
+      'Dan',
+      'Bob',
+      'Erin',
+    ])
+    expect(sortedA.getValue('customMerge')).toBe('Carol|Dan::Bob|Erin')
+    expect(sortedA.getValue('customNoMerge')).toBe('Carol,Dan,Bob,Erin')
+
+    // Sort by firstName desc: cached during sort, displayed parent order stays valid desc
+    const nameTable = makeMultiTable([{ id: 'firstName', desc: true }])
+    const nameSorted = nameTable.getSortedRowModel()
+    expect(nameSorted.rows.map((r) => r.id)).toEqual(['dept:A', 'dept:B'])
+    expect(nameSorted.rows.map((r) => r.getValue('firstName'))).toEqual([
+      'Carol',
+      'Alice',
+    ])
+    expect(nameSorted.rows[0]!.getValue('lastName')).toBe('Erin')
+    expect(nameSorted.rows[1]!.getValue('lastName')).toBe('Zara')
+  })
+
+  it('P1-4.3: preserves lazy rowsById across filtered->sorted, tree->sorted, and grouped->sorted plus lazy cloned leafRows', () => {
+    // 1. filtered -> sorted keeps BOTH filteredModel.rowsById and sortedModel.rowsById lazy
+    interface FilterSortRow {
+      id: string
+      group: string
+      score: number
+    }
+    const fsFeatures = testFeatures({
+      columnFilteringFeature,
+      rowSortingFeature,
+      coreRowModel: createCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      sortedRowModel: createSortedRowModel(),
+      filterFns,
+      sortFns,
+    })
+    const fsData: Array<FilterSortRow> = [
+      { id: 'f1', group: 'keep', score: 30 },
+      { id: 'f2', group: 'drop', score: 10 },
+      { id: 'f3', group: 'keep', score: 5 },
+      { id: 'f4', group: 'keep', score: 20 },
+    ]
+    const fsTable = constructTable({
+      features: fsFeatures,
+      data: fsData,
+      columns: [
+        { id: 'group', accessorKey: 'group', filterFn: 'equalsString' },
+        { id: 'score', accessorKey: 'score', sortFn: 'basic' },
+      ],
+      getRowId: (r) => r.id,
+      initialState: {
+        columnFilters: [{ id: 'group', value: 'keep' }],
+        sorting: [{ id: 'score', desc: false }],
+      },
+    })
+
+    const filteredModel = fsTable.getFilteredRowModel()
+    const sortedFilteredModel = fsTable.getSortedRowModel()
+    expect(sortedFilteredModel.rows.map((r) => r.id)).toEqual([
+      'f3',
+      'f4',
+      'f1',
+    ])
+    expect(
+      typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
+      'filteredModel.rowsById stays lazy after sorting',
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(sortedFilteredModel, 'rowsById')
+        ?.get,
+      'sortedModel.rowsById stays lazy until accessed',
+    ).toBe('function')
+
+    // Materialize rowsById on read and confirm consistency
+    for (const row of sortedFilteredModel.flatRows) {
+      expect(sortedFilteredModel.rowsById[row.id]).toBe(row)
+    }
+    expect(sortedFilteredModel.rowsById).toBe(filteredModel.rowsById)
+
+    // 2. tree -> sorted (both single-root len === 1 and multi-root len > 1)
+    interface TreeLazyRow {
+      id: string
+      score: number
+      subRows?: Array<TreeLazyRow>
+    }
+    const treeCases: ReadonlyArray<Array<TreeLazyRow>> = [
+      [
+        {
+          id: 'solo-p',
+          score: 10,
+          subRows: [
+            { id: 'solo-c1', score: 50 },
+            { id: 'solo-c2', score: 5 },
+          ],
+        },
+      ],
+      [
+        {
+          id: 'p2',
+          score: 20,
+          subRows: [
+            { id: 'c2a', score: 40 },
+            { id: 'c2b', score: 10 },
+          ],
+        },
+        {
+          id: 'p1',
+          score: 5,
+          subRows: [
+            { id: 'c1a', score: 99 },
+            { id: 'c1b', score: 1 },
+          ],
+        },
+      ],
+    ]
+
+    for (const treeData of treeCases) {
+      const treeTable = constructTable({
+        features: sortFeatures,
+        data: treeData,
+        columns: [{ id: 'score', accessorKey: 'score', sortFn: 'basic' }],
+        getRowId: (r) => r.id,
+        getSubRows: (r) => r.subRows,
+        initialState: { sorting: [{ id: 'score', desc: false }] },
+      })
+
+      const preSorted = treeTable.getPreSortedRowModel()
+      const sortedTree = treeTable.getSortedRowModel()
+
+      expect(
+        typeof Object.getOwnPropertyDescriptor(sortedTree, 'rowsById')?.get,
+        'tree sortedModel.rowsById stays lazy before access',
+      ).toBe('function')
+
+      // Read sortedTree.rowsById: must return cloned parents while leaving preSorted.rowsById unmutated
+      for (const row of sortedTree.flatRows) {
+        expect(sortedTree.rowsById[row.id]).toBe(row)
+      }
+      for (const origParent of preSorted.rows) {
+        expect(preSorted.rowsById[origParent.id]).toBe(origParent)
+        expect(sortedTree.rowsById[origParent.id]).not.toBe(origParent)
+      }
+    }
+
+    // 3. grouped -> sorted keeps grouped.flatRows, grouped.rowsById, sorted.rowsById,
+    //    AND cloned/original group leafRows completely lazy!
+    interface GroupLazyRow {
+      id: string
+      region: string
+      dept: string
+      val: number
+    }
+    const groupLazyData: Array<GroupLazyRow> = [
+      { id: 'g1', region: 'EU', dept: 'Eng', val: 10 },
+      { id: 'g2', region: 'EU', dept: 'Eng', val: 30 },
+      { id: 'g3', region: 'EU', dept: 'Ops', val: 100 },
+      { id: 'g4', region: 'US', dept: 'Eng', val: 5 },
+      { id: 'g5', region: 'US', dept: 'Ops', val: 500 },
+    ]
+    const groupLazyTable = constructTable({
+      features: groupedSortFeatures,
+      data: groupLazyData,
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept' },
+        {
+          id: 'val',
+          accessorKey: 'val',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+      getRowId: (r) => r.id,
+      initialState: {
+        grouping: ['region', 'dept'],
+        sorting: [{ id: 'val', desc: true }],
+      },
+    })
+
+    const groupedModel = groupLazyTable.getGroupedRowModel()
+    const sortedGroupedModel = groupLazyTable.getSortedRowModel()
+
+    expect(
+      typeof Object.getOwnPropertyDescriptor(groupedModel, 'flatRows')?.get,
+      'groupedModel.flatRows stays lazy after sorting',
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(groupedModel, 'rowsById')?.get,
+      'groupedModel.rowsById stays lazy after sorting',
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(sortedGroupedModel, 'rowsById')
+        ?.get,
+      'sortedGroupedModel.rowsById stays lazy before access',
+    ).toBe('function')
+
+    const sortedUS = sortedGroupedModel.rows[0]!
+    const sortedEU = sortedGroupedModel.rows[1]!
+    const sortedEUEng = sortedEU.subRows[1]!
+    const origEU = groupedModel.rows[0]!
+    const origUS = groupedModel.rows[1]!
+    const origEUEng = origEU.subRows[0]!
+
+    // Check lazy descriptors BEFORE any Vitest object inspection (e.g. expect(obj).not.toBe(other))
+    for (const [label, grp] of [
+      ['sortedUS', sortedUS],
+      ['sortedEU', sortedEU],
+      ['sortedEUEng', sortedEUEng],
+      ['origUS', origUS],
+      ['origEU', origEU],
+      ['origEUEng', origEUEng],
+    ] as const) {
+      expect(
+        typeof Object.getOwnPropertyDescriptor(grp, 'leafRows')?.get,
+        `${label} (${grp.id}) leafRows stays lazy`,
+      ).toBe('function')
+    }
+
+    expect(sortedUS.id).toBe('region:US')
+    expect(sortedEU.id).toBe('region:EU')
+    expect(sortedEUEng.id).toBe('region:EU>dept:Eng')
+    expect(sortedUS !== origUS).toBe(true)
+    expect(sortedEU !== origEU).toBe(true)
+    expect(sortedEUEng !== origEUEng).toBe(true)
+
+    // Overwriting cloned leafRows must not touch original group's lazy leafRows
+    ;(
+      sortedUS as Row<typeof groupedSortFeatures, GroupLazyRow> & {
+        leafRows?: Array<Row<typeof groupedSortFeatures, GroupLazyRow>>
+      }
+    ).leafRows = []
+    expect(
+      typeof Object.getOwnPropertyDescriptor(origUS, 'leafRows')?.get,
+      'origUS.leafRows stays lazy after cloned setter',
+    ).toBe('function')
+
+    // Reading cloned leafRows returns canonical pre-sort leaves
+    const euLeaves = (
+      sortedEU as Row<typeof groupedSortFeatures, GroupLazyRow> & {
+        leafRows?: ReadonlyArray<Row<typeof groupedSortFeatures, GroupLazyRow>>
+      }
+    ).leafRows!
+    expect(euLeaves.map((r) => r.id)).toEqual(['g1', 'g2', 'g3'])
+    const euEngLeaves = (
+      sortedEUEng as Row<typeof groupedSortFeatures, GroupLazyRow> & {
+        leafRows?: ReadonlyArray<Row<typeof groupedSortFeatures, GroupLazyRow>>
+      }
+    ).leafRows!
+    expect(euEngLeaves.map((r) => r.id)).toEqual(['g1', 'g2'])
+
+    // Materializing sorted rowsById yields cloned groups while leaving grouped.rowsById unmutated
+    for (const row of sortedGroupedModel.flatRows) {
+      expect(sortedGroupedModel.rowsById[row.id]).toBe(row)
+    }
+    expect(groupedModel.rowsById['region:EU']).toBe(origEU)
+    expect(sortedGroupedModel.rowsById['region:EU']).toBe(sortedEU)
+    expect(groupedModel.rowsById['region:EU>dept:Eng']).toBe(origEUEng)
+    expect(sortedGroupedModel.rowsById['region:EU>dept:Eng']).toBe(sortedEUEng)
+  })
+
+  it('P2 single-col raw custom sortFn fast path matches asc/desc/invertSorting, non-monotonic & duplicate row.index ties, trees, and multi-col fallback', () => {
+    interface RawCustomRow {
+      id: string
+      weight: number
+      tie: number
+      subRows?: Array<RawCustomRow>
+    }
+
+    const rawSortFn: SortFn<SortFeatures, RawCustomRow> = (rowA, rowB) =>
+      rowA.original.weight - rowB.original.weight
+
+    // 1. Non-monotonic row.index + asc/desc x invertSorting matrix
+    const baseData: Array<RawCustomRow> = [
+      { id: 'r0', weight: 20, tie: 2 },
+      { id: 'r1', weight: 10, tie: 1 },
+      { id: 'r2', weight: 20, tie: 0 },
+      { id: 'r3', weight: 30, tie: 3 },
+      { id: 'r4', weight: 10, tie: 4 },
+    ]
+    const nonMonoOrder = [4, 2, 3, 0, 1] as const
+
+    const createReorderedFilter =
+      (duplicateIndices: boolean) =>
+      <TFeatures extends TableFeatures, TData extends RowData>() =>
+      (table: Table<TFeatures, TData>) =>
+      (): RowModel<TFeatures, TData> => {
+        const core = table.getCoreRowModel()
+        const reordered = nonMonoOrder.map((idx) => {
+          const base = core.rows[idx]!
+          if (!duplicateIndices) return base
+          const clone = Object.create(Object.getPrototypeOf(base)) as Row<
+            TFeatures,
+            TData
+          >
+          Object.assign(clone, base, { index: 0 })
+          return clone
+        })
+        return {
+          rows: reordered,
+          flatRows: reordered.slice(),
+          rowsById: core.rowsById,
+        }
+      }
+
+    for (const duplicateIndices of [false, true]) {
+      const customFeatures = testFeatures({
+        columnFilteringFeature,
+        rowSortingFeature,
+        coreRowModel: createCoreRowModel(),
+        filteredRowModel: createReorderedFilter(duplicateIndices)(),
+        sortedRowModel: createSortedRowModel(),
+        filterFns,
+        sortFns,
+      })
+
+      for (const invertSorting of [false, true]) {
+        const table = constructTable({
+          features: customFeatures,
+          data: baseData,
+          columns: [
+            {
+              id: 'weight',
+              accessorKey: 'weight',
+              sortFn: rawSortFn as unknown as SortFn<
+                typeof customFeatures,
+                RawCustomRow
+              >,
+              sortUndefined: false,
+              invertSorting,
+            },
+            { id: 'tie', accessorKey: 'tie', sortFn: 'basic' },
+          ],
+          getRowId: (r) => r.id,
+        })
+
+        for (const desc of [false, true]) {
+          const dir = (desc ? -1 : 1) * (invertSorting ? -1 : 1)
+          const expectedIds = nonMonoOrder
+            .map((origIdx) => ({
+              row: baseData[origIdx]!,
+              index: duplicateIndices ? 0 : origIdx,
+            }))
+            .sort((a, b) => {
+              const r = a.row.weight - b.row.weight
+              return r !== 0 ? r * dir : a.index - b.index
+            })
+            .map((e) => e.row.id)
+
+          table.setSorting([{ id: 'weight', desc }])
+          const sorted = table.getSortedRowModel()
+          expect(
+            sorted.rows.map((r) => r.id),
+            `dup=${duplicateIndices} inv=${invertSorting} desc=${desc}`,
+          ).toEqual(expectedIds)
+          expect(sorted.flatRows).not.toBe(sorted.rows)
+          expect(sorted.flatRows.map((r) => r.id)).toEqual(expectedIds)
+
+          // Multi-column with col0 raw custom (sortUndefined: false) + col1 basic still breaks ties via col1
+          table.setSorting([
+            { id: 'weight', desc },
+            { id: 'tie', desc: false },
+          ])
+          const expectedMulti = nonMonoOrder
+            .map((origIdx) => ({
+              row: baseData[origIdx]!,
+              index: duplicateIndices ? 0 : origIdx,
+            }))
+            .sort((a, b) => {
+              const r1 = a.row.weight - b.row.weight
+              if (r1 !== 0) return r1 * dir
+              const r2 = a.row.tie - b.row.tie
+              return r2 !== 0 ? r2 : a.index - b.index
+            })
+            .map((e) => e.row.id)
+          expect(
+            table.getSortedRowModel().rows.map((r) => r.id),
+            `multi dup=${duplicateIndices} inv=${invertSorting} desc=${desc}`,
+          ).toEqual(expectedMulti)
+        }
+      }
+    }
+
+    // 2. Recursive tree sorting with single-col raw custom sortFn (sortUndefined: false)
+    const treeData: Array<RawCustomRow> = [
+      {
+        id: 'p-hi',
+        weight: 50,
+        tie: 0,
+        subRows: [
+          { id: 'c2', weight: 30, tie: 0 },
+          { id: 'c1', weight: 10, tie: 0 },
+        ],
+      },
+      {
+        id: 'p-lo',
+        weight: 10,
+        tie: 0,
+        subRows: [
+          { id: 'c4', weight: 90, tie: 0 },
+          { id: 'c3', weight: 5, tie: 0 },
+        ],
+      },
+    ]
+
+    const treeTable = constructTable({
+      features: sortFeatures,
+      data: treeData,
+      columns: [
+        {
+          id: 'weight',
+          accessorKey: 'weight',
+          sortFn: rawSortFn,
+          sortUndefined: false,
+        },
+      ],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      initialState: { sorting: [{ id: 'weight', desc: false }] },
+    })
+
+    const preSorted = treeTable.getPreSortedRowModel()
+    const sortedTree = treeTable.getSortedRowModel()
+    expect(sortedTree.rows.map((r) => r.id)).toEqual(['p-lo', 'p-hi'])
+    expect(sortedTree.rows[0]!.subRows.map((r) => r.id)).toEqual(['c3', 'c4'])
+    expect(sortedTree.rows[1]!.subRows.map((r) => r.id)).toEqual(['c1', 'c2'])
+    expect(sortedTree.flatRows.map((r) => r.id)).toEqual([
+      'p-lo',
+      'c3',
+      'c4',
+      'p-hi',
+      'c1',
+      'c2',
+    ])
+    expect(
+      typeof Object.getOwnPropertyDescriptor(sortedTree, 'rowsById')?.get,
+    ).toBe('function')
+    for (const row of sortedTree.flatRows) {
+      expect(sortedTree.rowsById[row.id]).toBe(row)
+    }
+    expect(preSorted.rows[0]!.subRows.map((r) => r.id)).toEqual(['c2', 'c1'])
   })
 })

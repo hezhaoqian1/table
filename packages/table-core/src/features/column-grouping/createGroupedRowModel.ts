@@ -259,15 +259,13 @@ function _createGroupedRowModel<
         parentId,
       ) as Row<TFeatures, TData> & Partial<Row_ColumnGrouping>
 
-      let clonedResolver:
-        | (() => ReadonlyArray<Row<TFeatures, TData>>)
-        | undefined
       if (isDeepestGroup) {
-        setGroupedRowRawRows(row, { rows: groupedRows, isFlat: isFlatInput })
+        setGroupedRowRawRows(row, groupedRows)
       } else {
         row.subRows = buildGroupRows(node.children!, depth + 1, id)
-        clonedResolver = () => resolveClonedRows(row, groupedRows)
-        setGroupedRowClonedResolver(row, clonedResolver)
+        setGroupedRowClonedResolver(row, () =>
+          resolveClonedRows(row, groupedRows),
+        )
       }
 
       const getGroupedValue = function (
@@ -284,12 +282,23 @@ function _createGroupedRowModel<
             return this._valuesCache[colId]
           }
 
-          if (groupedRows[0]) {
-            this._valuesCache[colId] =
-              groupedRows[0].getValue(colId) ?? undefined
+          if (this !== row && hasOwn(row._valuesCache, colId)) {
+            return row._valuesCache[colId]
           }
 
-          return this._valuesCache[colId]
+          if (groupedRows[0]) {
+            const val = groupedRows[0].getValue(colId) ?? undefined
+            if (this !== row && this._valuesCache === row._valuesCache) {
+              this._valuesCache = Object.assign(
+                makeObjectMap(),
+                row._valuesCache,
+              )
+            }
+            this._valuesCache[colId] = val
+            return val
+          }
+
+          return undefined
         }
 
         const aggHost = this as unknown as {
@@ -298,6 +307,19 @@ function _createGroupedRowModel<
         const aggregationCache = aggHost._aggregationValuesCache
         if (aggregationCache && hasOwn(aggregationCache, colId)) {
           return aggregationCache[colId]
+        }
+
+        if (this !== row) {
+          const origAggCache = (
+            row as unknown as {
+              _aggregationValuesCache?: Record<string, unknown>
+            }
+          )._aggregationValuesCache
+          if (origAggCache && hasOwn(origAggCache, colId)) {
+            const val = origAggCache[colId]
+            ;(aggHost._aggregationValuesCache ??= makeObjectMap())[colId] = val
+            return val
+          }
         }
 
         // rowAggregationFeature provides the executor, so grouping
@@ -312,20 +334,16 @@ function _createGroupedRowModel<
           return undefined
         }
 
-        const rawInfo =
-          isDeepestGroup && this === row ? getGroupedRowRawRows(row) : undefined
-        if (clonedResolver && this !== row) {
-          setGroupedRowClonedResolver(this, clonedResolver)
-        }
+        const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
         const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
         cache[colId] = aggregate({
-          subRows: rawInfo ? undefined : this.subRows,
+          subRows: rawRows ? undefined : row.subRows,
           column: column as unknown as Column<TFeatures, TData, unknown>,
-          groupingRow: this,
-          rows: rawInfo
-            ? (rawInfo.rows as ReadonlyArray<Row<TFeatures, TData>>)
+          groupingRow: row,
+          rows: rawRows
+            ? (rawRows as ReadonlyArray<Row<TFeatures, TData>>)
             : isDeepestGroup
-              ? this.subRows
+              ? row.subRows
               : groupedRows,
           uniqueRows: true,
         })

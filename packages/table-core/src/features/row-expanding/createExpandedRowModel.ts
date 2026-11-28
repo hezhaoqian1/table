@@ -70,7 +70,7 @@ export function expandRows<
     expandedRows.push(row)
 
     const raw = getGroupedRowRawRows(row)
-    const hasSubRows = raw ? raw.rows.length > 0 : row.subRows.length > 0
+    const hasSubRows = raw ? raw.length > 0 : row.subRows.length > 0
     if (hasSubRows && row_getIsExpanded(row)) {
       row.subRows.forEach(handleRow)
     }

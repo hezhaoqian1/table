@@ -69,6 +69,34 @@ export function copyInstancePropertiesWithoutMemos<
       key !== '_cellsCache' &&
       key !== '_aggregationValuesCache'
     ) {
+      if (key === 'leafRows' || key === 'subRows') {
+        const desc = Object.getOwnPropertyDescriptor(source, key)
+        if (desc?.get) {
+          Object.defineProperty(targetRecord, key, {
+            configurable: true,
+            enumerable: true,
+            get(this: Record<string, unknown>) {
+              const value = source[key]
+              Object.defineProperty(this, key, {
+                configurable: true,
+                enumerable: true,
+                writable: true,
+                value,
+              })
+              return value
+            },
+            set(this: Record<string, unknown>, value: unknown) {
+              Object.defineProperty(this, key, {
+                configurable: true,
+                enumerable: true,
+                writable: true,
+                value,
+              })
+            },
+          })
+          continue
+        }
+      }
       targetRecord[key] = source[key]
     }
   }

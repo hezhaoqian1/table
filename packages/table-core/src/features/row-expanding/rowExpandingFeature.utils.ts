@@ -389,7 +389,7 @@ export function row_getCanExpand<
   return (
     row.table.options.getRowCanExpand?.(row) ??
     ((row.table.options.enableExpanding ?? true) &&
-      !!(raw ? raw.rows.length : row.subRows.length))
+      !!(raw ? raw.length : row.subRows.length))
   )
 }
 

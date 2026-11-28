@@ -22,14 +22,9 @@ interface TableColumnsVersionHost {
 let nextRowModelRevision = 0
 const rowModelRevisions = /* @__PURE__ */ new WeakMap<object, number>()
 
-export interface GroupedRowRawInfo {
-  readonly rows: ReadonlyArray<unknown>
-  readonly isFlat: boolean
-}
-
 const groupedRowRawRows = /* @__PURE__ */ new WeakMap<
   object,
-  GroupedRowRawInfo
+  ReadonlyArray<unknown>
 >()
 
 const groupedRowClonedResolvers = /* @__PURE__ */ new WeakMap<
@@ -59,15 +54,15 @@ export function markPlainAccessorFn(fn: object, key: string): void {
 
 export function setGroupedRowRawRows(
   row: object,
-  info: GroupedRowRawInfo | undefined,
+  rows: ReadonlyArray<unknown> | undefined,
 ): void {
-  if (info) groupedRowRawRows.set(row, info)
+  if (rows) groupedRowRawRows.set(row, rows)
   else groupedRowRawRows.delete(row)
 }
 
 export function getGroupedRowRawRows(
   row: object,
-): GroupedRowRawInfo | undefined {
+): ReadonlyArray<unknown> | undefined {
   return groupedRowRawRows.get(row)
 }
 

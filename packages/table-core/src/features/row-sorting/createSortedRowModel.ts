@@ -5,6 +5,7 @@ import {
 import { autoResetPageIndex } from '../../core/featureStubs'
 import {
   createRevisionedRowModelMemo,
+  defineLazyProp,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -52,7 +53,10 @@ interface ResolvedSortEntry<
   readonly resolveDataValue: TransformDataValueFn | undefined
 }
 
-const sortKeysCache = new WeakMap<object, WeakMap<object, CachedSortKeys>>()
+const sortKeysCache = /* @__PURE__ */ new WeakMap<
+  object,
+  WeakMap<object, CachedSortKeys>
+>()
 
 function comparePreparedValues<
   TFeatures extends TableFeatures,
@@ -218,7 +222,22 @@ function _createSortedRowModel<
   const trackUndefined0 = col0.undefOrder !== 0
 
   const sortedFlatRows: Array<Row<TFeatures, TData>> = []
-  let sortedRowsById: Record<string, Row<TFeatures, TData>> | undefined
+  let clonedOverrides: Map<string, Row<TFeatures, TData>> | undefined
+
+  const cloneWithSubRows = (
+    row: Row<TFeatures, TData>,
+    subRows: Array<Row<TFeatures, TData>>,
+  ): Row<TFeatures, TData> => {
+    // Preserve prototype chain so methods like getValue() remain accessible
+    const cloned = Object.create(Object.getPrototypeOf(row)) as Row<
+      TFeatures,
+      TData
+    >
+    copyInstancePropertiesWithoutMemos(cloned, row)
+    cloned.subRows = subRows
+    ;(clonedOverrides ??= new Map()).set(cloned.id, cloned)
+    return cloned
+  }
 
   const sortLevel = (
     rows: Array<Row<TFeatures, TData>>,
@@ -247,20 +266,58 @@ function _createSortedRowModel<
       sortedFlatRows.push(row)
       const sortedSubRows = sortLevel(row.subRows, false)
       if (sortedSubRows.changed) {
-        const cloned = Object.create(Object.getPrototypeOf(row))
-        copyInstancePropertiesWithoutMemos(cloned, row)
-        cloned.subRows = sortedSubRows.rows
+        const cloned = cloneWithSubRows(row, sortedSubRows.rows)
         sortedFlatRows[flatIndex] = cloned
-        if (!sortedRowsById) {
-          sortedRowsById = Object.assign(
-            makeObjectMap<Row<TFeatures, TData>>(),
-            preSortedRowModel.rowsById,
-          )
-        }
-        sortedRowsById[cloned.id] = cloned
         return { rows: [cloned], changed: true }
       }
       return { rows: isRoot ? [row] : rows, changed: false }
+    }
+
+    // Single-column raw custom sortFn without sortUndefined needs no
+    // Schwartzian keys or index indirection: sort rows.slice() directly.
+    if (!col0NeedsKeys && sortCount === 1) {
+      const sortedData = rows.slice()
+      const dir0 = col0.direction
+      const id0 = col0.id
+      const sortFn0 = col0.sortFn
+      sortedData.sort((rowA, rowB) => {
+        const r = sortFn0(rowA, rowB, id0)
+        return r !== 0 ? r * dir0 : rowA.index - rowB.index
+      })
+
+      if (isRoot) {
+        let hasSubRows = false
+        for (let i = 0; i < len; i++) {
+          if (sortedData[i]!.subRows.length) {
+            hasSubRows = true
+            break
+          }
+        }
+        if (!hasSubRows) {
+          return { rows: sortedData, changed: false, flatFastPath: true }
+        }
+      }
+
+      let changed = false
+      for (let i = 0; i < len; i++) {
+        const row = sortedData[i]!
+        if (row !== rows[i]) {
+          changed = true
+        }
+        const flatIndex = sortedFlatRows.length
+        sortedFlatRows.push(row)
+        if (row.subRows.length) {
+          const sortedSubRows = sortLevel(row.subRows, false)
+          if (sortedSubRows.changed) {
+            const cloned = cloneWithSubRows(row, sortedSubRows.rows)
+            sortedData[i] = cloned
+            sortedFlatRows[flatIndex] = cloned
+            changed = true
+          }
+        }
+      }
+
+      return { rows: sortedData, changed }
     }
 
     const indices = new Array<number>(len)
@@ -588,19 +645,9 @@ function _createSortedRowModel<
         const sortedSubRows = sortLevel(row.subRows, false)
 
         if (sortedSubRows.changed) {
-          // Preserve prototype chain so methods like getValue() remain accessible
-          const cloned = Object.create(Object.getPrototypeOf(row))
-          copyInstancePropertiesWithoutMemos(cloned, row)
-          cloned.subRows = sortedSubRows.rows
+          const cloned = cloneWithSubRows(row, sortedSubRows.rows)
           sortedData[i] = cloned
           sortedFlatRows[flatIndex] = cloned
-          if (!sortedRowsById) {
-            sortedRowsById = Object.assign(
-              makeObjectMap<Row<TFeatures, TData>>(),
-              preSortedRowModel.rowsById,
-            )
-          }
-          sortedRowsById[cloned.id] = cloned
           changed = true
         }
       }
@@ -610,11 +657,24 @@ function _createSortedRowModel<
   }
 
   const rootResult = sortLevel(preSortedRowModel.rows, true)
-  return {
+  const out = {
     rows: rootResult.rows,
     flatRows: rootResult.flatFastPath
       ? rootResult.rows.slice()
       : sortedFlatRows,
-    rowsById: sortedRowsById ?? preSortedRowModel.rowsById,
-  }
+  } as RowModel<TFeatures, TData>
+
+  defineLazyProp(out, 'rowsById', () => {
+    const base = preSortedRowModel.rowsById
+    if (!clonedOverrides) {
+      return base
+    }
+    const map = Object.assign(makeObjectMap<Row<TFeatures, TData>>(), base)
+    for (const [id, row] of clonedOverrides) {
+      map[id] = row
+    }
+    return map
+  })
+
+  return out
 }

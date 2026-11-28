@@ -6,7 +6,7 @@
 - **Active Branch**: `ai-lab/table-core-perf` (branched from `main` @ `6d48b56f`)
 
 ## Active Subagent & Heartbeat Policy (`2026-11-29`, see `D:\oss-labs\SUBAGENT_POLICY.md`)
-- **Subagent Model**: **One persistent session per role** (`一个角色一个会话，长期复用，不按时间换`), `Model: 'inherit'`, using dedicated persistent `table-core-coder` and `table-core-reviewer` roles (NOT 2-stage fresh-worker pipelines). Rotate ONLY when (1) context is nearly full/compressing, (2) 2 consecutive turns have zero verifiable output, or (3) the role finishes its track and switches domain — writing a one-time handover here ONLY when swapping.
+- **Subagent Model**: **One persistent session per role** (`一个角色一个会话，长期复用，不按时间换`), `Model: 'inherit'`, using dedicated persistent `table-core-coder` (`d211a53a-93c7-4624-9965-a4b29f99be4c`) and `table-core-reviewer` (`9533e23d-73cf-4404-aa8c-fedf407d8ccc`) roles. Rotate ONLY when (1) context is nearly full/compressing, (2) 2 consecutive turns have zero verifiable output, or (3) the role finishes its track and switches domain — writing a one-time handover here ONLY when swapping.
 - **Heartbeat**: 15-minute daemon cron (`*/15 * * * *`, `task-2289`). On heartbeat, if nothing is actionable/stalled, end turn immediately with **0 tool calls** and **no chat progress recap**. Update `HOURLY_BRIEF.md` ONLY on new commits, milestones, or new decisions.
 
 ## Handover Snapshot from Retired Subagents (Archived — Do Not Resume)
