@@ -126,6 +126,13 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k
 | ├ 仅引 `cellSelectionFeature` | — | **`4.48 kB`**（`0` spanning 泄漏） | 独立摇树 | — |
 | └ 仅引 `cellSpanningFeature` | — | **`1.76 kB`**（`0` selection 泄漏） | 独立摇树 | — |
 
+#### 新入口 `@tanstack/table-core/spreadsheet` 真实打包产物冒烟测试（`2026-11-29 00:39 +08:00` — **ALL PASS**）
+直接对 `packages/table-core/dist/` 通过 Node.js 原生 `package.json` `"exports"` 动态 `import()` 实跑：
+- **隔离校验**：`import('@tanstack/table-core')` 与 `stockFeatures` 均不包含 `cellSelectionFeature` / `cellSpanningFeature` / `spreadsheetFeatures`；`import('@tanstack/table-core/spreadsheet')` 导出 `["cellSelectionFeature", "cellSpanningFeature", "spreadsheetFeatures"]`；
+- **合并单元格**：`spanRows: true`（`rowSpan: 2` + `r1.region` 覆盖态）与 `spanColumns`（`colSpan: 2` + `r3.q1` 覆盖态）全过；
+- **跨合并选区与键盘导航**：`setFocusedCell('r0', 'region')`（合并单元格计 1 格）→ `extendCellSelection('right')`（覆盖 2 行合并共 3 逻辑格）→ `moveCellSelection('down')`（正确跳过 2 行合并落到 `r2:region`）→ `table.reset()` 清空选区，全过；
+- **独立按需注册**：仅注册 `cellSelectionFeature` 或仅注册 `cellSpanningFeature` 均独立通过。
+
 ### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患（下一步优先修复）
 1. **P1-1.1 原型/访问器绕过**：零插件调用 `column.getAggregationValue({ rows: customClassRows })` 在 `getCoreRowModel()` 之前会绕过 `CustomRow.prototype.getValue`；自定义插件 `assignRowPrototype` `getValue` 与 `initColumnInstanceData` 包装 `column.accessorFn` 也会被纯访问器快路径绕过。
 2. **P1-4.1 `O(1)` 聚合退化为 `O(N)`（比 `main` 慢 `40×–2,500×`）**：`count` / `first` / `last` 仍对 10 万行全扫 `checkPlainRows`（`2.60–2.82 ms` vs `<0.001 ms`）。
