@@ -252,13 +252,17 @@ function ensureNamedImport(source, name, importPath) {
 }
 
 function ensurePublicTypeImports(source, file) {
+  const normalizedFile = file.replaceAll('\\', '/')
   let next = source
 
-  if (!file.endsWith('/types/Table.d.ts') && /\bTable</.test(next)) {
+  if (!normalizedFile.endsWith('/types/Table.d.ts') && /\bTable</.test(next)) {
     next = ensureNamedImport(next, 'Table', getImportPath(file, 'Table'))
   }
 
-  if (!file.endsWith('/types/Column.d.ts') && /\bColumn</.test(next)) {
+  if (
+    !normalizedFile.endsWith('/types/Column.d.ts') &&
+    /\bColumn</.test(next)
+  ) {
     next = ensureNamedImport(next, 'Column', getImportPath(file, 'Column'))
   }
 
