@@ -1,11 +1,11 @@
-# Milestone Brief — Full 6-Scenario 100k Chromium E2E (`main` vs `75734592`): `2.9×–6.8×` Paint / `3.0×–746×` Core (`2026-11-29 06:08 +08:00`)
+# Milestone Brief — 1,000,000-Row Virtualized Scrolling Overhaul (`main` vs `3036e5e8`): `-98% ~ -99.7%` Scroll Heap Leak & `4.9×–13.5×` Faster Core (`2026-11-29 07:48 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`28.66 kB / 30 kB`（余量 `1.34 kB`）**，全仓 **70/70 Vitest `1,531/1,531` 通过（0 个 `expected fail`）**，真实 Chromium 100k E2E **21/21 指标 DOM 校验 `Parity: OK`**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.43 kB / 30 kB`（余量 `570 B`）**、`constructTable` **`6.00 kB / 6 kB`**，全仓 **71/71 Vitest `1,548/1,548` 通过（0 个 `expected fail`）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-2561`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 25 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 30 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -42,13 +42,18 @@
       - `filter_multi_column_incremental`: **`117.03 ms / 42.13 MB` (`main`) → `30.53 ms / 3.39 MB` (`3.83×` faster, `-92.0%` heap!)**
       - `tree_subrows_filter_from_root`: **`208.69 ms / 50.20 MB` (`main`) → `41.86 ms / 4.34 MB` (`4.99×` faster, `-91.4%` heap!)**
       - `tree_subrows_filter_from_leafs`: **`394.02 ms / 74.57 MB` (`main`) → `133.59 ms` (`min 98.8 ms`) (`2.95–3.99×` faster!)**
+26. `a7736744` — `docs(lab)`: Recorded full 6-scenario 100k Chromium E2E comparison (`main` vs `75734592`, 21/21 `Parity: OK`) and synced `ROADMAP.md`.
+27. `42feb70b` — `test(lab)`: Added minimal 1,000,000-row virtualized Chromium scrolling repro & CDP heap benchmark (`?mode=scroll1m&rows=1000000`, `ROW_HEIGHT = 32px` -> `32M px` end-to-end scroll to row `999,999`, 8-checkpoint DOM `cellChecksum` parity).
+28. `f0a43873` — **1M-Row Scroll Core (`APPROVE`)**: `perf(table-core): lazy CoreRowModel/row caches, bounded 2-gen cell cache, and direct cell._context` — lazy `CoreRowModel.rowsById`/`flatRows`, lazy prototype `_valuesCache`/`_uniqueValuesCache` via `defineLazyProp`, table-scoped 2-generation bounded `tableRowCellCaches` (`ROW_CELL_CACHE_GEN_CAP = 512`, 0 per-row `WeakMap`s & 0 per-row `tableMemo`s), direct lazy `cell._context`, zero-alloc plain-accessor `cell_getValue`/`row_getValue` with `columnsVersion` validation.
+29. `157617a6` — **1M-Row Scroll Features (`APPROVE`)**: `perf(table-core): bound visible/pinned cell caches and avoid eager _valuesCache materialization` — moved `getVisibleCells` / `getVisibleCellsByColumnId` / `getCenterVisibleCells` / `getStartVisibleCells` / `getEndVisibleCells` to bounded 2-gen cache, added table-level `visibleCellsPlanCache`, and updated filtering/grouping/aggregation readers to `getOwnValuesCache` so unvisited rows never materialize caches.
+30. `3036e5e8` — **1M-Row Scroll Test Suite (`APPROVE`)**: `test(table-core): add 1M-row virtualized scroll memory and cache invariant suite` (17/17 tests covering lazy `CoreRowModel`, prototype `_valuesCache` overrides & invalidation, 5,000-row scroll eviction & clean reconstruction, cold-row `getStartVisibleCells`/`getEndVisibleCells` memo stability, overridden `table.getRowId`, stale held `cell.getValue()`, and cold static `row_getAllCells` isolation).
 
-## 2. Verification & Bundle Size (100% Green — `1.34 kB` Root Headroom Intact)
+## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **70/70 `@tanstack/table-core` Vitest files passed** — **`1,531/1,531` passed | `0` expected fail** (all 10 original fuzz `it.fails` flipped green in `79647678`, plus PR-3b/4b/7a/5 regression suites); `eslint ./src --max-warnings=0` 0 errors / 0 warnings; `tsc` + `declaration-emit` 0 errors; `publint --strict` PASS; skill snippets 8/8 PASS.
-- **`size-limit` (minified + brotli-11, `HEAD` `75734592`)**:
-  - `@tanstack/table-core (everything)`: **`28.66 kB / 30 kB`** (`1.34 kB` headroom)
-  - `constructTable (core features only)`: **`5.46 kB / 6 kB`**
+- **Tests**: **71/71 `@tanstack/table-core` Vitest files passed** — **`1,548/1,548` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 new 1M-row scroll invariant tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` on all 18 changed files 0/0; `publint --strict` PASS.
+- **`size-limit` (minified + brotli-11, `HEAD` `3036e5e8`)**:
+  - `@tanstack/table-core (everything)`: **`29.43 kB / 30 kB`** (`570 B` headroom)
+  - `constructTable (core features only)`: **`6.00 kB / 6 kB`** (`PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
   - `aggregationFn_sum`: **`206 B / 300 B`**
@@ -63,9 +68,43 @@
 | `group_3level_aggregate`       |    707.1 ms / 72.6 MB | **276.6 ms** / 64.7 MB |               **276.6 ms** / 64.7 MB |                                      **2.56×** |                                  -10.9% |
 | `sort_multi_alphanumeric_cold` |  1,366.2 ms / 44.3 MB |   **88.4 ms** / 9.2 MB |                 **88.4 ms** / 9.2 MB |                                     **15.46×** |                                  -79.2% |
 
-## 4. Same-Window Real-Browser 100k Chromium E2E Comparisons
+## 4. Same-Window Real-Browser Chromium E2E Comparisons
 
-_Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k rows), headless Chromium `1400×900`, `input-to-paint` (`rAF -> MessageChannel`), 1 warmup + 3 measured runs back-to-back against untouched `main` (`6d48b56f`) in the exact same time window. **21/21 metrics `Parity: OK`** (identical DOM row counts, `firstRowId`, facet counts, and selection badges). Raw JSON saved in `benchmarks/lab/react-e2e/results-{main,ai-lab}.json`._
+### 0. 1,000,000-Row Virtualized Scrolling Overhaul (`main` `6d48b56f` vs `ai-lab` `3036e5e8`, 2026-11-29 07:45 +08:00)
+
+_Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `15` cols, `ROW_HEIGHT = 32px` -> `32,000,000 px` native Chromium scroll to row `999,999`, pinned start/end cols + visibility + row selection + row pinning), headless Chromium `1400×900`, CDP `Performance.getMetrics` (`JSHeapUsedSize`) after 2× `HeapProfiler.collectGarbage`, **1,337 scroll frames** + deep jumps to 25% / 50% / 75% / row `999,999`, **8/8 checkpoints `DOM cellChecksum Parity: OK`**. Raw JSON saved in `benchmarks/lab/react-e2e/results-scroll1m-{main,ai-lab}.json`._
+
+#### A. Real Chromium Browser (1,000,000 rows × 15 cols, CDP Heap + Per-Frame Scroll Latency)
+
+| Category | Metric | `main` (`6d48b56f`) | `ai-lab` (`3036e5e8`) | Improvement |
+| --- | --- | ---: | ---: | ---: |
+| **1M Mount** | Mount-to-Paint | `950.40 ms` | **`251.70 ms`** | **`3.78×`** (`-698.7 ms`) |
+| **1M Mount** | Mount TableCore | `887.90 ms` | **`182.20 ms`** | **`4.87×`** (`-705.7 ms`) |
+| **CDP Heap** | Baseline Data Heap (pre-mount) | `85.84 MB` | `85.85 MB` | identical |
+| **CDP Heap** | **Mount Heap Overhead (vs data)** | `+292.55 MB` (`378.39 MB`) | **`+100.86 MB`** (`186.71 MB`) | **`-65.5%`** (`-191.7 MB`) |
+| **CDP Heap** | Live Heap @ 9,990 / 24,990 / 39,990 rows | `448.9 / 554.1 / 658.9 MB` | **`190.1 / 191.9 / 192.1 MB`** | **Flat! (`-70.8%` @ 40k)** |
+| **CDP Heap** | **Scroll Retained Heap Leak (after 40k + deep jumps)** | **`+281.26 MB`** (`659.65 MB`) | **`+5.74 MB`** (`192.45 MB`) | **`-98.0%`** (**`49×` less leak!**) |
+| **CDP Heap** | Peak Pre-GC Heap | `680.30 MB` | **`223.08 MB`** | **`-67.2%`** (`-457.2 MB`) |
+| **TableCore** | Per-Frame p50 / p95 TableCore | `0.40 / 1.00 ms` | **`0.10 / 0.20 ms`** | **`4.0× / 5.0×`** |
+| **TableCore** | Per-Frame **p99 / Max TableCore** | `5.40 / 24.90 ms` | **`0.40 / 5.30 ms`** | **`13.5× / 4.7×`** |
+| **Browser Paint** | All-Frames p95 / Mean Scroll-to-Paint | `291.60 / 103.32 ms` | **`161.50 / 75.04 ms`** | **`1.81× / 1.38×`** |
+| **Browser Paint** | **Phase 3 (`25k -> 40k` rows) p95 Paint** | `325.00 ms` _(2.1× degradation)_ | **`135.40 ms`** _(flat!)_ | **`2.40×`** (`-189.6 ms`) |
+| **Browser Paint** | Deep Jumps (25%/50%/75%/`999,999`) p95 | `31.50 ms` | **`21.90 ms`** (`0` >50ms) | **`1.44×`** |
+
+#### B. Node `--expose-gc` 1,000,000-Row Long Scroll Stress Test (150,000 Distinct Rows Scrolled, 6,000 Frames × 25 Rows)
+
+| Metric (`1,000,000` rows × 15 cols) | Before (Pre-Overhaul) | After (`3036e5e8`) | Improvement |
+| --- | ---: | ---: | ---: |
+| `CoreRowModel (1M)` Time / Heap Overhead | `487.3 ms` / `+575.8 MB` | **`145.1 ms` / `+184.3 MB`** | **`3.36×`** / **`-68.0%` heap** |
+| Pass 1 (`0 -> 10k`, 400 frames) Total / p99 | `308.4 ms` / `9.19 ms` | **`73.3 ms` / `0.90 ms`** | **`4.21×`** / **`10.2×`** |
+| Pass 2 (`+40k`, 1,600 frames) Total / p99 | `1,213.7 ms` / `9.71 ms` | **`162.5 ms` / `0.24 ms`** | **`7.47×`** / **`40.5×`** |
+| **Pass 3 (`+100k`, 4,000 frames) Total / p50 / p99** | `5,698.3 ms` / `1.21` / `16.11 ms` | **`340.3 ms` / `0.07` / `0.15 ms`** | **`16.7×` / `17.3×` / `107×`!** |
+| **Scroll Retained Heap Leak (after 150k rows, post-GC)** | **`+1,943.3 MB`** (`2,895.2 MB`) | **`+5.8 MB`** (`566.1 MB`, flat!) | **`-99.70%`** (**`335×` less leak!**) |
+| **Major GC Pause (after 150k rows)** | **`1,451–1,623 ms`** (1.6s freeze!) | **`145–156 ms`** (flat!) | **`~10×` shorter GC pause!** |
+
+---
+
+_Below: 100k 6-scenario interactive suite (Production Vite 8 + React 19 + `@tanstack/react-virtual`, 26 DOM `<tr>`s / 100k rows, headless Chromium `1400×900`, `input-to-paint` `rAF -> MessageChannel`, 1 warmup + 3 measured runs, **21/21 `Parity: OK`**). Raw JSON saved in `benchmarks/lab/react-e2e/results-{main,ai-lab}.json`._
 
 ### A. Full 6-Scenario Same-Window Chromium E2E (`main` `6d48b56f` vs `ai-lab` `75734592`, 2026-11-29 06:04 +08:00)
 
