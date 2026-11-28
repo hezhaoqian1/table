@@ -9,6 +9,7 @@ import {
   createRevisionedRowModelMemo,
   defineLazyProp,
   getGroupedRowRawRows,
+  getOwnValuesCache,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -124,12 +125,11 @@ function _createGroupedRowModel<
       Partial<Row_ColumnGrouping>
     const isPlainRow =
       protoGetValue !== undefined && row.getValue === protoGetValue
-    const vc =
-      isPlainRow &&
-      isRowValuesCacheValid(row, columnsVersion) &&
-      hasOwnCacheKey(row._valuesCache)
-        ? row._valuesCache
+    const ownVc =
+      isPlainRow && isRowValuesCacheValid(row, columnsVersion)
+        ? getOwnValuesCache(row)
         : undefined
+    const vc = ownVc && hasOwnCacheKey(ownVc) ? ownVc : undefined
     const orig = isPlainRow
       ? (row.original as Record<string, unknown> | null | undefined)
       : undefined
@@ -278,21 +278,20 @@ function _createGroupedRowModel<
         // their inherited grouping values. Columns grouped at deeper
         // levels are still eligible for aggregation here.
         if (groupingIndex !== -1 && groupingIndex <= depth) {
-          if (hasOwn(this._valuesCache, colId)) {
-            return this._valuesCache[colId]
+          const thisVc = getOwnValuesCache(this)
+          if (thisVc && hasOwn(thisVc, colId)) {
+            return thisVc[colId]
           }
 
-          if (this !== row && hasOwn(row._valuesCache, colId)) {
-            return row._valuesCache[colId]
+          const origVc = this !== row ? getOwnValuesCache(row) : undefined
+          if (origVc && hasOwn(origVc, colId)) {
+            return origVc[colId]
           }
 
           if (groupedRows[0]) {
             const val = groupedRows[0].getValue(colId) ?? undefined
-            if (this !== row && this._valuesCache === row._valuesCache) {
-              this._valuesCache = Object.assign(
-                makeObjectMap(),
-                row._valuesCache,
-              )
+            if (this !== row && thisVc && thisVc === origVc) {
+              this._valuesCache = Object.assign(makeObjectMap(), origVc)
             }
             this._valuesCache[colId] = val
             return val

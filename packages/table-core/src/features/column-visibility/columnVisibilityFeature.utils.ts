@@ -5,7 +5,10 @@ import {
   makeObjectMap,
   setStateSlice,
 } from '../../utils'
-import { hasOwnCacheKey } from '../../core/internalCache'
+import {
+  hasOwnCacheKey,
+  peekRowCellCacheEntry,
+} from '../../core/internalCache'
 import { orderByColumnPinning } from '../../core/featureStubs'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -147,6 +150,77 @@ export function column_getToggleVisibilityHandler<
   }
 }
 
+interface VisibleCellsPlan {
+  vis: unknown
+  pin: unknown
+  order: ReadonlyArray<number> | null
+}
+
+const visibleCellsPlanCache = /* @__PURE__ */ new WeakMap<
+  object,
+  VisibleCellsPlan
+>()
+
+function getVisibleCellsPlan<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  leafColumns: ReadonlyArray<{ readonly id: string }>,
+  columnVisibility: ColumnVisibilityState | undefined,
+): VisibleCellsPlan {
+  const columnPinning = table.atoms.columnPinning?.get()
+  const cached = visibleCellsPlanCache.get(leafColumns)
+  if (
+    cached &&
+    cached.vis === columnVisibility &&
+    cached.pin === columnPinning
+  ) {
+    return cached
+  }
+
+  const len = leafColumns.length
+  const visibleIndices: Array<number> = []
+  const hasVisibility =
+    columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
+  for (let i = 0; i < len; i++) {
+    const colId = leafColumns[i]!.id
+    if (
+      !hasVisibility ||
+      ((hasOwn(columnVisibility, colId)
+        ? columnVisibility[colId]
+        : undefined) ??
+        true)
+    ) {
+      visibleIndices.push(i)
+    }
+  }
+
+  const ordered = orderByColumnPinning(
+    table,
+    visibleIndices,
+    (idx) => leafColumns[idx]!.id,
+  )
+
+  let isIdentity = ordered.length === len
+  if (isIdentity) {
+    for (let i = 0; i < len; i++) {
+      if (ordered[i] !== i) {
+        isIdentity = false
+        break
+      }
+    }
+  }
+
+  const plan: VisibleCellsPlan = {
+    vis: columnVisibility,
+    pin: columnPinning,
+    order: isIdentity ? null : ordered,
+  }
+  visibleCellsPlanCache.set(leafColumns, plan)
+  return plan
+}
+
 /**
  * Collects the cells from this row whose columns are visible.
  *
@@ -162,8 +236,40 @@ export function row_getVisibleCells<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>): Array<Cell<TFeatures, TData, unknown>> {
+  const table = row.table
   const allCells = row.getAllCells()
-  const columnVisibility = row.table.atoms.columnVisibility?.get()
+  const columnVisibility = table.atoms.columnVisibility?.get()
+  const leafColumns = table.getAllLeafColumns()
+  const entry = peekRowCellCacheEntry(table, row)
+  let aligned =
+    entry !== undefined && entry.a === allCells && entry.ac === leafColumns
+  if (!aligned && allCells.length === leafColumns.length) {
+    aligned = true
+    for (let i = 0; i < allCells.length; i++) {
+      if (allCells[i]!.column !== leafColumns[i]) {
+        aligned = false
+        break
+      }
+    }
+  }
+
+  if (aligned) {
+    const order = getVisibleCellsPlan(
+      table,
+      leafColumns,
+      columnVisibility,
+    ).order
+    if (!order) {
+      return allCells
+    }
+    const len = order.length
+    const result = new Array<Cell<TFeatures, TData, unknown>>(len)
+    for (let i = 0; i < len; i++) {
+      result[i] = allCells[order[i]!]!
+    }
+    return result
+  }
+
   let visibleCells: Array<Cell<TFeatures, TData, unknown>>
   if (!columnVisibility || !hasOwnCacheKey(columnVisibility)) {
     visibleCells = allCells
@@ -183,7 +289,7 @@ export function row_getVisibleCells<
     }
   }
 
-  return orderByColumnPinning(row.table, visibleCells, (cell) => cell.column.id)
+  return orderByColumnPinning(table, visibleCells, (cell) => cell.column.id)
 }
 
 /**

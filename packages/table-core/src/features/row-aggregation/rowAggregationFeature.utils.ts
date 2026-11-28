@@ -2,6 +2,7 @@ import { hasOwn, makeObjectMap } from '../../utils'
 import {
   getGroupedRowClonedResolver,
   getGroupedRowRawRows,
+  getOwnValuesCache,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -369,11 +370,10 @@ function checkPlainRows<
 ): boolean {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!
-    if (
-      row.getValue !== protoGetValue ||
-      (isRowValuesCacheValid(row, columnsVersion) &&
-        hasOwnCacheKey(row._valuesCache))
-    ) {
+    const vc = isRowValuesCacheValid(row, columnsVersion)
+      ? getOwnValuesCache(row)
+      : undefined
+    if (row.getValue !== protoGetValue || (vc && hasOwnCacheKey(vc))) {
       return false
     }
   }

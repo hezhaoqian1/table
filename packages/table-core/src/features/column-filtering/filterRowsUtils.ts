@@ -1,5 +1,5 @@
-import { defineLazyProp } from '../../core/internalCache'
-import { makeObjectMap } from '../../utils'
+import { defineLazyProp, getOwnValuesCache } from '../../core/internalCache'
+import { hasOwn, makeObjectMap } from '../../utils'
 import type { Row_ColumnFiltering } from './columnFilteringFeature.types'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Row } from '../../types/Row'
@@ -44,8 +44,11 @@ function cloneRowWithSubRows<
     Object.getPrototypeOf(row),
   ) as Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
   newRow._displayIndexCache = -1
-  newRow._uniqueValuesCache = row._uniqueValuesCache
-  newRow._valuesCache = row._valuesCache
+  if (hasOwn(row, '_uniqueValuesCache')) {
+    newRow._uniqueValuesCache = row._uniqueValuesCache
+  }
+  const ownValuesCache = getOwnValuesCache(row)
+  if (ownValuesCache) newRow._valuesCache = ownValuesCache
   newRow._valuesCacheVersion = row._valuesCacheVersion
   newRow.depth = row.depth
   newRow.id = row.id

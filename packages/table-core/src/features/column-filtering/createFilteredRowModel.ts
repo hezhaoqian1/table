@@ -8,6 +8,7 @@ import {
 import {
   createRevisionedRowModelMemo,
   defineLazyProp,
+  getOwnValuesCache,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -262,8 +263,9 @@ function matchRowGlobalFast<
     const canUsePlainGetValue =
       protoGetValue !== undefined && row.getValue === protoGetValue
     const original = row.original as Record<string, unknown> | null | undefined
-    const valuesCacheValid = isRowValuesCacheValid(row, columnsVersion)
-    const valuesCache = row._valuesCache
+    const valuesCache = isRowValuesCacheValid(row, columnsVersion)
+      ? getOwnValuesCache(row)
+      : undefined
 
     while (scanned < fastColCount) {
       const colIdx = scanned++
@@ -272,11 +274,7 @@ function matchRowGlobalFast<
 
       let raw: unknown
       if (plainKey !== undefined && canUsePlainGetValue) {
-        if (
-          valuesCacheValid &&
-          colId in valuesCache &&
-          hasOwn(valuesCache, colId)
-        ) {
+        if (valuesCache && colId in valuesCache && hasOwn(valuesCache, colId)) {
           raw = valuesCache[colId]
         } else {
           raw = original?.[plainKey]

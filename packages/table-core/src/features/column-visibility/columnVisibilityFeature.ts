@@ -3,6 +3,7 @@ import {
   assignTableAPIs,
   makeStateUpdater,
 } from '../../utils'
+import { getRowCellCacheEntry } from '../../core/internalCache'
 import {
   column_getCanHide,
   column_getIsVisible,
@@ -64,19 +65,39 @@ export const columnVisibilityFeature: TableFeature = {
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnVisibilityFeature', prototype, table, {
       row_getVisibleCells: {
-        fn: (row) => row_getVisibleCells(row),
-        memoDeps: (row) => [
-          row.getAllCells(),
-          table.atoms.columnPinning?.get(),
-          table.atoms.columnVisibility?.get(),
-        ],
+        fn: (row) => {
+          const rowTable = row.table
+          const allCells = row.getAllCells()
+          const pin = rowTable.atoms.columnPinning?.get()
+          const vis = rowTable.atoms.columnVisibility?.get()
+          const entry = getRowCellCacheEntry(rowTable, row)
+          if (
+            entry.vc &&
+            entry.va === allCells &&
+            entry.vp === pin &&
+            entry.vv === vis
+          ) {
+            return entry.vc as ReturnType<typeof row_getVisibleCells>
+          }
+          entry.va = allCells
+          entry.vp = pin
+          entry.vv = vis
+          return (entry.vc = row_getVisibleCells(row))
+        },
       },
       row_getVisibleCellsByColumnId: {
-        fn: (row) => row_getVisibleCellsByColumnId(row),
-        memoDeps: (row) => [
-          row.getAllCells(),
-          table.atoms.columnVisibility?.get(),
-        ],
+        fn: (row) => {
+          const rowTable = row.table
+          const allCells = row.getAllCells()
+          const vis = rowTable.atoms.columnVisibility?.get()
+          const entry = getRowCellCacheEntry(rowTable, row)
+          if (entry.vb && entry.vba === allCells && entry.vbv === vis) {
+            return entry.vb as ReturnType<typeof row_getVisibleCellsByColumnId>
+          }
+          entry.vba = allCells
+          entry.vbv = vis
+          return (entry.vb = row_getVisibleCellsByColumnId(row))
+        },
       },
     })
   },
