@@ -2242,3 +2242,1011 @@ describe('PR-2 Surprise Audit #3: prototype-inherited row.getValue override in m
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// 9. PR-2b: bounded lowerCache, lazy rowsById & Unicode parity
+// ---------------------------------------------------------------------------
+
+describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
+  function computeBruteForceGlobalIds<TData extends RowData & { id: string }>(
+    rows: ReadonlyArray<TData>,
+    accessors: ReadonlyArray<(row: TData) => unknown>,
+    query: string,
+    caseSensitive: boolean,
+  ): Array<string> {
+    if (query === '') {
+      return rows.map((r) => r.id)
+    }
+    const needle = caseSensitive ? query : query.toLowerCase()
+    const matchedIds: Array<string> = []
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      for (let c = 0; c < accessors.length; c++) {
+        const raw = accessors[c]!(row)
+        if (raw == null) continue
+        const text = caseSensitive ? String(raw) : String(raw).toLowerCase()
+        if (text.includes(needle)) {
+          matchedIds.push(row.id)
+          break
+        }
+      }
+    }
+    return matchedIds
+  }
+
+  function assertFilteredRowModelMatchesIds<
+    TData extends RowData & { id: string },
+  >(
+    table: Table<GfFeatures, TData>,
+    expectedIds: ReadonlyArray<string>,
+    label: string,
+  ): void {
+    const filtered = table.getFilteredRowModel()
+    expect(filtered.rows.map((r) => r.id), `${label}: rows`).toEqual(
+      expectedIds,
+    )
+    expect(filtered.flatRows.map((r) => r.id), `${label}: flatRows`).toEqual(
+      expectedIds,
+    )
+    expect(
+      Object.keys(filtered.rowsById).sort(),
+      `${label}: rowsById keys`,
+    ).toEqual([...expectedIds].sort())
+    for (const row of filtered.flatRows) {
+      expect(
+        Object.prototype.hasOwnProperty.call(filtered.rowsById, row.id),
+        `${label}: rowsById hasOwn(${row.id})`,
+      ).toBe(true)
+      expect(filtered.rowsById[row.id], `${label}: rowsById[${row.id}]`).toBe(
+        row,
+      )
+    }
+  }
+
+  function captureLowerCacheMaps<TResult>(run: () => TResult): {
+    result: TResult
+    maps: Array<Map<unknown, unknown>>
+    setCalls: number
+  } {
+    const origDesc = Object.getOwnPropertyDescriptor(Map.prototype, 'set')!
+    const origSet = Map.prototype.set
+    const observed = new Set<Map<unknown, unknown>>()
+    let setCalls = 0
+    function trackedSet(
+      this: Map<unknown, unknown>,
+      key: unknown,
+      value: unknown,
+    ): Map<unknown, unknown> {
+      if (typeof key === 'string' && typeof value === 'string') {
+        observed.add(this)
+        setCalls++
+      }
+      return origSet.call(this, key, value)
+    }
+    Object.defineProperty(Map.prototype, 'set', {
+      ...origDesc,
+      value: trackedSet,
+    })
+    try {
+      const result = run()
+      return { result, maps: Array.from(observed), setCalls }
+    } finally {
+      Object.defineProperty(Map.prototype, 'set', origDesc)
+    }
+  }
+
+  it('enforces lowerCache 256 hard cap + saturation and invalidates cleanly on data, columns, and defaultColumn mutations', () => {
+    interface CacheRow {
+      id: string
+      dept: string
+      note: string
+      altDept: string
+      altNote: string
+      extraA: string
+      extraB: string
+    }
+
+    const nonADepts = ['OpsCore', 'DevSec', 'CloudNet'] as const
+    const nonAAltDepts = ['CoreOps', 'SecOps', 'NetOps'] as const
+
+    const buildRows = (version: 1 | 2): Array<CacheRow> => {
+      const rows: Array<CacheRow> = []
+      for (let i = 0; i < 400; i++) {
+        let dept: string
+        let note: string
+        if (version === 1) {
+          if (i % 10 === 0) {
+            dept = 'AlphaOps'
+          } else if (i % 10 === 1) {
+            dept = 'AlloyHub'
+          } else {
+            dept = nonADepts[i % 3]!
+          }
+
+          if (i % 8 === 0) {
+            note = `Note-AlPhA-${i}`
+          } else if (i % 8 === 1) {
+            note = `Note-AlTeR-${i}`
+          } else if (i % 8 === 2) {
+            note = `Note-ApEx-${i}`
+          } else {
+            note = `Note-Item-${i}`
+          }
+        } else {
+          // Version 2 flips low-cardinality dept & high-cardinality note values
+          // both below and above the 256 lowerCache saturation cap.
+          if (i % 10 === 2) {
+            dept = 'AlPhA-V2'
+          } else if (i % 10 === 3) {
+            dept = 'AlloyV2'
+          } else {
+            dept = nonADepts[(i + 1) % 3]!
+          }
+
+          if (i % 8 === 3) {
+            note = `NoteV2-AlPhA-${i}`
+          } else if (i % 8 === 4) {
+            note = `NoteV2-AlTeR-${i}`
+          } else if (i % 8 === 5) {
+            note = `NoteV2-ApEx-${i}`
+          } else {
+            note = `NoteV2-Item-${i}`
+          }
+        }
+
+        const altDept =
+          i % 10 === 4
+            ? 'AlphaAlt'
+            : i % 10 === 5
+              ? 'AlloyAlt'
+              : nonAAltDepts[i % 3]!
+
+        const altNote =
+          i % 9 === 0
+            ? `Sub-AlPhA-${i}`
+            : i % 9 === 1
+              ? `Sub-AlLoY-${i}`
+              : i % 9 === 2
+                ? `Sub-OmEgA-${i}`
+                : `Sub-Entry-${i}`
+
+        const extraA = i % 50 === 7 ? 'DefOne-AlphaTag' : 'DefOne-Idle'
+        const extraB =
+          i % 50 === 19 ? `DefTwo-AlPhA-Row-${i}` : 'DefTwo-Idle'
+
+        rows.push({
+          id: `r${i}`,
+          dept,
+          note,
+          altDept,
+          altNote,
+          extraA,
+          extraB,
+        })
+      }
+      return rows
+    }
+
+    const assertMatchesFreshOracle = (
+      stateful: Table<GfFeatures, CacheRow>,
+      label: string,
+    ): void => {
+      const oracle = constructTable({
+        features: gfFeatures,
+        data: stateful.options.data,
+        columns: stateful.options.columns,
+        defaultColumn: stateful.options.defaultColumn,
+        getRowId: (r) => r.id,
+        globalFilterFn: 'includesString',
+        initialState: cloneState(stateful.store.state),
+      })
+      const sFiltered = stateful.getFilteredRowModel()
+      const oFiltered = oracle.getFilteredRowModel()
+      expect(
+        sFiltered.rows.map((r) => r.id),
+        `${label}: fresh oracle rows`,
+      ).toEqual(oFiltered.rows.map((r) => r.id))
+      expect(
+        Object.keys(sFiltered.rowsById).sort(),
+        `${label}: fresh oracle rowsById keys`,
+      ).toEqual(Object.keys(oFiltered.rowsById).sort())
+    }
+
+    const data1 = buildRows(1)
+    // Guarantee cardinality profile: 5 distinct dept values (hits lowerCache),
+    // 400 unique mixed-case note strings (> 256 cap), and 320 rows missing 'a'
+    // in dept so note's lowerCache is forced to saturate beyond 256 entries.
+    expect(new Set(data1.map((r) => r.dept)).size).toBe(5)
+    expect(new Set(data1.map((r) => r.note)).size).toBe(400)
+    expect(
+      data1.filter((r) => !r.dept.toLowerCase().includes('a')).length,
+    ).toBe(320)
+
+    const cols1: Array<ColumnDef<GfFeatures, CacheRow, unknown>> = [
+      { id: 'dept', accessorKey: 'dept', enableGlobalFilter: true },
+      { id: 'note', accessorKey: 'note', enableGlobalFilter: true },
+      { id: 'derived', header: 'Derived', enableGlobalFilter: true },
+    ]
+
+    const table = constructTable({
+      features: gfFeatures,
+      data: data1,
+      columns: cols1,
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+      defaultColumn: { accessorKey: 'extraA' },
+    })
+
+    // Warm core model & leaf columns before observing lowerCache Maps
+    table.getCoreRowModel()
+    table.getAllLeafColumns()
+
+    const accessors1: ReadonlyArray<(row: CacheRow) => unknown> = [
+      (r) => r.dept,
+      (r) => r.note,
+      (r) => r.extraA,
+    ]
+
+    // 1. Monotonic typing ('a' -> 'al' -> 'alpha'): verify exact 256 hard cap & auto-saturation
+    table.setGlobalFilter('a')
+    const v1StepA = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(v1StepA.maps.length).toBe(3)
+    expect(v1StepA.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(v1StepA.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
+      2, 5, 256,
+    ])
+    expect(v1StepA.setCalls).toBe(263)
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data1, accessors1, 'a', false),
+      'v1 query=a',
+    )
+
+    // Narrowing 'a' -> 'al' -> 'alpha' scans unseen high-cardinality `note` cells on
+    // AlloyHub rows AFTER saturation -> MUST NOT allocate or write past 256 cap.
+    table.setGlobalFilter('al')
+    const v1StepAl = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(v1StepAl.maps.length).toBe(0)
+    expect(v1StepAl.setCalls).toBe(0)
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data1, accessors1, 'al', false),
+      'v1 query=al',
+    )
+
+    table.setGlobalFilter('alpha')
+    const v1StepAlpha = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(v1StepAlpha.maps.length).toBe(0)
+    expect(v1StepAlpha.setCalls).toBe(0)
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data1, accessors1, 'alpha', false),
+      'v1 query=alpha',
+    )
+    assertMatchesFreshOracle(table, 'v1 query=alpha')
+
+    // Backspace & re-narrow parity across saturated cache
+    for (const query of ['al', 'a', 'alpha']) {
+      table.setGlobalFilter(query)
+      assertFilteredRowModelMatchesIds(
+        table,
+        computeBruteForceGlobalIds(data1, accessors1, query, false),
+        `v1 replay query=${query}`,
+      )
+    }
+    // Rows well past the 256 lowerCache cap whose ONLY match is mixed-case `note` MUST match
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r328')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r392')
+
+    const v1MapSet = new Set(v1StepA.maps)
+
+    // 2. Replace `data` with modified low- and high-cardinality values -> immediate exact results & fresh bounded caches
+    const data2 = buildRows(2)
+    expect(new Set(data2.map((r) => r.dept)).size).toBe(5)
+    expect(new Set(data2.map((r) => r.note)).size).toBe(400)
+
+    table.setOptions((prev) => ({ ...prev, data: data2 }))
+    const v2Swap = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(v2Swap.maps.length).toBe(3)
+    expect(v2Swap.maps.every((m) => !v1MapSet.has(m))).toBe(true)
+    expect(v2Swap.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(v2Swap.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
+      2, 5, 256,
+    ])
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data2, accessors1, 'alpha', false),
+      'v2 immediate active alpha',
+    )
+    assertMatchesFreshOracle(table, 'v2 immediate active alpha')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).not.toContain(
+      'r328',
+    )
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r355')
+
+    for (const query of ['a', 'al', 'alpha']) {
+      table.setGlobalFilter(query)
+      assertFilteredRowModelMatchesIds(
+        table,
+        computeBruteForceGlobalIds(data2, accessors1, query, false),
+        `v2 query=${query}`,
+      )
+    }
+
+    const v2MapSet = new Set(v2Swap.maps)
+
+    // 3. Replace ONLY `columns` (keep exact same `data` ref, swap accessorKey & accessorFn)
+    const cols2: Array<ColumnDef<GfFeatures, CacheRow, unknown>> = [
+      { id: 'dept', accessorKey: 'altDept', enableGlobalFilter: true },
+      { id: 'note', accessorFn: (r) => r.altNote, enableGlobalFilter: true },
+      { id: 'derived', header: 'Derived', enableGlobalFilter: true },
+    ]
+    const accessors2: ReadonlyArray<(row: CacheRow) => unknown> = [
+      (r) => r.altDept,
+      (r) => r.altNote,
+      (r) => r.extraA,
+    ]
+
+    table.setOptions((prev) => ({ ...prev, columns: cols2 }))
+    expect(table.options.data).toBe(data2)
+    const colsSwap = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(colsSwap.maps.length).toBe(3)
+    expect(colsSwap.maps.every((m) => !v2MapSet.has(m))).toBe(true)
+    expect(colsSwap.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(colsSwap.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
+      2, 5, 256,
+    ])
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data2, accessors2, 'alpha', false),
+      'cols-swap immediate active alpha',
+    )
+    assertMatchesFreshOracle(table, 'cols-swap immediate active alpha')
+    for (const query of ['a', 'al', 'alpha', 'omega']) {
+      table.setGlobalFilter(query)
+      assertFilteredRowModelMatchesIds(
+        table,
+        computeBruteForceGlobalIds(data2, accessors2, query, false),
+        `cols-swap query=${query}`,
+      )
+    }
+
+    const colsSwapMapSet = new Set(colsSwap.maps)
+
+    // 4. Replace ONLY `defaultColumn` (keep exact same `data` & `columns` refs)
+    table.setGlobalFilter('alpha')
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data2, accessors2, 'alpha', false),
+      'pre-defaultColumn alpha',
+    )
+
+    // 4a. Swap defaultColumn accessorKey: extraA -> extraB (immediate active query)
+    table.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { accessorKey: 'extraB' },
+    }))
+    expect(table.options.data).toBe(data2)
+    expect(table.options.columns).toBe(cols2)
+
+    const defKeySwap = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(defKeySwap.maps.length).toBe(3)
+    expect(defKeySwap.maps.every((m) => !colsSwapMapSet.has(m))).toBe(true)
+    expect(defKeySwap.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(Math.max(...defKeySwap.maps.map((m) => m.size))).toBe(256)
+
+    const accessors3: ReadonlyArray<(row: CacheRow) => unknown> = [
+      (r) => r.altDept,
+      (r) => r.altNote,
+      (r) => r.extraB,
+    ]
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data2, accessors3, 'alpha', false),
+      'defaultColumn-key immediate active alpha',
+    )
+    assertMatchesFreshOracle(table, 'defaultColumn-key immediate active alpha')
+    for (const query of ['alphatag', 'alpha-row', 'al']) {
+      table.setGlobalFilter(query)
+      assertFilteredRowModelMatchesIds(
+        table,
+        computeBruteForceGlobalIds(data2, accessors3, query, false),
+        `defaultColumn-key query=${query}`,
+      )
+    }
+
+    const defKeySwapMapSet = new Set(defKeySwap.maps)
+
+    // 4b. Swap defaultColumn to accessorFn coinciding with narrowing ('al' -> 'alpha')
+    // while keeping exact same `data` & `columns` refs. Note: constructColumn resolves
+    // defaultColumn.accessorFn ahead of columnDef.accessorKey, so col 0 ('dept') &
+    // col 2 ('derived') both evaluate defaultAccessorFn while col 1 keeps its own accessorFn.
+    const defaultAccessorFn = (row: CacheRow): string =>
+      row.id === 'r371' ? 'DefaultFn-AlPhAZ' : 'DefaultFn-None'
+    table.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { accessorFn: defaultAccessorFn },
+    }))
+    table.setGlobalFilter('alpha')
+    expect(table.options.data).toBe(data2)
+    expect(table.options.columns).toBe(cols2)
+
+    const defFnSwap = captureLowerCacheMaps(() => table.getFilteredRowModel())
+    expect(defFnSwap.maps.length).toBe(3)
+    expect(defFnSwap.maps.every((m) => !defKeySwapMapSet.has(m))).toBe(true)
+    expect(defFnSwap.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(Math.max(...defFnSwap.maps.map((m) => m.size))).toBe(256)
+
+    const accessors4: ReadonlyArray<(row: CacheRow) => unknown> = [
+      defaultAccessorFn,
+      (r) => r.altNote,
+      defaultAccessorFn,
+    ]
+    assertFilteredRowModelMatchesIds(
+      table,
+      computeBruteForceGlobalIds(data2, accessors4, 'alpha', false),
+      'defaultColumn-fn narrowing alpha',
+    )
+    assertMatchesFreshOracle(table, 'defaultColumn-fn narrowing alpha')
+    table.setGlobalFilter('alphaz')
+    assertFilteredRowModelMatchesIds(
+      table,
+      ['r371'],
+      'defaultColumn-fn query=alphaz',
+    )
+    assertMatchesFreshOracle(table, 'defaultColumn-fn query=alphaz')
+  })
+
+  it('enforces lazy rowsById contract and prototype-key safety across allMatched -> narrowed -> empty -> backspace -> clear', () => {
+    interface LazyRowsRow {
+      id: string
+      label: string
+    }
+
+    const data: Array<LazyRowsRow> = [
+      { id: '__proto__', label: 'Alpha Proto [A1]' },
+      { id: 'toString', label: 'Apex ToString [A1]' },
+      { id: 'constructor', label: 'Alloy Constructor [A1]' },
+      { id: 'valueOf', label: 'Amber Item [A1]' },
+      { id: 'row-1', label: 'Alpine One [A1]' },
+      { id: 'row-2', label: 'Acorn Two [A1]' },
+      { id: 'row-3', label: 'Atlas Three [A1]' },
+      { id: 'row-4', label: 'Alchemy Four [A1]' },
+    ]
+    const allIds = data.map((r) => r.id)
+    const partialIds = ['__proto__', 'constructor', 'row-1', 'row-4']
+    const narrowedFurtherIds = ['__proto__', 'row-1']
+
+    const columns: Array<ColumnDef<GfFeatures, LazyRowsRow, unknown>> = [
+      { id: 'label', accessorKey: 'label', enableGlobalFilter: true },
+    ]
+
+    const table = constructTable({
+      features: gfFeatures,
+      data,
+      columns,
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+
+    const core = table.getCoreRowModel()
+
+    // Step 1: globalFilter = 'a' matches 100% of rows (allMatched)
+    table.setGlobalFilter('a')
+    const filteredAll = table.getFilteredRowModel()
+    expect(filteredAll.rows.map((r) => r.id)).toEqual(allIds)
+    expect(filteredAll.flatRows.map((r) => r.id)).toEqual(allIds)
+    expect(filteredAll.rows).not.toBe(core.rows)
+    expect(filteredAll.flatRows).not.toBe(core.flatRows)
+    expect(
+      Object.getOwnPropertyDescriptor(filteredAll, 'rowsById')?.get,
+    ).toBeUndefined()
+    expect(filteredAll.rowsById).toBe(core.rowsById)
+    expect(
+      Object.prototype.hasOwnProperty.call(filteredAll.rowsById, '__proto__'),
+    ).toBe(true)
+    for (const row of core.flatRows) {
+      expect(
+        Object.prototype.hasOwnProperty.call(filteredAll.rowsById, row.id),
+      ).toBe(true)
+      expect(filteredAll.rowsById[row.id]).toBe(row)
+    }
+
+    // Step 2: globalFilter = 'al' partial match narrowed from allMatched (row 0 passes, row 1 fails)
+    table.setGlobalFilter('al')
+    const filteredPartial = table.getFilteredRowModel()
+    expect(filteredPartial.rows.map((r) => r.id)).toEqual(partialIds)
+    expect(filteredPartial.flatRows.map((r) => r.id)).toEqual(partialIds)
+    expect(filteredPartial.rows).not.toBe(filteredPartial.flatRows)
+
+    // Object.keys on rowModel itself MUST include 'rowsById' WITHOUT triggering the lazy getter
+    expect(Object.keys(filteredPartial)).toContain('rowsById')
+
+    // Assert rowsById is a lazy getter BEFORE reading filteredPartial.rowsById
+    const descBefore = Object.getOwnPropertyDescriptor(
+      filteredPartial,
+      'rowsById',
+    )
+    expect(typeof descBefore?.get).toBe('function')
+    expect(descBefore?.enumerable).toBe(true)
+    expect(descBefore?.configurable).toBe(true)
+
+    // Materialize rowsById and verify memoized own-property replacement & full contract
+    const partialRowsById = filteredPartial.rowsById
+    expect(filteredPartial.rowsById).toBe(partialRowsById)
+    const descAfter = Object.getOwnPropertyDescriptor(
+      filteredPartial,
+      'rowsById',
+    )
+    expect(descAfter?.get).toBeUndefined()
+    expect(descAfter?.value).toBe(partialRowsById)
+    expect(Object.getPrototypeOf(partialRowsById)).toBeNull()
+
+    // Object.keys parity
+    expect(Object.keys(partialRowsById).sort()).toEqual([...partialIds].sort())
+
+    // Spread `{ ...filtered.rowsById }` parity including prototype-named own keys
+    const spreadPartial = { ...partialRowsById }
+    expect(Object.keys(spreadPartial).sort()).toEqual([...partialIds].sort())
+    for (const id of partialIds) {
+      const expectedRow = core.rowsById[id]
+      expect(expectedRow).toBeDefined()
+      expect(Object.prototype.hasOwnProperty.call(spreadPartial, id)).toBe(true)
+      expect(spreadPartial[id]).toBe(expectedRow)
+    }
+    for (const missedId of ['toString', 'valueOf', 'row-2', 'row-3']) {
+      expect(
+        Object.prototype.hasOwnProperty.call(spreadPartial, missedId),
+      ).toBe(false)
+    }
+
+    // Hit lookups & strict row identity
+    for (const row of filteredPartial.flatRows) {
+      expect(
+        Object.prototype.hasOwnProperty.call(partialRowsById, row.id),
+      ).toBe(true)
+      expect(partialRowsById[row.id]).toBe(row)
+    }
+    expect(core.rowsById['__proto__']).toBeDefined()
+    expect(partialRowsById['__proto__']).toBe(core.rowsById['__proto__'])
+    expect(core.rowsById['constructor']).toBeDefined()
+    expect(partialRowsById['constructor']).toBe(core.rowsById['constructor'])
+
+    // Miss lookups (including prototype property names) MUST return undefined
+    expect(partialRowsById['toString']).toBeUndefined()
+    expect(partialRowsById['valueOf']).toBeUndefined()
+    expect(partialRowsById['hasOwnProperty']).toBeUndefined()
+    expect(partialRowsById['row-2']).toBeUndefined()
+    expect(partialRowsById['row-3']).toBeUndefined()
+    expect(partialRowsById['nonexistent']).toBeUndefined()
+
+    // Narrow further ('al' -> 'alp') to verify partial -> narrower partial lazy transition
+    table.setGlobalFilter('alp')
+    const filteredNarrower = table.getFilteredRowModel()
+    expect(
+      typeof Object.getOwnPropertyDescriptor(filteredNarrower, 'rowsById')?.get,
+    ).toBe('function')
+    assertFilteredRowModelMatchesIds(
+      table,
+      narrowedFurtherIds,
+      'narrowed alp',
+    )
+    expect(filteredNarrower.rowsById['constructor']).toBeUndefined()
+
+    // Step 3a: 'zzz' empty match (full-scan empty)
+    table.setGlobalFilter('zzz')
+    const filteredEmpty = table.getFilteredRowModel()
+    expect(filteredEmpty.rows).toEqual([])
+    expect(filteredEmpty.flatRows).toEqual([])
+    expect(Object.keys(filteredEmpty.rowsById)).toEqual([])
+    expect(Object.getPrototypeOf(filteredEmpty.rowsById)).toBeNull()
+    expect(filteredEmpty.rowsById['__proto__']).toBeUndefined()
+    expect(filteredEmpty.rowsById['toString']).toBeUndefined()
+    expect(filteredEmpty.rowsById['constructor']).toBeUndefined()
+    expect(filteredEmpty.rowsById['valueOf']).toBeUndefined()
+    expect(filteredEmpty.rowsById['row-1']).toBeUndefined()
+
+    // Step 3b: 'al' backspace (full-scan partial match -> lazy rowsById)
+    table.setGlobalFilter('al')
+    const filteredBackspaced = table.getFilteredRowModel()
+    expect(
+      typeof Object.getOwnPropertyDescriptor(filteredBackspaced, 'rowsById')
+        ?.get,
+    ).toBe('function')
+    assertFilteredRowModelMatchesIds(table, partialIds, 'backspace al')
+    expect(filteredBackspaced.rowsById['toString']).toBeUndefined()
+    expect(filteredBackspaced.rowsById['valueOf']).toBeUndefined()
+
+    // Step 3c: '' clear -> exact parity with core row model
+    table.setGlobalFilter('')
+    const filteredCleared = table.getFilteredRowModel()
+    expect(filteredCleared.rows.map((r) => r.id)).toEqual(allIds)
+    expect(filteredCleared.flatRows.map((r) => r.id)).toEqual(allIds)
+    expect(filteredCleared.rowsById).toBe(core.rowsById)
+    for (const row of core.flatRows) {
+      expect(
+        Object.prototype.hasOwnProperty.call(filteredCleared.rowsById, row.id),
+      ).toBe(true)
+      expect(filteredCleared.rowsById[row.id]).toBe(row)
+    }
+
+    // Step 4: Remaining allMatched narrowing branches:
+    // 4a. allMatched ('a') -> allMatched ('a1') -> empty via narrowing ('a1z')
+    table.setGlobalFilter('a')
+    expect(table.getFilteredRowModel().rowsById).toBe(core.rowsById)
+
+    table.setGlobalFilter('a1')
+    const filteredStillAll = table.getFilteredRowModel()
+    expect(filteredStillAll.rows.map((r) => r.id)).toEqual(allIds)
+    expect(filteredStillAll.rowsById).toBe(core.rowsById)
+
+    table.setGlobalFilter('a1z')
+    const filteredNarrowEmpty = table.getFilteredRowModel()
+    expect(filteredNarrowEmpty.rows).toEqual([])
+    expect(filteredNarrowEmpty.flatRows).toEqual([])
+    expect(Object.keys(filteredNarrowEmpty.rowsById)).toEqual([])
+    expect(filteredNarrowEmpty.rowsById['__proto__']).toBeUndefined()
+
+    // 4b. allMatched ('a') -> partial where row 0 ('__proto__') FAILS ('ap' -> ['toString'])
+    // plus verifying `{ ...rowModel }` materializes lazy rowsById cleanly
+    table.setGlobalFilter('a')
+    expect(table.getFilteredRowModel().rowsById).toBe(core.rowsById)
+
+    table.setGlobalFilter('ap')
+    const filteredRow0Miss = table.getFilteredRowModel()
+    expect(filteredRow0Miss.rows.map((r) => r.id)).toEqual(['toString'])
+    expect(
+      typeof Object.getOwnPropertyDescriptor(filteredRow0Miss, 'rowsById')?.get,
+    ).toBe('function')
+    const spreadRowModel = { ...filteredRow0Miss }
+    expect(Object.keys(spreadRowModel.rowsById)).toEqual(['toString'])
+    expect(spreadRowModel.rowsById['toString']).toBe(core.rowsById['toString'])
+    expect(spreadRowModel.rowsById['__proto__']).toBeUndefined()
+
+    // 4c. Narrowing from an unmaterialized lazy partial match ('a' -> 'al' [unread] -> 'alp')
+    // must keep prior snapshot's lazy rowsById isolated to its own rows.
+    table.setGlobalFilter('a')
+    expect(table.getFilteredRowModel().rows.length).toBe(data.length)
+    table.setGlobalFilter('al')
+    const unreadPartial = table.getFilteredRowModel()
+    expect(
+      typeof Object.getOwnPropertyDescriptor(unreadPartial, 'rowsById')?.get,
+    ).toBe('function')
+    expect(unreadPartial.rows.map((r) => r.id)).toEqual(partialIds)
+    table.setGlobalFilter('alp')
+    assertFilteredRowModelMatchesIds(
+      table,
+      narrowedFurtherIds,
+      'unmaterialized narrow alp',
+    )
+    expect(Object.keys(unreadPartial.rowsById).sort()).toEqual(
+      [...partialIds].sort(),
+    )
+    expect(unreadPartial.rowsById['constructor']).toBe(
+      core.rowsById['constructor'],
+    )
+  })
+
+  it('maintains bit-for-bit Unicode parity across Chinese, accented Latin, Turkish dotted/dotless I, and emoji surrogates for includesString and includesStringSensitive', () => {
+    interface UnicodeRow {
+      id: string
+      title: string
+      region: string
+    }
+
+    // Includes repeated `region` values ('北京工程', 'Straße 42', '🚀Space', 'İstanbul')
+    // so both lowerCache misses and lowerCache hits are exercised on Unicode strings,
+    // plus uppercase-only 'Ñ' (u6) and uppercase 'ẞ' (u15) to verify data-side case folding.
+    const data: Array<UnicodeRow> = [
+      { id: 'u0', title: '中文测试 Alpha', region: '北京工程' },
+      { id: 'u1', title: '北京工程 Team', region: '上海研发' },
+      { id: 'u2', title: 'Éric Dupont', region: '北京工程' },
+      { id: 'u3', title: 'élan vital', region: 'Montréal' },
+      { id: 'u4', title: 'ÜBER Systems', region: 'München' },
+      { id: 'u5', title: 'über alles', region: 'Straße 42' },
+      { id: 'u6', title: 'ESPAÑA Norte', region: 'Málaga' },
+      { id: 'u7', title: 'Español ñandú', region: 'ESPAÑA' },
+      { id: 'u8', title: 'İstanbul Hub', region: 'Türkiye' },
+      { id: 'u9', title: 'istanbul west', region: 'Anatolia' },
+      { id: 'u10', title: 'IĞDIR Station', region: 'East' },
+      { id: 'u11', title: 'ığdır valley', region: 'South' },
+      { id: 'u12', title: '🚀Rocket Launch', region: '🚀Space' },
+      { id: 'u13', title: '🚀rocket booster', region: '🚀Space' },
+      { id: 'u14', title: 'Große Straße', region: 'Straße 42' },
+      { id: 'u15', title: 'GROẞE WELT', region: 'İstanbul' },
+      { id: 'u16', title: 'Bosporus Ops', region: 'İstanbul' },
+    ]
+
+    const columns: Array<ColumnDef<GfFeatures, UnicodeRow, unknown>> = [
+      { id: 'title', accessorKey: 'title', enableGlobalFilter: true },
+      { id: 'region', accessorKey: 'region', enableGlobalFilter: true },
+    ]
+
+    const accessors: ReadonlyArray<(row: UnicodeRow) => unknown> = [
+      (r) => r.title,
+      (r) => r.region,
+    ]
+
+    const queries: ReadonlyArray<string> = [
+      // Chinese monotonic typing + backspace
+      '中',
+      '中文',
+      '中文测',
+      '中文测试',
+      '中文',
+      '北',
+      '北京',
+      '北京工',
+      '北京工程',
+      // Accented Latin (É/é, Ü/ü, ß/ẞ, ñ/Ñ) monotonic + bidirectional case flips
+      'é',
+      'ér',
+      'éri',
+      'éric',
+      'É',
+      'Ér',
+      'Éric',
+      'ÉLAN',
+      'é',
+      'él',
+      'élan',
+      'ü',
+      'üb',
+      'übe',
+      'über',
+      'Ü',
+      'ÜB',
+      'ÜBER',
+      'ß',
+      'straß',
+      'straße',
+      'Straße',
+      'ẞ',
+      'ñ',
+      'Ñ',
+      'españ',
+      'españa',
+      // Turkish dotted/dotless I (İ -> 'i\u0307', ı stays 'ı', I -> 'i')
+      'i',
+      'is',
+      'ist',
+      'ista',
+      'istanbul',
+      'İ',
+      'İs',
+      'İst',
+      'İstan',
+      'İstanbul',
+      'i\u0307stanbul',
+      'I',
+      'IĞ',
+      'IĞD',
+      'IĞDIR',
+      'iğ',
+      'iğdir',
+      'ı',
+      'ığ',
+      'ığd',
+      'ığdır',
+      // Emoji / UTF-16 surrogate pairs monotonic + case flips
+      '🚀',
+      '🚀r',
+      '🚀ro',
+      '🚀rock',
+      '🚀rocket',
+      '🚀',
+      '🚀R',
+      '🚀Rock',
+      '🚀Rocket',
+      '🚀s',
+      '🚀space',
+      '🚀Space',
+      // No-match & clear
+      '不存在',
+      '',
+    ]
+
+    for (const [fnName, caseSensitive] of [
+      ['includesString', false],
+      ['includesStringSensitive', true],
+    ] as const) {
+      const table = constructTable({
+        features: gfFeatures,
+        data,
+        columns,
+        getRowId: (r) => r.id,
+        globalFilterFn: fnName,
+      })
+
+      for (let i = 0; i < queries.length; i++) {
+        const query = queries[i]!
+        table.setGlobalFilter(query)
+
+        const expectedIds = computeBruteForceGlobalIds(
+          data,
+          accessors,
+          query,
+          caseSensitive,
+        )
+        assertFilteredRowModelMatchesIds(
+          table,
+          expectedIds,
+          `unicode(${fnName}) step=${i} query=${JSON.stringify(query)}`,
+        )
+
+        const oracle = constructTable({
+          features: gfFeatures,
+          data,
+          columns,
+          getRowId: (r) => r.id,
+          globalFilterFn: fnName,
+          initialState: cloneState(table.store.state),
+        })
+        expect(
+          table.getFilteredRowModel().rows.map((r) => r.id),
+          `unicode(${fnName}) fresh-oracle step=${i} query=${JSON.stringify(query)}`,
+        ).toEqual(oracle.getFilteredRowModel().rows.map((r) => r.id))
+      }
+
+      // Explicit non-tautological assertions for key Unicode case-folding rules
+      const runQueryIds = (q: string): Array<string> => {
+        table.setGlobalFilter(q)
+        return table.getFilteredRowModel().rows.map((r) => r.id)
+      }
+
+      expect(runQueryIds('中文测试')).toEqual(['u0'])
+      expect(runQueryIds('北京工程')).toEqual(['u0', 'u1', 'u2'])
+      expect(runQueryIds('Éric')).toEqual(['u2'])
+      expect(runQueryIds('éric')).toEqual(caseSensitive ? [] : ['u2'])
+      expect(runQueryIds('ÉLAN')).toEqual(caseSensitive ? [] : ['u3'])
+      expect(runQueryIds('ÜBER')).toEqual(caseSensitive ? ['u4'] : ['u4', 'u5'])
+      expect(runQueryIds('über')).toEqual(caseSensitive ? ['u5'] : ['u4', 'u5'])
+      expect(runQueryIds('Straße')).toEqual(['u5', 'u14'])
+      expect(runQueryIds('ß')).toEqual(
+        caseSensitive ? ['u5', 'u14'] : ['u5', 'u14', 'u15'],
+      )
+      expect(runQueryIds('ẞ')).toEqual(
+        caseSensitive ? ['u15'] : ['u5', 'u14', 'u15'],
+      )
+      expect(runQueryIds('ñ')).toEqual(caseSensitive ? ['u7'] : ['u6', 'u7'])
+      expect(runQueryIds('españa')).toEqual(caseSensitive ? [] : ['u6', 'u7'])
+      expect(runQueryIds('İstanbul')).toEqual(['u8', 'u15', 'u16'])
+      expect(runQueryIds('istanbul')).toEqual(['u9'])
+      expect(runQueryIds('i\u0307stanbul')).toEqual(
+        caseSensitive ? [] : ['u8', 'u15', 'u16'],
+      )
+      expect(runQueryIds('IĞDIR')).toEqual(['u10'])
+      expect(runQueryIds('iğdir')).toEqual(caseSensitive ? [] : ['u10'])
+      expect(runQueryIds('ığdır')).toEqual(['u11'])
+      expect(runQueryIds('ı')).toEqual(['u11'])
+      expect(runQueryIds('🚀Rocket')).toEqual(
+        caseSensitive ? ['u12'] : ['u12', 'u13'],
+      )
+      expect(runQueryIds('🚀rocket')).toEqual(
+        caseSensitive ? ['u13'] : ['u12', 'u13'],
+      )
+      expect(runQueryIds('🚀space')).toEqual(
+        caseSensitive ? [] : ['u12', 'u13'],
+      )
+
+      // Monotonic Turkish 'i' -> 'is' narrowing: 'İstanbul' matches 'i' under
+      // includesString ('i\u0307stanbul') and must drop cleanly on 'is', while
+      // dotless 'ığdır' (u11) must stay excluded from both 'i' and 'I'.
+      if (!caseSensitive) {
+        const iMatches = runQueryIds('i')
+        expect(iMatches).toContain('u8')
+        expect(iMatches).toContain('u9')
+        expect(iMatches).toContain('u15')
+        expect(iMatches).toContain('u16')
+        expect(iMatches).not.toContain('u11')
+        expect(runQueryIds('is')).toEqual(['u9'])
+        expect(runQueryIds('I')).not.toContain('u11')
+      }
+    }
+  })
+
+  it('handles prototype-named strings and mixed non-string values cleanly alongside combined columnFilters + allMatched globalFilter', () => {
+    interface ProtoCellRow {
+      id: string
+      group: string
+      token: string
+      misc: unknown
+    }
+
+    const data: Array<ProtoCellRow> = [
+      { id: 'p0', group: 'KeepA', token: '__proto__', misc: 42 },
+      { id: 'p1', group: 'KeepA', token: 'ToString', misc: NaN },
+      { id: 'p2', group: 'KeepA', token: 'Constructor', misc: Infinity },
+      { id: 'p3', group: 'DropA', token: 'ValueOf', misc: Symbol('SymCase') },
+      { id: 'p4', group: 'DropA', token: 'HasOwnProperty', misc: 1e21 },
+      { id: 'p5', group: 'DropA', token: 'ToString', misc: -0 },
+    ]
+
+    const columns: Array<ColumnDef<GfFeatures, ProtoCellRow, unknown>> = [
+      {
+        id: 'group',
+        accessorKey: 'group',
+        filterFn: 'includesString',
+        enableGlobalFilter: true,
+      },
+      {
+        id: 'token',
+        accessorKey: 'token',
+        filterFn: 'includesString',
+        enableGlobalFilter: true,
+      },
+      {
+        id: 'misc',
+        accessorKey: 'misc',
+        enableGlobalFilter: true,
+      },
+    ]
+
+    const accessors: ReadonlyArray<(row: ProtoCellRow) => unknown> = [
+      (r) => r.group,
+      (r) => r.token,
+      (r) => r.misc,
+    ]
+
+    const table = constructTable({
+      features: gfFeatures,
+      data,
+      columns,
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+
+    // 1. Prototype-named strings in lowerCache + non-string values (finite numbers, NaN, Infinity, Symbol)
+    for (const query of [
+      '__proto__',
+      'tostring',
+      'constructor',
+      'valueof',
+      'hasownproperty',
+      'proto',
+      'str',
+      'nan',
+      'infinity',
+      'symcase',
+      '1e+21',
+      '42',
+    ]) {
+      table.setGlobalFilter(query)
+      assertFilteredRowModelMatchesIds(
+        table,
+        computeBruteForceGlobalIds(data, accessors, query, false),
+        `proto-cell query=${query}`,
+      )
+    }
+
+    // 2. Global filter 'a' matches 100% of rows (every group has 'A'), while
+    //    columnFilter restricts to 'KeepA' -> MUST NOT falsely reuse allMatched rowsById
+    table.setColumnFilters([{ id: 'group', value: 'KeepA' }])
+    table.setGlobalFilter('a')
+
+    const core = table.getCoreRowModel()
+    const combined = table.getFilteredRowModel()
+    expect(combined.rows.map((r) => r.id)).toEqual(['p0', 'p1', 'p2'])
+    expect(
+      typeof Object.getOwnPropertyDescriptor(combined, 'rowsById')?.get,
+    ).toBe('function')
+    expect(combined.rowsById).not.toBe(core.rowsById)
+    expect(Object.keys(combined.rowsById).sort()).toEqual(['p0', 'p1', 'p2'])
+    expect(combined.rowsById['p3']).toBeUndefined()
+    expect(combined.rowsById['p4']).toBeUndefined()
+    expect(combined.rowsById['p5']).toBeUndefined()
+
+    // 3. Clearing columnFilters while keeping all-matching globalFilter 'a' restores allMatched
+    table.setColumnFilters([])
+    const allAfterClear = table.getFilteredRowModel()
+    expect(allAfterClear.rows.map((r) => r.id)).toEqual([
+      'p0',
+      'p1',
+      'p2',
+      'p3',
+      'p4',
+      'p5',
+    ])
+    expect(allAfterClear.rowsById).toBe(core.rowsById)
+  })
+})

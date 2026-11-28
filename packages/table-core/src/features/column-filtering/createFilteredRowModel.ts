@@ -7,6 +7,7 @@ import {
 } from '../../core/featureStubs'
 import {
   createRevisionedRowModelMemo,
+  defineLazyProp,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -36,10 +37,11 @@ interface RowModelFilterFlags {
 
 interface GlobalSearchCache {
   readonly columnsVersion: number
-  readonly caseSensitive: boolean
   readonly columns: ReadonlyArray<unknown>
   readonly texts: Array<string>
   readonly scannedCols: Uint16Array | Uint32Array
+  readonly lowerCaches:
+    Array<Map<string, string> | null | undefined> | undefined
 }
 
 interface GlobalSearchCacheSlots {
@@ -47,29 +49,52 @@ interface GlobalSearchCacheSlots {
   sensitive?: GlobalSearchCache
 }
 
-interface GlobalNarrowingState<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
-> {
-  readonly rowModel: RowModel<TFeatures, TData>
-  readonly flatRowsLength: number
-  readonly columnsVersion: number
-  readonly globalColumns: ReadonlyArray<unknown>
+interface GlobalNarrowingState {
+  readonly cache: GlobalSearchCache
   readonly globalFilterFn: unknown
-  readonly caseSensitive: boolean
   readonly query: string
-  readonly matchedIndices: Array<number>
+  readonly allMatched?: boolean
+  readonly matchedIndices?: Array<number>
 }
 
-interface GlobalNarrowingRef<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
-> {
-  current: GlobalNarrowingState<TFeatures, TData> | undefined
+interface GlobalNarrowingRef {
+  current: GlobalNarrowingState | undefined
 }
 
 const rowModelFilterFlags = new WeakMap<object, RowModelFilterFlags>()
 const globalSearchCaches = new WeakMap<object, GlobalSearchCacheSlots>()
+
+function makeSequentialIndices(len: number): Array<number> {
+  const indices = new Array<number>(len)
+  for (let i = 0; i < len; i++) {
+    indices[i] = i
+  }
+  return indices
+}
+
+function buildFlatRowModel<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  matchedRows: Array<Row<TFeatures, TData>> | undefined,
+  rowModel: RowModel<TFeatures, TData>,
+): RowModel<TFeatures, TData> {
+  const rows = matchedRows ?? rowModel.rows.slice()
+  const flatRows = rows.slice()
+  if (!matchedRows) {
+    return { rows, flatRows, rowsById: rowModel.rowsById }
+  }
+  const out = { rows, flatRows } as RowModel<TFeatures, TData>
+  defineLazyProp(out, 'rowsById', () => {
+    const map = makeObjectMap<Row<TFeatures, TData>>()
+    for (let i = 0; i < flatRows.length; i++) {
+      const r = flatRows[i]!
+      map[r.id] = r
+    }
+    return map
+  })
+  return out
+}
 
 function matchRowGlobalFast<
   TFeatures extends TableFeatures,
@@ -77,16 +102,15 @@ function matchRowGlobalFast<
 >(
   row: Row<TFeatures, TData>,
   rowIndex: number,
-  fastTexts: Array<string>,
-  fastScannedCols: Uint16Array | Uint32Array,
+  cache: GlobalSearchCache,
   globalColIds: ReadonlyArray<string>,
   globalPlainKeys: ReadonlyArray<string | undefined>,
-  fastColCount: number,
   fastGlobalQuery: string,
-  fastGlobalCaseSensitive: boolean,
   columnsVersion: number,
   protoGetValue: unknown,
 ): boolean {
+  const fastTexts = cache.texts
+  const fastScannedCols = cache.scannedCols
   let scanned = fastScannedCols[rowIndex]!
   let text = fastTexts[rowIndex]!
 
@@ -94,7 +118,9 @@ function matchRowGlobalFast<
     return true
   }
 
+  const fastColCount = globalColIds.length
   if (scanned < fastColCount) {
+    const lowerCaches = cache.lowerCaches
     const canUsePlainGetValue =
       protoGetValue !== undefined && row.getValue === protoGetValue
     const original = row.original as Record<string, unknown> | null | undefined
@@ -102,9 +128,9 @@ function matchRowGlobalFast<
     const valuesCache = row._valuesCache
 
     while (scanned < fastColCount) {
-      const colId = globalColIds[scanned]!
-      const plainKey = globalPlainKeys[scanned]
-      scanned++
+      const colIdx = scanned++
+      const colId = globalColIds[colIdx]!
+      const plainKey = globalPlainKeys[colIdx]
 
       let raw: unknown
       if (plainKey !== undefined && canUsePlainGetValue) {
@@ -122,8 +148,27 @@ function matchRowGlobalFast<
       }
 
       if (raw != null) {
-        const str = typeof raw === 'string' ? raw : String(raw)
-        const norm = fastGlobalCaseSensitive ? str : str.toLowerCase()
+        let norm = typeof raw === 'string' ? raw : String(raw)
+        if (lowerCaches) {
+          let colCache = lowerCaches[colIdx]
+          const cached = colCache ? colCache.get(norm) : undefined
+          if (cached !== undefined) {
+            norm = cached
+          } else {
+            const lower = norm.toLowerCase()
+            if (colCache !== null) {
+              if (!colCache) {
+                colCache = lowerCaches[colIdx] = new Map<string, string>()
+              }
+              if (colCache.size < 256) {
+                colCache.set(norm, lower)
+              } else {
+                lowerCaches[colIdx] = null
+              }
+            }
+            norm = lower
+          }
+        }
         if (norm.length > 0) {
           text = text.length > 0 ? text + '\0' + norm : norm
           if (norm.includes(fastGlobalQuery)) {
@@ -146,6 +191,9 @@ function sameColumns(
   a: ReadonlyArray<unknown>,
   b: ReadonlyArray<unknown>,
 ): boolean {
+  if (a.length !== b.length) {
+    return false
+  }
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) {
       return false
@@ -202,7 +250,7 @@ export function createFilteredRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
-    const narrowingRef: GlobalNarrowingRef<TFeatures, TData> = {
+    const narrowingRef: GlobalNarrowingRef = {
       current: undefined,
     }
 
@@ -248,7 +296,7 @@ function _createFilteredRowModel<
   TData extends RowData = any,
 >(
   table: Table_Internal<TFeatures, TData>,
-  narrowingRef: GlobalNarrowingRef<TFeatures, TData>,
+  narrowingRef: GlobalNarrowingRef,
 ): RowModel<TFeatures, TData> {
   const prevNarrowing = narrowingRef.current
   narrowingRef.current = undefined
@@ -385,7 +433,6 @@ function _createFilteredRowModel<
         if (
           !cache ||
           cache.columnsVersion !== columnsVersion ||
-          cache.columns.length !== numCols ||
           cache.texts.length !== flatRows.length ||
           !sameColumns(cache.columns, globallyFilterableColumns)
         ) {
@@ -393,13 +440,17 @@ function _createFilteredRowModel<
           texts.fill('')
           cache = {
             columnsVersion,
-            caseSensitive: fastGlobalCaseSensitive,
             columns: globallyFilterableColumns.slice(),
             texts,
             scannedCols:
               numCols > 65535
                 ? new Uint32Array(flatRows.length)
                 : new Uint16Array(flatRows.length),
+            lowerCaches: fastGlobalCaseSensitive
+              ? undefined
+              : new Array<Map<string, string> | null | undefined>(numCols).fill(
+                  undefined,
+                ),
           }
           if (!slots) {
             slots = {}
@@ -428,10 +479,23 @@ function _createFilteredRowModel<
   const isGlobalOnly =
     !columnFilters?.length && resolvedColumnFilters.length === 0
 
+  const saveNarrowing = (
+    cache: GlobalSearchCache,
+    matchedIndices?: Array<number>,
+  ) => {
+    narrowingRef.current = {
+      cache,
+      globalFilterFn: activeGlobalFilterFn,
+      query: fastGlobalQuery,
+      allMatched: !matchedIndices,
+      matchedIndices,
+    }
+  }
+
   // Incremental monotonic subset narrowing: when typing further characters
   // (nextQ.includes(prevQ)) for built-in includesString / includesStringSensitive
   // on a flat global-only table, new matches are guaranteed to be a subset of
-  // prevNarrowing.matchedIndices.
+  // prevNarrowing (all rows when allMatched, or prevNarrowing.matchedIndices).
   if (
     isFlat &&
     isGlobalOnly &&
@@ -439,46 +503,36 @@ function _createFilteredRowModel<
     globalColIds &&
     globalPlainKeys &&
     prevNarrowing &&
-    prevNarrowing.rowModel === rowModel &&
-    prevNarrowing.flatRowsLength === flatRows.length &&
-    prevNarrowing.columnsVersion === columnsVersion &&
+    prevNarrowing.cache === fastGlobalCache &&
     prevNarrowing.globalFilterFn === activeGlobalFilterFn &&
-    prevNarrowing.caseSensitive === fastGlobalCaseSensitive &&
-    prevNarrowing.globalColumns.length === fastGlobalCache.columns.length &&
-    sameColumns(prevNarrowing.globalColumns, fastGlobalCache.columns) &&
-    fastGlobalQuery.length >= prevNarrowing.query.length &&
     fastGlobalQuery.includes(prevNarrowing.query) &&
-    flags &&
-    flags.hadFilters &&
+    flags?.hadFilters &&
     !flags.hadMeta &&
-    flags.filterKeys !== undefined &&
-    flags.filterKeys.length === 1 &&
+    flags.filterKeys?.length === 1 &&
     flags.filterKeys[0] === '__global__'
   ) {
     // Mark filterKeys undefined before mutating rows so an exception forces a
     // clean full reset on the next run.
     flags.filterKeys = undefined
-    const fastTexts = fastGlobalCache.texts
-    const fastScannedCols = fastGlobalCache.scannedCols
-    const fastColCount = globalColIds.length
-    const prevMatched = prevNarrowing.matchedIndices
-    const nextMatched: Array<number> = []
-    const narrowedRows: Array<Row<TFeatures, TData>> = []
-    const narrowedRowsById = makeObjectMap<Row<TFeatures, TData>>()
+    const prevMatched = prevNarrowing.allMatched
+      ? undefined
+      : prevNarrowing.matchedIndices
+    let nextMatched: Array<number> | undefined = prevMatched ? [] : undefined
+    let narrowedRows: Array<Row<TFeatures, TData>> | undefined = prevMatched
+      ? []
+      : undefined
+    const count = prevMatched ? prevMatched.length : flatRows.length
 
-    for (let k = 0; k < prevMatched.length; k++) {
-      const rowIndex = prevMatched[k]!
+    for (let k = 0; k < count; k++) {
+      const rowIndex = prevMatched ? prevMatched[k]! : k
       const row = flatRows[rowIndex]!
       const matched = matchRowGlobalFast(
         row,
         rowIndex,
-        fastTexts,
-        fastScannedCols,
+        fastGlobalCache,
         globalColIds,
         globalPlainKeys,
-        fastColCount,
         fastGlobalQuery,
-        fastGlobalCaseSensitive,
         columnsVersion,
         protoGetValue,
       )
@@ -486,31 +540,20 @@ function _createFilteredRowModel<
         row.columnFilters ?? (row.columnFilters = makeObjectMap())
       rowColumnFilters.__global__ = matched
       if (matched) {
-        nextMatched.push(rowIndex)
-        narrowedRows.push(row)
-        narrowedRowsById[row.id] = row
+        if (narrowedRows && nextMatched) {
+          nextMatched.push(rowIndex)
+          narrowedRows.push(row)
+        }
+      } else if (!narrowedRows) {
+        narrowedRows = rowModel.rows.slice(0, k)
+        nextMatched = makeSequentialIndices(k)
       }
     }
 
-    flags.hadFilters = true
-    flags.hadMeta = false
     flags.filterKeys = activeFilterKeys
-    narrowingRef.current = {
-      rowModel,
-      flatRowsLength: flatRows.length,
-      columnsVersion,
-      globalColumns: fastGlobalCache.columns,
-      globalFilterFn: activeGlobalFilterFn,
-      caseSensitive: fastGlobalCaseSensitive,
-      query: fastGlobalQuery,
-      matchedIndices: nextMatched,
-    }
+    saveNarrowing(fastGlobalCache, nextMatched)
 
-    return {
-      rows: narrowedRows,
-      flatRows: narrowedRows.slice(),
-      rowsById: narrowedRowsById,
-    }
+    return buildFlatRowModel(narrowedRows, rowModel)
   }
 
   const canReuseColumnFilters =
@@ -536,14 +579,9 @@ function _createFilteredRowModel<
     (resolvedColumnFilters.length > 0 || hasActiveGlobalFilter) &&
     hasUniqueColumnFilterIds(resolvedColumnFilters)
 
-  const fusedRows: Array<Row<TFeatures, TData>> | undefined = canFuseFlat
-    ? []
-    : undefined
-  const fusedRowsById = canFuseFlat
-    ? makeObjectMap<Row<TFeatures, TData>>()
-    : undefined
-  const matchedIndices: Array<number> | undefined =
-    canFuseFlat && isGlobalOnly && fastGlobalCache ? [] : undefined
+  const trackNarrowing = Boolean(canFuseFlat && isGlobalOnly && fastGlobalCache)
+  let fusedRows: Array<Row<TFeatures, TData>> | undefined
+  let matchedIndices: Array<number> | undefined
 
   let activeRow:
     | (Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>)
@@ -567,9 +605,6 @@ function _createFilteredRowModel<
   const rootRows = rowModel.rows
   const colFilterCount = resolvedColumnFilters.length
   const globalFilterCount = resolvedGlobalFilters.length
-  const fastTexts = fastGlobalCache?.texts
-  const fastScannedCols = fastGlobalCache?.scannedCols
-  const fastColCount = globalColIds?.length ?? 0
 
   // Flag the pre-filtered row model with each filter state
   for (let i = 0; i < flatRows.length; i++) {
@@ -608,17 +643,14 @@ function _createFilteredRowModel<
       }
     }
 
-    if (fastTexts && fastScannedCols && globalColIds && globalPlainKeys) {
+    if (fastGlobalCache && globalColIds && globalPlainKeys) {
       const matched = matchRowGlobalFast(
         row,
         i,
-        fastTexts,
-        fastScannedCols,
+        fastGlobalCache,
         globalColIds,
         globalPlainKeys,
-        fastColCount,
         fastGlobalQuery,
-        fastGlobalCaseSensitive,
         columnsVersion,
         protoGetValue,
       )
@@ -658,9 +690,15 @@ function _createFilteredRowModel<
       if (row !== rootRows[i] || row.subRows.length > 0) {
         canFuseFlat = false
       } else if (rowPasses) {
-        fusedRows!.push(row)
-        fusedRowsById![row.id] = row
-        matchedIndices?.push(i)
+        if (fusedRows) {
+          fusedRows.push(row)
+          matchedIndices?.push(i)
+        }
+      } else if (!fusedRows) {
+        fusedRows = rootRows.slice(0, i)
+        if (trackNarrowing) {
+          matchedIndices = makeSequentialIndices(i)
+        }
       }
     }
   }
@@ -670,24 +708,11 @@ function _createFilteredRowModel<
   flags.hadMeta = hadMetaThisRun
   flags.filterKeys = activeFilterKeys
 
-  if (canFuseFlat && fusedRows && fusedRowsById) {
-    if (matchedIndices && fastGlobalCache) {
-      narrowingRef.current = {
-        rowModel,
-        flatRowsLength: flatRows.length,
-        columnsVersion,
-        globalColumns: fastGlobalCache.columns,
-        globalFilterFn: activeGlobalFilterFn,
-        caseSensitive: fastGlobalCaseSensitive,
-        query: fastGlobalQuery,
-        matchedIndices,
-      }
+  if (canFuseFlat) {
+    if (trackNarrowing && fastGlobalCache) {
+      saveNarrowing(fastGlobalCache, matchedIndices)
     }
-    return {
-      rows: fusedRows,
-      flatRows: fusedRows.slice(),
-      rowsById: fusedRowsById,
-    }
+    return buildFlatRowModel(fusedRows, rowModel)
   }
 
   const filterRowsImpl =
