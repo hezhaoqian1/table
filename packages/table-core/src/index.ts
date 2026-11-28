@@ -44,7 +44,7 @@ export * from './core/headers/coreHeadersFeature'
 export * from './core/headers/coreHeadersFeature.types'
 
 // Rows
-export * from './core/rows/constructRow'
+export { constructRow } from './core/rows/constructRow'
 export * from './core/rows/coreRowsFeature'
 export * from './core/rows/coreRowsFeature.types'
 

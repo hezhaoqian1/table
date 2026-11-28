@@ -1,4 +1,4 @@
-import { markPlainAccessorFn } from '../internalCache'
+import { getTableColumnsVersion, markPlainAccessorFn } from '../internalCache'
 import type { Table_Internal } from '../../types/Table'
 import type { CellData, RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -88,7 +88,11 @@ export function constructColumn<
       accessorFn = (originalRow: TData) =>
         (originalRow as any)[resolvedColumnDef.accessorKey]
       if (typeof accessorKey === 'string') {
-        markPlainAccessorFn(accessorFn, accessorKey)
+        markPlainAccessorFn(
+          accessorFn,
+          accessorKey,
+          getTableColumnsVersion(table),
+        )
       }
     }
   }

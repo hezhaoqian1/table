@@ -1,7 +1,11 @@
 import { flattenBy, hasOwn, makeObjectMap } from '../../utils'
-import { constructCell } from '../cells/constructCell'
 import { expandRowModel } from '../featureStubs'
-import { getTableColumnsVersion } from '../internalCache'
+import {
+  getOwnValuesCache,
+  getPlainAccessorKey,
+  getTableColumnsVersion,
+} from '../internalCache'
+import { getRowAllCellsCached } from './constructRow'
 import type { Table_Internal } from '../../types/Table'
 import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -50,15 +54,18 @@ export function table_getRowsInDisplayOrder<
   return rows
 }
 
-function syncRowValueCaches<
+function syncOwnRowValueCaches<
   TFeatures extends TableFeatures,
   TData extends RowData,
->(row: Row<TFeatures, TData>) {
-  const columnsVersion = getTableColumnsVersion(row.table)
+>(row: Row<TFeatures, TData>, columnsVersion: number) {
   if (row._valuesCacheVersion !== columnsVersion) {
     if (row._valuesCacheVersion !== undefined) {
-      row._valuesCache = makeObjectMap()
-      row._uniqueValuesCache = makeObjectMap()
+      if (hasOwn(row, '_valuesCache')) {
+        row._valuesCache = makeObjectMap()
+      }
+      if (hasOwn(row, '_uniqueValuesCache')) {
+        row._uniqueValuesCache = makeObjectMap()
+      }
     }
     row._valuesCacheVersion = columnsVersion
   }
@@ -79,21 +86,34 @@ export function row_getValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, columnId: string) {
-  syncRowValueCaches(row)
+  const table = row.table
+  const columnsVersion = getTableColumnsVersion(table)
+  syncOwnRowValueCaches(row, columnsVersion)
 
-  if (hasOwn(row._valuesCache, columnId)) {
-    return row._valuesCache[columnId]
+  const vc = getOwnValuesCache(row)
+  if (vc && hasOwn(vc, columnId)) {
+    return vc[columnId]
   }
 
-  const column = row.table.getColumn(columnId)
+  const column = table.optionsStore
+    ? table._reactivity.untrack(() => table.getColumn(columnId))
+    : table.getColumn(columnId)
 
   if (!column?.accessorFn) {
     return undefined
   }
 
-  row._valuesCache[columnId] = column.accessorFn(row.original, row.index)
+  const plainKey = getPlainAccessorKey(column, columnsVersion)
+  if (plainKey !== undefined) {
+    return (row.original as Record<string, unknown> | null | undefined)?.[
+      plainKey
+    ]
+  }
 
-  return row._valuesCache[columnId]
+  const value = column.accessorFn(row.original, row.index)
+  row._valuesCache[columnId] = value
+
+  return value
 }
 
 /**
@@ -111,9 +131,13 @@ export function row_getUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, columnId: string) {
-  syncRowValueCaches(row)
+  const columnsVersion = getTableColumnsVersion(row.table)
+  syncOwnRowValueCaches(row, columnsVersion)
 
-  if (hasOwn(row._uniqueValuesCache, columnId)) {
+  if (
+    hasOwn(row, '_uniqueValuesCache') &&
+    hasOwn(row._uniqueValuesCache, columnId)
+  ) {
     return row._uniqueValuesCache[columnId]
   }
 
@@ -255,26 +279,7 @@ export function row_getAllCells<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>): Array<Cell<TFeatures, TData, unknown>> {
-  const columns = row.table.getAllLeafColumns()
-  // WeakMap so cells keyed by replaced column instances can be collected;
-  // rows are memoized on data only and outlive column generations
-  let cache = row._cellsCache
-  if (!cache) {
-    cache = row._cellsCache = new WeakMap()
-  }
-  const cells: Array<Cell<TFeatures, TData, unknown>> = new Array(
-    columns.length,
-  )
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i]!
-    let cell = cache.get(column)
-    if (!cell) {
-      cell = constructCell(column, row, row.table)
-      cache.set(column, cell)
-    }
-    cells[i] = cell
-  }
-  return cells
+  return getRowAllCellsCached(row).slice()
 }
 
 /**

@@ -19,8 +19,12 @@ export const coreCellsFeature: TableFeature = {
         fn: (cell) => cell_renderValue(cell),
       },
       cell_getContext: {
-        fn: (cell) => cell_getContext(cell),
-        memoDeps: (cell) => [cell],
+        fn: (cell) => {
+          const host = cell as unknown as {
+            _context?: ReturnType<typeof cell_getContext>
+          }
+          return (host._context ??= cell_getContext(cell))
+        },
       },
     })
   },

@@ -1,7 +1,7 @@
 import { assignPrototypeAPIs, assignTableAPIs } from '../../utils'
-import { markStockRowGetValue } from '../internalCache'
+import { getRowCellCacheEntry, markStockFn } from '../internalCache'
+import { getRowAllCellsCached } from './constructRow'
 import {
-  row_getAllCells,
   row_getAllCellsByColumnId,
   row_getDisplayIndex,
   row_getLeafRows,
@@ -27,12 +27,18 @@ export const coreRowsFeature: TableFeature = {
         fn: (row) => row_getDisplayIndex(row),
       },
       row_getAllCellsByColumnId: {
-        fn: (row) => row_getAllCellsByColumnId(row),
-        memoDeps: (row) => [row.getAllCells()],
+        fn: (row) => {
+          const allCells = row.getAllCells()
+          const entry = getRowCellCacheEntry(row.table, row)
+          if (entry.ba === allCells) {
+            return entry.b as ReturnType<typeof row_getAllCellsByColumnId>
+          }
+          entry.ba = allCells
+          return (entry.b = row_getAllCellsByColumnId(row))
+        },
       },
       row_getAllCells: {
-        fn: (row) => row_getAllCells(row),
-        memoDeps: (row) => [row.table.getAllLeafColumns()],
+        fn: (row) => getRowAllCellsCached(row),
       },
       row_getLeafRows: {
         fn: (row) => row_getLeafRows(row),
@@ -54,7 +60,7 @@ export const coreRowsFeature: TableFeature = {
         fn: (row, columnId) => row_renderValue(row, columnId),
       },
     })
-    markStockRowGetValue(prototype.getValue as object)
+    markStockFn(prototype.getValue as object)
   },
   constructTableAPIs: (table) => {
     assignTableAPIs('coreRowsFeature', table, {
@@ -81,5 +87,6 @@ export const coreRowsFeature: TableFeature = {
         memoDeps: () => [table.getCoreRowModel()],
       },
     })
+    markStockFn(table.getRowId)
   },
 }

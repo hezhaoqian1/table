@@ -1,3 +1,9 @@
+import { hasOwn } from '../../utils'
+import {
+  getPlainAccessorKey,
+  getTableColumnsVersion,
+  isStockFn,
+} from '../internalCache'
 import type { CellData, RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Cell } from '../../types/Cell'
@@ -18,7 +24,19 @@ export function cell_getValue<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(cell: Cell<TFeatures, TData, TValue>): TValue {
-  return cell.row.getValue(cell.column.id)
+  const row = cell.row
+  if (isStockFn(row.getValue) && !hasOwn(row, '_valuesCache')) {
+    const key = getPlainAccessorKey(
+      cell.column,
+      getTableColumnsVersion(cell.table),
+    )
+    if (key !== undefined) {
+      return (row.original as Record<string, unknown> | null | undefined)?.[
+        key
+      ] as TValue
+    }
+  }
+  return row.getValue(cell.column.id)
 }
 
 /**

@@ -50,6 +50,7 @@ export function constructCell<
   cell.column = column
   cell.id = `${row.id}_${column.id}`
   cell.row = row
+  ;(cell as unknown as { _context?: unknown })._context = undefined
 
   // Initialize instance-specific data for features that need it
   const initFns = table._cellInstanceInitFns

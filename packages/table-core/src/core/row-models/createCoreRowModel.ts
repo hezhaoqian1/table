@@ -1,6 +1,11 @@
-import { constructRow } from '../rows/constructRow'
+import { constructRowFast, getRowPrototype } from '../rows/constructRow'
 import { makeObjectMap, skipFirstRun, tableMemo } from '../../utils'
-import { createRowModelRevision } from '../internalCache'
+import {
+  createRowModelRevision,
+  defineLazyProp,
+  getTableColumnsVersion,
+  isStockFn,
+} from '../internalCache'
 import {
   autoResetCellSelection,
   autoResetExpanded,
@@ -45,73 +50,70 @@ export function createCoreRowModel<
   }
 }
 
-function accessRows<TFeatures extends TableFeatures, TData extends RowData>(
-  table: Table_Internal<TFeatures, TData>,
-  rowModel: RowModel<TFeatures, TData>,
-  originalRows: ReadonlyArray<TData>,
-  depth = 0,
-  parentRow?: Row<TFeatures, TData>,
-): Array<Row<TFeatures, TData>> {
-  const rows = [] as Array<Row<TFeatures, TData>>
-
-  for (let i = 0; i < originalRows.length; i++) {
-    const originalRow = originalRows[i]!
-    // Make the row
-    const row = constructRow(
-      table,
-      table.getRowId(originalRow, i, parentRow),
-      originalRow,
-      i,
-      depth,
-      undefined,
-      parentRow?.id,
-    )
-
-    // Keep track of every row in a flat array
-    rowModel.flatRows.push(row)
-    // Also keep track of every row by its ID
-    rowModel.rowsById[row.id] = row
-    // Push table row into parent
-    rows.push(row)
-
-    // Get the original subrows
-    if (table.options.getSubRows) {
-      row.originalSubRows = table.options.getSubRows(originalRow, i)
-
-      // Then recursively access them
-      if (row.originalSubRows?.length) {
-        row.subRows = accessRows(
-          table,
-          rowModel,
-          row.originalSubRows,
-          depth + 1,
-          row,
-        )
-      }
-    }
-  }
-
-  return rows
-}
-
 function _createCoreRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
   table: Table_Internal<TFeatures, TData>,
   data: ReadonlyArray<TData>,
-): {
-  rows: Array<Row<TFeatures, TData>>
-  flatRows: Array<Row<TFeatures, TData>>
-  rowsById: Record<string, Row<TFeatures, TData>>
-} {
-  const rowModel: RowModel<TFeatures, TData> = {
-    rows: [],
-    flatRows: [],
-    rowsById: makeObjectMap(),
+): RowModel<TFeatures, TData> {
+  const rowPrototype = data.length ? getRowPrototype(table) : null
+  const columnsVersion = getTableColumnsVersion(table)
+  const initFns = table._rowInstanceInitFns
+  const getSubRows = table.options.getSubRows
+  const fastDefaultId =
+    !getSubRows && !table.options.getRowId && isStockFn(table.getRowId)
+  const flatRows = getSubRows ? ([] as Array<Row<TFeatures, TData>>) : undefined
+
+  const accessRows = (
+    originalRows: ReadonlyArray<TData>,
+    depth = 0,
+    parentRow?: Row<TFeatures, TData>,
+  ): Array<Row<TFeatures, TData>> => {
+    const count = originalRows.length
+    const out = new Array<Row<TFeatures, TData>>(count)
+
+    for (let i = 0; i < count; i++) {
+      const orig = originalRows[i]!
+      const row = constructRowFast<TFeatures, TData>(
+        rowPrototype!,
+        columnsVersion,
+        initFns,
+        fastDefaultId ? String(i) : table.getRowId(orig, i, parentRow),
+        orig,
+        i,
+        depth,
+        undefined,
+        parentRow?.id,
+      )
+      out[i] = row
+      if (getSubRows) {
+        flatRows!.push(row)
+        const sub = getSubRows(orig, i)
+        row.originalSubRows = sub
+        if (sub?.length) row.subRows = accessRows(sub, depth + 1, row)
+      }
+    }
+
+    return out
   }
 
-  rowModel.rows = accessRows(table, rowModel, data)
-
+  const rows = accessRows(data)
+  const rowModel = (flatRows ? { rows, flatRows } : { rows }) as RowModel<
+    TFeatures,
+    TData
+  >
+  if (!flatRows) {
+    defineLazyProp(rowModel, 'flatRows', () => rows.slice())
+  }
+  defineLazyProp(rowModel, 'rowsById', () => {
+    const src = flatRows ?? rows
+    const map = makeObjectMap<Row<TFeatures, TData>>()
+    for (let i = 0; i < src.length; i++) {
+      const row = src[i]!
+      map[row.id] = row
+    }
+    return map
+  })
   return rowModel
 }

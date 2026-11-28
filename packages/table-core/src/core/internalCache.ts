@@ -14,9 +14,9 @@ interface TableColumnsVersionHost {
     columns?: unknown
     defaultColumn?: unknown
   }
-  _columnsVersion?: number
-  _columnsVersionCols?: unknown
-  _columnsVersionDefault?: unknown
+  _cv?: number
+  _cvc?: unknown
+  _cvd?: unknown
 }
 
 let nextRowModelRevision = 0
@@ -33,8 +33,11 @@ const groupedRowClonedResolvers = /* @__PURE__ */ new WeakMap<
 >()
 
 const groupedGetValues = /* @__PURE__ */ new WeakSet<object>()
-const stockRowGetValues = /* @__PURE__ */ new WeakSet<object>()
-const plainAccessorKeys = /* @__PURE__ */ new WeakMap<object, string>()
+const stockFns = /* @__PURE__ */ new WeakSet<object>()
+const plainAccessorKeys = /* @__PURE__ */ new WeakMap<
+  object,
+  readonly [string, number]
+>()
 
 export function markGroupedGetValue(fn: object): void {
   groupedGetValues.add(fn)
@@ -44,12 +47,20 @@ export function isGroupedGetValue(fn: unknown): boolean {
   return typeof fn === 'function' && groupedGetValues.has(fn)
 }
 
-export function markStockRowGetValue(fn: object): void {
-  stockRowGetValues.add(fn)
+export function markStockFn(fn: object): void {
+  stockFns.add(fn)
 }
 
-export function markPlainAccessorFn(fn: object, key: string): void {
-  plainAccessorKeys.set(fn, key)
+export function isStockFn(fn: unknown): boolean {
+  return typeof fn === 'function' && stockFns.has(fn)
+}
+
+export function markPlainAccessorFn(
+  fn: object,
+  key: string,
+  version: number,
+): void {
+  plainAccessorKeys.set(fn, [key, version])
 }
 
 export function setGroupedRowRawRows(
@@ -267,16 +278,12 @@ export function getTableColumnsVersion<
       : t.options
   const columns = options?.columns
   const defaultColumn = options?.defaultColumn
-  if (
-    t._columnsVersion === undefined ||
-    t._columnsVersionCols !== columns ||
-    t._columnsVersionDefault !== defaultColumn
-  ) {
-    t._columnsVersionCols = columns
-    t._columnsVersionDefault = defaultColumn
-    t._columnsVersion = (t._columnsVersion ?? 0) + 1
+  if (t._cv === undefined || t._cvc !== columns || t._cvd !== defaultColumn) {
+    t._cvc = columns
+    t._cvd = defaultColumn
+    t._cv = (t._cv ?? 0) + 1
   }
-  return t._columnsVersion
+  return t._cv
 }
 
 export function hasOwnCacheKey(vc: Record<string, unknown>): boolean {
@@ -284,32 +291,119 @@ export function hasOwnCacheKey(vc: Record<string, unknown>): boolean {
   return false
 }
 
+export function getOwnValuesCache(
+  row: object,
+): Record<string, unknown> | undefined {
+  return hasOwn(row, '_valuesCache')
+    ? (row as { _valuesCache?: Record<string, unknown> })._valuesCache
+    : undefined
+}
+
 export function isRowValuesCacheValid<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, columnsVersion: number): boolean {
-  const r = row as unknown as {
-    _valuesCache?: Record<string, unknown>
-    _valuesCacheVersion?: number
-  }
-  return (
-    Boolean(r._valuesCache) &&
-    (r._valuesCacheVersion === columnsVersion ||
-      r._valuesCacheVersion === undefined)
-  )
+  const vc = getOwnValuesCache(row)
+  if (!vc) return false
+  const ver = (row as unknown as { _valuesCacheVersion?: number })
+    ._valuesCacheVersion
+  return ver === columnsVersion || ver === undefined
 }
 
-export function getPlainAccessorKey(column: {
-  accessorFn?: unknown
-  columnDef?: unknown
-}): string | undefined {
+export const ROW_CELL_CACHE_GEN_CAP = 512
+
+/**
+ * Strictly internal per-row bounded cell cache entry. Short field names avoid
+ * unmangled ASCII bloat in `constructTable` and feature bundles:
+ * - `v`: columnsVersion, `m`: Map<Column, Cell>
+ * - `ac`/`a`: getAllCells (cols, cells), `ba`/`b`: getAllCellsByColumnId
+ * - `va`/`vp`/`vv`/`vc`: getVisibleCells, `vba`/`vbv`/`vb`: getVisibleCellsByColumnId
+ * - `ca`/`cp`/`cv`/`cc`: getCenterVisibleCells
+ * - `s`/`e`: getStartVisibleCells / getEndVisibleCells `[cells, allCells, ids, vis]` tuples
+ */
+export interface RowCellCacheEntry {
+  v?: number
+  m?: Map<object, unknown>
+  a?: ReadonlyArray<unknown>
+  ac?: unknown
+  b?: Record<string, unknown>
+  ba?: unknown
+  vc?: ReadonlyArray<unknown>
+  va?: unknown
+  vp?: unknown
+  vv?: unknown
+  vb?: Record<string, unknown>
+  vba?: unknown
+  vbv?: unknown
+  cc?: ReadonlyArray<unknown>
+  ca?: unknown
+  cp?: unknown
+  cv?: unknown
+  s?: [ReadonlyArray<unknown> | undefined, unknown, unknown, unknown]
+  e?: [ReadonlyArray<unknown> | undefined, unknown, unknown, unknown]
+}
+
+type TableRowCellCache = [
+  Map<object, RowCellCacheEntry>,
+  Map<object, RowCellCacheEntry>,
+]
+
+const tableRowCellCaches = /* @__PURE__ */ new WeakMap<
+  object,
+  TableRowCellCache
+>()
+
+export function getRowCellCacheEntry(
+  table: object,
+  row: object,
+  colsVer?: number,
+): RowCellCacheEntry {
+  let cache = tableRowCellCaches.get(table)
+  if (!cache) {
+    tableRowCellCaches.set(table, (cache = [new Map(), new Map()]))
+  }
+  let curr = cache[0]
+  let entry = curr.get(row)
+  if (!entry) {
+    const prev = cache[1]
+    entry = prev.get(row)
+    if (entry) prev.delete(row)
+    else entry = {}
+    if (curr.size >= ROW_CELL_CACHE_GEN_CAP) {
+      cache[1] = curr
+      cache[0] = curr = new Map()
+    }
+    curr.set(row, entry)
+  }
+  if (colsVer !== undefined && entry.v !== colsVer) {
+    curr.set(row, (entry = { v: colsVer }))
+  }
+  return entry
+}
+
+export function peekRowCellCacheEntry(
+  table: object,
+  row: object,
+): RowCellCacheEntry | undefined {
+  const cache = tableRowCellCaches.get(table)
+  return cache ? (cache[0].get(row) ?? cache[1].get(row)) : undefined
+}
+
+export function getPlainAccessorKey(
+  column: {
+    accessorFn?: unknown
+    columnDef?: unknown
+  },
+  columnsVersion?: number,
+): string | undefined {
   const fn = column.accessorFn
   if (typeof fn !== 'function') return undefined
-  const key = plainAccessorKeys.get(fn)
-  return key !== undefined &&
+  const info = plainAccessorKeys.get(fn)
+  return info &&
+    (columnsVersion === undefined || info[1] === columnsVersion) &&
     (column.columnDef as { accessorKey?: unknown } | undefined)?.accessorKey ===
-      key
-    ? key
+      info[0]
+    ? info[0]
     : undefined
 }
 
@@ -319,7 +413,7 @@ export function getRowProtoGetValue<
 >(table: Table_Internal<TFeatures, TData>): unknown {
   const fn = (table._rowPrototype as { getValue?: unknown } | undefined)
     ?.getValue
-  return typeof fn === 'function' && stockRowGetValues.has(fn) ? fn : undefined
+  return typeof fn === 'function' && stockFns.has(fn) ? fn : undefined
 }
 
 export function readRowPlainOrCachedValue<
@@ -337,18 +431,18 @@ export function readRowPlainOrCachedValue<
     protoGetValue !== undefined &&
     row.getValue === protoGetValue
   ) {
-    const vc = row._valuesCache as Record<string, unknown> | undefined
+    const vc = getOwnValuesCache(row)
     if (
       vc &&
       (row._valuesCacheVersion === columnsVersion ||
         row._valuesCacheVersion === undefined) &&
-      colId in vc &&
       hasOwn(vc, colId)
     ) {
       return vc[colId]
     }
-    const original = row.original as Record<string, unknown> | null | undefined
-    return original?.[plainKey]
+    return (row.original as Record<string, unknown> | null | undefined)?.[
+      plainKey
+    ]
   }
   return row.getValue(colId)
 }
