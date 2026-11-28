@@ -156,6 +156,8 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 #### 剩余 15 个内置特性的单特性边际 Brotli-11 排名（`fb5dbf0a` 基线 `26.33 kB`）
 `rowSorting` `-3,460 B` (`22.87 kB`) · `rowAggregation` `-3,058 B` (`23.27 kB`) · `columnFiltering` `-2,974 B` (`23.36 kB`) · `rowSelection` `-1,519 B` (`24.81 kB`) · `columnGrouping` `-1,343 B` (`24.99 kB`) · `columnPinning` `-1,124 B` (`25.20 kB`) · `columnResizing` `-908 B` (`25.42 kB`) · `rowExpanding` `-793 B` (`25.54 kB`) · `rowPagination` `-758 B` (`25.57 kB`) · `columnFaceting` `-710 B` (`25.62 kB`) · `columnSizing` `-549 B` · `rowPinning` `-549 B` · `columnVisibility` `-490 B` · `columnOrdering` `-382 B` · `globalFiltering` `-355 B`。
 
+> **按需加载结论（2026-11-29）**：**第一批 `./spreadsheet` 非常值，但第二批拆根入口现阶段不值得继续**——v9 真实业务靠 tree-shaking 早已落在 `5.4–16.4 kB`，第一批拆完后全量根包已降到 **`26.44 kB / 30 kB`（余量 `3.56 kB`）** 足够覆盖后续全部 PR；而第二批任何破坏性拆法都会波及多框架适配器、`useLegacyTable` 和 51–239 个示例，边际收益远低于迁移成本（仅在未来真逼近 `29 kB` 时把低破坏面的 `2C ./grid` 当备用阀，或只做不删根导出的增量聚合子路径）。
+
 ### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患 — **全部 6/6 已修复并过审 (`APPROVE`)**
 1. ~~P1-1.1 原型/访问器绕过~~（`fa91cfbd`）
 2. ~~P1-4.1 `count`/`first`/`last` O(1) 退化为 O(N)~~（`fa91cfbd`）
