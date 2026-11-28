@@ -4,6 +4,7 @@
 **Workflow**: 15-min quiet heartbeat, fresh per-task `DeepCoder`/`DeepInvestigator` (`inherit`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
 ## 1. Landed Commits (`main..HEAD` — 8 Commits Total)
+
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
 3. `13b454fe` — PR-2: 100k global filtering progressive text cache + incremental subset narrowing (`APPROVE`).
@@ -11,47 +12,106 @@
 5. `aa780e94` — `fix(table-core)`: preserve `main` null ordering under `compareBasic` desc sorts (`APPROVE`).
 6. `6e67bffa` — `test(lab)`: 100k virtualized React 19 + TanStack Virtual Playwright E2E harness with 3-layer attribution (`APPROVE`).
 7. `0e074734` — PR-6 + Surprise Audit #3: Single-pass N-level Trie grouping + lazy leaf cloning + lazy `flatRows`/`rowsById` + monomorphic `evalSubtree` + all 6 Surprise Audit #3 fixes (`APPROVE`).
-8. **Commit 8 (PR-2b — landing & pushing now)** — `perf(table-core): optimize first-keystroke global search with lazy rowsById and bounded lowercase cache` (`APPROVE`):
-   - Full flat match (`allMatched`) reuses `rowModel.rowsById` directly and skips 100k `matchedIndices.push`;
-   - Partial/empty flat matches define self-replacing enumerable lazy `rowsById` via `defineLazyProp` backed by prototype-safe `makeObjectMap()`;
-   - Bounded per-column `lowerCaches` (`Map<string, string>`, hard cap `256` entries, `null` saturation on 257th distinct value) stored inside WeakMap-backed `GlobalSearchCache` (auto-invalidates on `data`/`columns`/`defaultColumn` changes; zero allocation for `includesStringSensitive`);
-   - Compacted `GlobalNarrowingState` referencing `cache: GlobalSearchCache` directly (guarantees `caseSensitive`, `rowModel`, `flatRowsLength`, `columnsVersion`, `globalColumns` invariants);
-   - Added Section 9 of [global-filtering-equivalence.test.ts](file:///D:/oss-labs/tanstack-table/packages/table-core/tests/lab/global-filtering-equivalence.test.ts) (+4 comprehensive tests -> 25/25: `256` cap + saturation + `data`/`columns`/`defaultColumn` invalidation, lazy `rowsById` + prototype keys, 71-query Unicode parity across Chinese/accented Latin/Turkish `İ/ı/I/i`/emoji, mixed non-string + combined `columnFilters` + `allMatched`).
+8. `f29ad9c9` — PR-2b: First-keystroke global search optimization (allMatched `rowsById` reuse, lazy `rowsById`, bounded 256-cap `lowerCaches`, Section 9 25/25 tests, `APPROVE`, pushed to `github`).
+9. **Commit 9c (`566e84e9` — landed locally, pending GitHub token refresh to push)** — `refactor(table-core): use module-private tuples in selection, spanning, and resizing utils` (`APPROVE`):
+   - Only 3 utils files (`cellSelectionFeature.utils.ts`, `cellSpanningFeature.utils.ts`, `columnResizingFeature.utils.ts`, `+70/-102`);
+   - Verified: 68/68 Vitest (`1,470 passed | 10 expected fail`), `eslint ./src` 0 errors/0 warnings, `tsc` + `declaration-emit` 0 errors, `publint --strict` PASS, `size-limit` **`29.85 kB / 30 kB`** (`-100 B` vs `f29ad9c9`).
 
 ## 2. Verification & Bundle Size (100% Green — Hard 30 kB Cap Respected)
+
 - **Tests**: **68/68 Vitest files passed** — **1,470 passed | 10 expected fail (1,480 total)** (incl. `global-filtering-equivalence` **25/25**, `grouping-aggregation-equivalence` 29/29, `sorting-equivalence` 33/33, `pipeline-oracle-fuzz` 57/57); `eslint ./src` 0 errors/0 warnings; `tsc` + `declaration-emit` 0 errors; `publint --strict` PASS.
 - **`size-limit` (brotli-11)**: Full **`29.95 kB / 30 kB`** (`+70 B` vs `0e074734`, `50 B` remaining -> Commit 9 Brotli-11 headroom reduction immediately next!), `constructTable` **`5.43 kB / 6 kB`** (`+0 B`), `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`236 B / 300 B`**, `aggregationFn_sum` **`206 B / 300 B`**.
 
 ## 3. 100k Node Microbenchmarks (`main` Baseline vs Commit 7 vs Commit 8 PR-2b)
-| Benchmark (100,000 rows) | Baseline (`main`) | Commit 7 (PR-6) | Commit 8 (PR-2b) | Speedup vs `main` | Heap Delta (PR-2b) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `filter_global_default_auto` | 1,888.2 ms / 373.8 MB | 76.5 ms / 55.5 MB | **154.2 ms** *(busy)* / **44.2 MB** | **12.2–24.7×** | **-88.2% vs `main` (-11.4 MB vs PR-2)** |
-| `filter_global` | — / 55.7 MB | 59.3 ms *(quiet)* | **33.7 ms** *(quiet)* / **2.95 MB** | **1.76× vs PR-2** | **-94.7% heap (`2.95 MB`)** |
-| `filter_global_typing_10char` | — | 297.8 ms *(quiet)* | **197.8 ms** *(quiet)* / **68.1 MB** | **1.51× vs PR-2** *(Key #1 `92.1 -> 48.5 ms`)* | Bounded `256` cap |
-| `group_3level_aggregate` | 707.1 ms / 72.6 MB | **276.6 ms** / 64.7 MB | **276.6 ms** / 64.7 MB | **2.56×** | -10.9% |
-| `sort_multi_alphanumeric_cold` | 1,366.2 ms / 44.3 MB | **88.4 ms** / 9.2 MB | **88.4 ms** / 9.2 MB | **15.46×** | -79.2% |
+
+| Benchmark (100,000 rows)       |     Baseline (`main`) |        Commit 7 (PR-6) |                     Commit 8 (PR-2b) |                              Speedup vs `main` |                      Heap Delta (PR-2b) |
+| ------------------------------ | --------------------: | ---------------------: | -----------------------------------: | ---------------------------------------------: | --------------------------------------: |
+| `filter_global_default_auto`   | 1,888.2 ms / 373.8 MB |      76.5 ms / 55.5 MB |  **154.2 ms** _(busy)_ / **44.2 MB** |                                 **12.2–24.7×** | **-88.2% vs `main` (-11.4 MB vs PR-2)** |
+| `filter_global`                |           — / 55.7 MB |      59.3 ms _(quiet)_ |  **33.7 ms** _(quiet)_ / **2.95 MB** |                              **1.76× vs PR-2** |             **-94.7% heap (`2.95 MB`)** |
+| `filter_global_typing_10char`  |                     — |     297.8 ms _(quiet)_ | **197.8 ms** _(quiet)_ / **68.1 MB** | **1.51× vs PR-2** _(Key #1 `92.1 -> 48.5 ms`)_ |                       Bounded `256` cap |
+| `group_3level_aggregate`       |    707.1 ms / 72.6 MB | **276.6 ms** / 64.7 MB |               **276.6 ms** / 64.7 MB |                                      **2.56×** |                                  -10.9% |
+| `sort_multi_alphanumeric_cold` |  1,366.2 ms / 44.3 MB |   **88.4 ms** / 9.2 MB |                 **88.4 ms** / 9.2 MB |                                     **15.46×** |                                  -79.2% |
 
 ## 4. Same-Window Real-Browser 100k Chromium E2E Comparisons
-*Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k), headless Chromium `1400×900`, `rAF -> MessageChannel`, 1 warmup + 3 measured runs, back-to-back against cached `main` (`6d48b56f`) in the exact same time window, 100% bit-for-bit identical DOM counts & `firstRowId`.*
+
+_Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k), headless Chromium `1400×900`, `rAF -> MessageChannel`, 1 warmup + 3 measured runs, back-to-back against cached `main` (`6d48b56f`) in the exact same time window, 100% bit-for-bit identical DOM counts & `firstRowId`._
 
 ### A. Commit 8 (PR-2b) Same-Window E2E (`~1.35×` busy host window)
-| Scenario / Interaction | `main` p50 Paint (p95) | Commit 8 PR-2b p50 Paint (p95) | Speedup vs `main` | Commit 8 Split: TableCore / React+Virt / Paint |
-| --- | ---: | ---: | ---: | --- |
-| **Search Auto 10-char total (`"alice chen"`)** | 2,689.9 ms *(3,285.1)* | **375.7 ms** *(436.1)* | **7.16×** | `260.1 / 52.6 / 62.0 ms` |
-| — **Key #1 (`"a"`, 100k matches)** | 618.3 ms *(966.0)* | **84.4 ms** *(91.6)* | **7.33×** | `77.1 / 5.0 / 2.5 ms` |
-| — **Key #2 (`"al"`, 50,058 matches)** | 315.5 ms *(345.1)* | **127.5 ms** *(144.5)* | **2.47×** | `101.7 / 9.3 / 9.0 ms` |
-| **Search Explicit 10-char total (`"alice chen"`)** | 1,729.0 ms *(1,881.3)* | **391.0 ms** *(410.0)* | **4.42×** | `283.7 / 47.8 / 63.0 ms` |
-| — **Key #1 Explicit (`"a"`, 100k matches)** | 165.0 ms *(172.3)* | **76.0 ms** *(81.6)* | **2.17×** | `68.2 / 4.4 / 2.6 ms` |
-| — **Key #2 Explicit (`"al"`, 50,058 matches)** | 266.3 ms *(266.3)* | **129.2 ms** *(135.2)* | **2.06×** | `111.0 / 7.5 / 10.1 ms` |
-| **Header Sort `name` cold asc (p50 / p95)** | 789.1 ms | **262.9 ms** *(776.5 p95 GC spike)* | **3.00×** *(p50)* | *PR-4b inline ASCII fold targets p95 GC spike next!* |
+
+| Scenario / Interaction                             | `main` p50 Paint (p95) |      Commit 8 PR-2b p50 Paint (p95) | Speedup vs `main` | Commit 8 Split: TableCore / React+Virt / Paint       |
+| -------------------------------------------------- | ---------------------: | ----------------------------------: | ----------------: | ---------------------------------------------------- |
+| **Search Auto 10-char total (`"alice chen"`)**     | 2,689.9 ms _(3,285.1)_ |              **375.7 ms** _(436.1)_ |         **7.16×** | `260.1 / 52.6 / 62.0 ms`                             |
+| — **Key #1 (`"a"`, 100k matches)**                 |     618.3 ms _(966.0)_ |                **84.4 ms** _(91.6)_ |         **7.33×** | `77.1 / 5.0 / 2.5 ms`                                |
+| — **Key #2 (`"al"`, 50,058 matches)**              |     315.5 ms _(345.1)_ |              **127.5 ms** _(144.5)_ |         **2.47×** | `101.7 / 9.3 / 9.0 ms`                               |
+| **Search Explicit 10-char total (`"alice chen"`)** | 1,729.0 ms _(1,881.3)_ |              **391.0 ms** _(410.0)_ |         **4.42×** | `283.7 / 47.8 / 63.0 ms`                             |
+| — **Key #1 Explicit (`"a"`, 100k matches)**        |     165.0 ms _(172.3)_ |                **76.0 ms** _(81.6)_ |         **2.17×** | `68.2 / 4.4 / 2.6 ms`                                |
+| — **Key #2 Explicit (`"al"`, 50,058 matches)**     |     266.3 ms _(266.3)_ |              **129.2 ms** _(135.2)_ |         **2.06×** | `111.0 / 7.5 / 10.1 ms`                              |
+| **Header Sort `name` cold asc (p50 / p95)**        |               789.1 ms | **262.9 ms** _(776.5 p95 GC spike)_ | **3.00×** _(p50)_ | _PR-4b inline ASCII fold targets p95 GC spike next!_ |
 
 ### B. Commit 7 (PR-6) Same-Window E2E — 3-Level Grouping vs `main` (`551.0 ms` Earlier Baseline & `360.7 ms` Same-Window)
-| Scenario / Interaction | Earlier `main` Baseline | Same-Window `main` p50 (p95) | Commit 7 PR-6 p50 Paint (p95) | Speedup vs Same-Window `main` (vs `551 ms`) | Split: TableCore / React+Virt / Paint |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **3-Level Group Enable (`group_3level_enable`)** | 551.0 ms | 360.7 ms *(436.3)* | **117.2 ms** *(123.9)* | **3.08×** (**4.70×** vs `551 ms`) | `110.8` (`17.6 rm + 93.6 agg`) `/ 4.1 / 2.6 ms` |
-| Group Expand L0 / L1 / L2 / Collapse | — | 14.2 / 15.2 / 16.3 / 13.9 ms | **14.5 / 14.4 / 15.8 / 14.5 ms** | ~1× (60fps) | `4.9..0.0 / 2.0..4.9 / 7.0..12.8 ms` |
 
-## 5. Immediate Next Track (Parallel Subagents Dispatched)
-1. **Commit 9 — Verified Brotli-11 True Entropy Reduction (`-796 B` measured -> `~29.16 kB / 30 kB`, `constructTable -146 B`)**: Zero public API changes, zero perf regression (`assignInternalTableAPIs`/`assignInternalProtoAPIs` dev-gating, internal tuple structs in sort/filter/agg/selection/spanning/resizing, collapse `column_toggleSorting` dead enum, drop dead `GroupedRowRawInfo.isFlat` across all 5 files).
-2. **PR-4b (Cold Sort `name` p95 GC-Free Inline ASCII Folding)**: Design audit running (`DeepInvestigator`), ready for immediate `DeepCoder` once Commit 9 lands — eliminates 100k `.toLowerCase()` allocations with strict `>= 128` Unicode fallback + full Unicode parity tests + same-window Chromium E2E.
-3. **PR-3 (Row/Column Pinning + Flip All 10 Remaining `it.fails` -> `0`)**: Design audit running (`DeepInvestigator`), ready for immediate `DeepCoder` right after PR-4b.
+| Scenario / Interaction                           | Earlier `main` Baseline | Same-Window `main` p50 (p95) |    Commit 7 PR-6 p50 Paint (p95) | Speedup vs Same-Window `main` (vs `551 ms`) | Split: TableCore / React+Virt / Paint           |
+| ------------------------------------------------ | ----------------------: | ---------------------------: | -------------------------------: | ------------------------------------------: | ----------------------------------------------- |
+| **3-Level Group Enable (`group_3level_enable`)** |                551.0 ms |           360.7 ms _(436.3)_ |           **117.2 ms** _(123.9)_ |           **3.08×** (**4.70×** vs `551 ms`) | `110.8` (`17.6 rm + 93.6 agg`) `/ 4.1 / 2.6 ms` |
+| Group Expand L0 / L1 / L2 / Collapse             |                       — | 14.2 / 15.2 / 16.3 / 13.9 ms | **14.5 / 14.4 / 15.8 / 14.5 ms** |                                 ~1× (60fps) | `4.9..0.0 / 2.0..4.9 / 7.0..12.8 ms`            |
+
+## 5. 30 kB 包体归因与按需加载拆分选项（实测 Brotli-11，2026-11-28 21:58 +08:00）
+
+### 核心事实：真实按需导入早已远低于 30 kB，卡在 30 kB 的是全量根入口（含 `stockFeatures`）
+在当前 `HEAD`（`566e84e9`）用 Rolldown + Brotli-11 实测：
+- **真实业务按需导入体积（v9 特性注册 API 天然支持 tree-shaking）**：
+  - 最小表格（仅 `constructTable`）：**`5.43 kB`**
+  - 典型 CRUD 表格（排序 + 列筛选 + 全局检索 + 分页）：**`12.74 kB`**
+  - 完整 DataGrid（3 级分组 + 聚合 + 展开 + 排序 + 筛选，不含电子表格选区/合并）：**`16.37 kB`**
+- **为什么 `size-limit` 卡在 `29.85 kB / 30 kB`**：因为根入口 [index.ts](file:///D:/oss-labs/tanstack-table/packages/table-core/src/index.ts) 通过 `export * from './features/stockFeatures'` 把全部 **17 个特性 + 6 个行模型 + 全部内置函数** 打包成一个全量入口测试。
+
+### 全量 17 个特性的真实边际 Brotli-11 体积排名（同时从 `index.ts` 与 `stockFeatures.ts` 移除后的真实降幅）
+| 排名 | 特性模块 | 边际 Brotli-11 | 原始 JS | 领域归类 |
+| ---: | --- | ---: | ---: | --- |
+| 1 | `row-sorting` | **3,285 B** | 12.1 kB | 核心 CRUD |
+| 2 | `row-aggregation` | **3,018 B** | 10.7 kB | 分析 / OLAP |
+| 3 | `cell-selection` | **2,920 B** | **14.4 kB** | 电子表格（原始体积最大） |
+| 4 | `column-filtering` | **2,860 B** | 11.9 kB | 核心 CRUD |
+| 5 | `row-selection` | **1,415 B** | 7.3 kB | 核心 CRUD |
+| 6 | `column-grouping` | **1,298 B** | 5.0 kB | 分析 / OLAP |
+| 7 | `column-pinning` | **1,154 B** | 8.4 kB | 高级网格 |
+| 8 | `cell-spanning` | **811 B** | 3.2 kB | 电子表格 |
+| 9 | `column-resizing` | **798 B** | 3.3 kB | 高级网格 |
+| 10 | `row-expanding` | **785 B** | 3.6 kB | 树形 / 分组 |
+| 11 | `row-pagination` | **731 B** | 3.3 kB | 核心 CRUD |
+| 12 | `column-faceting` | **696 B** | 4.1 kB | 分析 / OLAP |
+| 13–17 | `column-sizing` (490B) / `row-pinning` (484B) / `column-visibility` (463B) / `column-ordering` (310B) / `global-filtering` (298B) | 2,045 B | 11.5 kB | 轻量特性 |
+
+### 细粒度按需加载拆解清单（按「客户端行模型 / 内置函数表 / 领域特性」三层实测）
+除整块特性外，也可以把客户端计算引擎、内置函数表或重型子模块拆成独立子路径（沿用 [package.json](file:///D:/oss-labs/tanstack-table/packages/table-core/package.json#L31-L39) 现有的 `./experimental-worker-plugin`、`./static-functions` 子路径模式，支持动态 `import()` 懒加载）：
+
+| 拆分层级 | 可按需拆出的子模块 | 原始 JS 减量 | 真实 Brotli-11 降幅 | 拆后根入口剩余 | 适用场景 / 备注 |
+| --- | --- | ---: | ---: | ---: | --- |
+| **客户端行模型** | **全部 6 个客户端 RowModel 工厂**（`createFiltered/Sorted/Grouped/Expanded/Paginated/Faceted*`） | 19.3 kB | **`-5,277 B`** | **`24.59 kB`** | 服务端分页/排序/筛选表格完全不需要客户端行模型 |
+| ├ 单拆筛选模型 | `createFilteredRowModel` | 5.5 kB | `-1,603 B` | `28.26 kB` | 仅需客户端筛选时按需加载 |
+| ├ 单拆排序模型 | `createSortedRowModel` | 5.6 kB | `-1,506 B` | `28.36 kB` | 仅需客户端排序时按需加载 |
+| ├ 单拆分组模型 | `createGroupedRowModel`（PR-6 核心） | 2.9 kB | `-851 B` | `29.02 kB` | 仅开启分组时按需加载 |
+| └ 单拆分面模型 | `createFaceted*`（3 个分面模型） | 2.4 kB | `-384 B` | `29.48 kB` | 仅做筛选分面直方图/范围时加载 |
+| **内置函数注册表** | **全部 3 套内置函数表**（`filterFns` + `sortFns` + `aggregationFns`） | 9.1 kB | **`-2,245 B`** | **`27.62 kB`** | 自定义/服务端函数表格不需要内置注册表 |
+| ├ 仅聚合函数表 | `aggregationFns`（9 个内置聚合，PR-6） | 3.2 kB | `-918 B` | `28.95 kB` | 仅聚合表加载 |
+| ├ 仅筛选函数表 | `filterFns`（11 个内置筛选） | 4.1 kB | `-753 B` | `29.11 kB` | 仅客户端筛选表加载 |
+| └ 仅排序函数表 | `sortFns`（6 个内置排序） | 1.8 kB | `-555 B` | `29.31 kB` | 仅客户端排序表加载 |
+| **重型领域特性** | **电子表格能力**（`cellSelectionFeature` `2,920 B` + `cellSpanningFeature` `811 B`） | 17.5 kB | **`-3,822 B`** | **`26.05 kB`** | 95% 常规业务表格不用框选/合并单元格 |
+| ├ 分析/OLAP | `rowAggregationFeature+Fns`（`3,018 B`）+ `columnGroupingFeature+Model`（`1,298 B`）+ `columnFacetingFeature+Models`（`696 B`） | 19.7 kB | **`-5,099 B`** | **`24.77 kB`** | BI/透视表按需加载 |
+| ├ 固定 + 调宽 | `columnPinning`（`1,154 B`）+ `rowPinning`（`484 B`）+ `columnResizing`（`798 B`） | 14.2 kB | **`-2,522 B`** | **`27.34 kB`** | 高级网格交互按需加载 |
+| └ 电子表格 + OLAP | 以上两组同时拆为子路径 | 37.2 kB | **`-8,916 B`** | **`20.95 kB`** | 根入口只保留轻量核心 CRUD |
+
+### 决策选项对比（等你拍板，暂不硬压 9b / 9a）
+| 方案 | 做法 | 根入口剩余 | 公开 API 兼容性 |
+| --- | --- | ---: | --- |
+| **选项 A：拆电子表格子路径** | 拆出 `@tanstack/table-core/spreadsheet`（`cell-selection` + `cell-spanning`） | **`26.05 kB`** | 破坏根入口及 `stockFeatures` 中该 2 项（需同步适配器/测试） |
+| **选项 B：拆分析/OLAP 子路径** | 拆出 `@tanstack/table-core/analytics`（`grouping` + `aggregation` + `faceting`） | **`24.77 kB`** | 破坏根入口及 `stockFeatures` 中该 3 项（需改 `size-limit` 路径） |
+| **选项 C：拆客户端行模型 / 函数表子路径** | 拆出 `@tanstack/table-core/row-models`（`-5.28 kB`）或 `/fns`（`-2.25 kB`） | **`24.59 / 27.62 kB`** | 破坏根入口的 `create*RowModel` 或 `*Fns` 导入 |
+| **选项 D（零破坏推荐）：增量新增按需子路径 + 保留根入口兼容** | 新增 `/spreadsheet`、`/analytics`、`/row-models` 等按需子路径供懒加载；保留根入口 100% 向后兼容 + 合入已测无损的 9b/9a（不改公开 API） | **`29.00 kB`**（余量 1.00 kB，足够 PR-3 + PR-4b） | **100% 向后兼容**（零破坏任何框架适配器） |
+| **选项 E：电子表格 + OLAP 全拆** | 选项 A + 选项 B | **`20.95 kB`** | 破坏面最大，需批量迁移多框架适配器与测试 |
+
+### 当前状态
+- **工作区已清理提交**：`566e84e9`（Commit 9c）与本简报提交均已在本地完成（待本机刷新 GitHub token 后推送）；
+- **9b / 9a 暂停**：不硬压，等你从 A / B / C / D / E 中定夺拆分方式；
+- **只读深度审计 (`6e71c7a8`) 进行中**：排查 `main..HEAD` 的缓存失效、排序稳定性、非 ASCII 偏差、体积与比原版更慢的场景；
+- **PR-3（行/列固定 + 清零最后 10 个 `it.fails`，净体积 `-45..+75 B`）与 PR-4b Scope 1（零回退懒 `flatRows` + 低基数 256 上限 `lowerCache`，净体积 `~+65 B`）** 蓝图已完备，随时按决策推进。
