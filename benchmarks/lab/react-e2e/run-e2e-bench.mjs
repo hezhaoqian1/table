@@ -68,7 +68,7 @@ const EXPECTED_100K_COL_FILTER_TYPING = [
   },
 ]
 
-const ALL_SCENARIOS = [
+const DEFAULT_SCENARIOS = [
   'searchAuto',
   'searchExplicit',
   'sorting',
@@ -76,6 +76,8 @@ const ALL_SCENARIOS = [
   'selection',
   'colFilterFacet',
 ]
+
+const ALL_SCENARIOS = [...DEFAULT_SCENARIOS, 'scroll1m']
 
 const SCENARIO_ALIASES = {
   searchauto: ['searchAuto'],
@@ -103,6 +105,10 @@ const SCENARIO_ALIASES = {
   columnfilter: ['colFilterFacet'],
   facet: ['colFilterFacet'],
   facets: ['colFilterFacet'],
+  scroll1m: ['scroll1m'],
+  scroll_1m: ['scroll1m'],
+  'scroll-1m': ['scroll1m'],
+  scroll: ['scroll1m'],
 }
 
 // ---------------------------------------------------------------------------
@@ -143,10 +149,15 @@ function parseArgs(argv) {
     label: 'current',
     outPath: null,
     runs: 3,
+    runsExplicit: false,
     warmup: 1,
+    warmupExplicit: false,
     rows: 100_000,
+    rowsExplicit: false,
+    scrollTargetRows: 40_000,
+    scrollStepRows: 30,
     seed: 20260401,
-    onlyScenarios: new Set(ALL_SCENARIOS),
+    onlyScenarios: new Set(DEFAULT_SCENARIOS),
     comparePath: null,
     compareFiles: null,
   }
@@ -174,13 +185,32 @@ function parseArgs(argv) {
       opts.outPath = path.resolve(value)
     } else if (flag === '--runs') {
       const n = Number.parseInt(value, 10)
-      if (Number.isFinite(n) && n > 0) opts.runs = n
+      if (Number.isFinite(n) && n > 0) {
+        opts.runs = n
+        opts.runsExplicit = true
+      }
     } else if (flag === '--warmup') {
       const n = Number.parseInt(value, 10)
-      if (Number.isFinite(n) && n >= 0) opts.warmup = n
+      if (Number.isFinite(n) && n >= 0) {
+        opts.warmup = n
+        opts.warmupExplicit = true
+      }
     } else if (flag === '--rows') {
       const n = Number.parseInt(value, 10)
-      if (Number.isFinite(n) && n > 0) opts.rows = n
+      if (Number.isFinite(n) && n > 0) {
+        opts.rows = n
+        opts.rowsExplicit = true
+      }
+    } else if (
+      flag === '--scrollRows' ||
+      flag === '--scroll-rows' ||
+      flag === '--scrollTargetRows'
+    ) {
+      const n = Number.parseInt(value, 10)
+      if (Number.isFinite(n) && n > 0) opts.scrollTargetRows = n
+    } else if (flag === '--scrollStep' || flag === '--scroll-step') {
+      const n = Number.parseInt(value, 10)
+      if (Number.isFinite(n) && n > 0) opts.scrollStepRows = n
     } else if (flag === '--seed') {
       const n = Number.parseInt(value, 10)
       if (Number.isFinite(n)) opts.seed = n
@@ -200,6 +230,16 @@ function parseArgs(argv) {
       }
       opts.compareFiles = [path.resolve(parts[0]), path.resolve(parts[1])]
     }
+  }
+
+  // When running ONLY scroll1m without explicit --rows/--runs/--warmup,
+  // use 1,000,000 rows and 1 full sweep run (0 warmup) for brisk ~20-30s runtime.
+  const onlyScroll1m =
+    opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('scroll1m')
+  if (onlyScroll1m) {
+    if (!opts.rowsExplicit) opts.rows = 1_000_000
+    if (!opts.runsExplicit) opts.runs = 1
+    if (!opts.warmupExplicit) opts.warmup = 0
   }
 
   return opts
@@ -1291,6 +1331,522 @@ async function runColFilterFacetScenario(page, url, opts) {
 }
 
 // ---------------------------------------------------------------------------
+// 1,000,000-Row Virtualized Scroll Scenario + CDP Live JS Heap Telemetry
+// ---------------------------------------------------------------------------
+
+const SCROLL1M_ROW_HEIGHT = 32
+
+function mean(values) {
+  if (!values.length) return 0
+  let sum = 0
+  for (let i = 0; i < values.length; i++) sum += values[i]
+  return sum / values.length
+}
+
+function summarizeScrollFrames(frames) {
+  if (!frames.length) {
+    return {
+      frames: 0,
+      p50PaintMs: 0,
+      p95PaintMs: 0,
+      p99PaintMs: 0,
+      maxPaintMs: 0,
+      meanPaintMs: 0,
+      p50CommitMs: 0,
+      p95CommitMs: 0,
+      p99CommitMs: 0,
+      maxCommitMs: 0,
+      p50TableCoreMs: 0,
+      p95TableCoreMs: 0,
+      p99TableCoreMs: 0,
+      maxTableCoreMs: 0,
+      meanTableCoreMs: 0,
+      p50ReactVirtualMs: 0,
+      p95ReactVirtualMs: 0,
+      p99ReactVirtualMs: 0,
+      p50BrowserPaintMs: 0,
+      p95BrowserPaintMs: 0,
+      p99BrowserPaintMs: 0,
+      jankFramesGt16_7ms: 0,
+      jankPctGt16_7ms: 0,
+      jankFramesGt50ms: 0,
+      jankPctGt50ms: 0,
+    }
+  }
+
+  const paint = frames.map((f) => f.paintMs)
+  const commit = frames.map((f) => f.commitMs)
+  const core = frames.map((f) => f.tableCoreMs)
+  const reactVirt = frames.map((f) => f.reactVirtualMs)
+  const browserPaint = frames.map((f) => f.browserPaintMs)
+
+  let gt16_7 = 0
+  let gt50 = 0
+  let maxPaint = 0
+  let maxCommit = 0
+  let maxCore = 0
+  for (let i = 0; i < frames.length; i++) {
+    const p = paint[i]
+    if (p > 16.7) gt16_7++
+    if (p > 50) gt50++
+    if (p > maxPaint) maxPaint = p
+    if (commit[i] > maxCommit) maxCommit = commit[i]
+    if (core[i] > maxCore) maxCore = core[i]
+  }
+
+  return {
+    frames: frames.length,
+    p50PaintMs: round2(median(paint)),
+    p95PaintMs: round2(percentile(paint, 95)),
+    p99PaintMs: round2(percentile(paint, 99)),
+    maxPaintMs: round2(maxPaint),
+    meanPaintMs: round2(mean(paint)),
+    p50CommitMs: round2(median(commit)),
+    p95CommitMs: round2(percentile(commit, 95)),
+    p99CommitMs: round2(percentile(commit, 99)),
+    maxCommitMs: round2(maxCommit),
+    p50TableCoreMs: round2(median(core)),
+    p95TableCoreMs: round2(percentile(core, 95)),
+    p99TableCoreMs: round2(percentile(core, 99)),
+    maxTableCoreMs: round2(maxCore),
+    meanTableCoreMs: round2(mean(core)),
+    p50ReactVirtualMs: round2(median(reactVirt)),
+    p95ReactVirtualMs: round2(percentile(reactVirt, 95)),
+    p99ReactVirtualMs: round2(percentile(reactVirt, 99)),
+    p50BrowserPaintMs: round2(median(browserPaint)),
+    p95BrowserPaintMs: round2(percentile(browserPaint, 95)),
+    p99BrowserPaintMs: round2(percentile(browserPaint, 99)),
+    jankFramesGt16_7ms: gt16_7,
+    jankPctGt16_7ms: round2((gt16_7 / frames.length) * 100),
+    jankFramesGt50ms: gt50,
+    jankPctGt50ms: round2((gt50 / frames.length) * 100),
+  }
+}
+
+async function sampleCdpHeap(cdp) {
+  const before = await cdp.send('Performance.getMetrics')
+  const beforeUsedBytes =
+    before.metrics.find((m) => m.name === 'JSHeapUsedSize')?.value ?? 0
+  const beforeTotalBytes =
+    before.metrics.find((m) => m.name === 'JSHeapTotalSize')?.value ?? 0
+
+  // Two explicit GC passes to settle incremental marking and weak references
+  await cdp.send('HeapProfiler.collectGarbage')
+  await cdp.send('HeapProfiler.collectGarbage')
+
+  const after = await cdp.send('Performance.getMetrics')
+  const afterUsedBytes =
+    after.metrics.find((m) => m.name === 'JSHeapUsedSize')?.value ?? 0
+  const afterTotalBytes =
+    after.metrics.find((m) => m.name === 'JSHeapTotalSize')?.value ?? 0
+
+  return {
+    beforeGcMB: round2(beforeUsedBytes / (1024 * 1024)),
+    beforeGcTotalMB: round2(beforeTotalBytes / (1024 * 1024)),
+    usedMB: round2(afterUsedBytes / (1024 * 1024)),
+    totalMB: round2(afterTotalBytes / (1024 * 1024)),
+    usedBytes: afterUsedBytes,
+  }
+}
+
+async function readScroll1mParitySnapshot(page, checkpointName) {
+  return page.evaluate((name) => {
+    const getText = (id) =>
+      document.querySelector(`[data-testid="${id}"]`)?.textContent ?? ''
+    const scrollEl = document.querySelector('[data-testid="scroll-container"]')
+    return {
+      name,
+      scrollTop: Math.round(scrollEl?.scrollTop ?? 0),
+      scrollHeight: Math.round(scrollEl?.scrollHeight ?? 0),
+      visibleRowCount: Number(getText('visible-row-count') || 0),
+      firstVisibleRowId: getText('first-visible-row-id'),
+      lastVisibleRowId: getText('last-visible-row-id'),
+      cellChecksum: getText('cell-checksum'),
+    }
+  }, checkpointName)
+}
+
+async function runScrollTargetsInPage(page, rowIndices, rowHeight) {
+  return page.evaluate(
+    async ({ targets, rh }) => {
+      const scrollEl = document.querySelector(
+        '[data-testid="scroll-container"]',
+      )
+      if (!scrollEl) {
+        throw new Error('Missing [data-testid="scroll-container"]')
+      }
+      const perf = window.__scrollPerf
+      if (!perf) {
+        throw new Error('Missing window.__scrollPerf')
+      }
+
+      const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
+      const frames = []
+
+      for (let i = 0; i < targets.length; i++) {
+        const targetTop = Math.min(Math.max(0, targets[i] * rh), maxTop)
+        if (Math.abs(targetTop - scrollEl.scrollTop) < 1) {
+          continue
+        }
+
+        const prevSeq = perf.commitSeq
+        perf.scrollStart = performance.now()
+        perf.commitEnd = 0
+        perf.paintEnd = 0
+        perf.tableCoreMs = 0
+
+        const painted = new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            perf.onPaintResolve = null
+            reject(
+              new Error(
+                `Scroll frame timed out at targetRow=${targets[i]} targetTop=${targetTop} (prevSeq=${prevSeq}, commitSeq=${perf.commitSeq}, paintSeq=${perf.paintSeq})`,
+              ),
+            )
+          }, 30_000)
+
+          const onPaint = (seq) => {
+            if (seq > prevSeq) {
+              clearTimeout(timer)
+              resolve(seq)
+            } else {
+              perf.onPaintResolve = onPaint
+            }
+          }
+          perf.onPaintResolve = onPaint
+        })
+
+        scrollEl.scrollTop = targetTop
+        await painted
+
+        const commitMs = Math.max(0, perf.commitEnd - perf.scrollStart)
+        const paintMs = Math.max(0, perf.paintEnd - perf.scrollStart)
+        const tableCoreMs = perf.tableCoreMs
+        const reactVirtualMs = Math.max(0, commitMs - tableCoreMs)
+        const browserPaintMs = Math.max(0, paintMs - commitMs)
+
+        frames.push({
+          targetRow: targets[i],
+          commitMs,
+          paintMs,
+          tableCoreMs,
+          reactVirtualMs,
+          browserPaintMs,
+        })
+      }
+
+      return frames
+    },
+    { targets: rowIndices, rh: rowHeight },
+  )
+}
+
+function buildStepTargets(startRow, endRow, stepRows) {
+  const targets = []
+  for (let r = startRow; r <= endRow; r += stepRows) {
+    targets.push(r)
+  }
+  return targets
+}
+
+async function runScroll1mScenario(page, baseUrl, opts) {
+  const scrollRows = opts.rowsExplicit ? opts.rows : 1_000_000
+  const stepRows = opts.scrollStepRows
+  const targetRows = Math.min(
+    opts.scrollTargetRows,
+    Math.max(stepRows * 3, scrollRows - 100),
+  )
+
+  const scrollUrl = `${baseUrl}/?mode=scroll1m&rows=${scrollRows}&seed=${opts.seed}&deferMount=1`
+
+  let cdp = null
+  try {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+    await cdp.send('HeapProfiler.enable')
+
+    // 1. Load dataset ONLY (table not yet mounted)
+    await page.goto(scrollUrl, { waitUntil: 'domcontentloaded' })
+    await page
+      .getByTestId('data-ready')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+
+    // Checkpoint 0: Live JS Heap after 1M dataset gen (before TanStack Table mount)
+    const baselineHeap = await sampleCdpHeap(cdp)
+
+    // 2. Mount the 1M-row virtualized TanStack Table and measure mount-to-paint
+    await page.getByTestId('mount-table-btn').click()
+    await page
+      .getByTestId('scroll-container')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+    await page.waitForFunction(
+      (expectedRows) => {
+        const rc = Number(
+          document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+        )
+        const vis = Number(
+          document.querySelector('[data-testid="visible-row-count"]')
+            ?.textContent ?? 0,
+        )
+        const p = window.__scrollPerf
+        return (
+          rc === expectedRows &&
+          vis > 0 &&
+          vis < 60 &&
+          p &&
+          p.mountStart > 0 &&
+          p.mountCommitEnd >= p.mountStart &&
+          p.mountPaintEnd >= p.mountCommitEnd &&
+          p.paintSeq === p.commitSeq
+        )
+      },
+      scrollRows,
+      { timeout: 120_000 },
+    )
+
+    const mountMarks = await page.evaluate(() => {
+      const p = window.__scrollPerf
+      const commitMs = Math.max(0, p.mountCommitEnd - p.mountStart)
+      const paintMs = Math.max(0, p.mountPaintEnd - p.mountStart)
+      const tableCoreMs = p.mountTableCoreMs
+      return {
+        commitMs,
+        inputToPaintMs: paintMs,
+        tableCoreMs,
+        reactVirtualMs: Math.max(0, commitMs - tableCoreMs),
+        browserPaintMs: Math.max(0, paintMs - commitMs),
+      }
+    })
+
+    const parityCheckpoints = []
+    const mountSnap = await readScroll1mParitySnapshot(page, 'mount')
+    if (
+      scrollRows >= 1_000_000 &&
+      mountSnap.scrollHeight < scrollRows * SCROLL1M_ROW_HEIGHT
+    ) {
+      throw new Error(
+        `1M layout height check failed: scrollHeight=${mountSnap.scrollHeight} < ${scrollRows * SCROLL1M_ROW_HEIGHT}`,
+      )
+    }
+    parityCheckpoints.push(mountSnap)
+
+    // Checkpoint 1: Live JS Heap immediately after 1M table mount + initial paint
+    const mountHeap = await sampleCdpHeap(cdp)
+
+    // 3. Continuous scroll sweeps across 0 -> targetRows (default 40,000 distinct rows
+    //    stepping 30 rows/frame = 100% distinct rows per frame, zero gaps, zero overlap)
+    const p1End = Math.max(stepRows, Math.floor((targetRows * 0.25) / stepRows) * stepRows)
+    const p2End = Math.max(p1End + stepRows, Math.floor((targetRows * 0.625) / stepRows) * stepRows)
+    const p3End = Math.max(p2End + stepRows, Math.floor(targetRows / stepRows) * stepRows)
+
+    const phase1Targets = buildStepTargets(stepRows, p1End, stepRows)
+    const phase1Frames = await runScrollTargetsInPage(
+      page,
+      phase1Targets,
+      SCROLL1M_ROW_HEIGHT,
+    )
+    const snapP1 = await readScroll1mParitySnapshot(page, `after_${p1End}`)
+    parityCheckpoints.push(snapP1)
+    const heapP1 = await sampleCdpHeap(cdp)
+
+    const phase2Targets = buildStepTargets(p1End + stepRows, p2End, stepRows)
+    const phase2Frames = await runScrollTargetsInPage(
+      page,
+      phase2Targets,
+      SCROLL1M_ROW_HEIGHT,
+    )
+    const snapP2 = await readScroll1mParitySnapshot(page, `after_${p2End}`)
+    parityCheckpoints.push(snapP2)
+    const heapP2 = await sampleCdpHeap(cdp)
+
+    const phase3Targets = buildStepTargets(p2End + stepRows, p3End, stepRows)
+    const phase3Frames = await runScrollTargetsInPage(
+      page,
+      phase3Targets,
+      SCROLL1M_ROW_HEIGHT,
+    )
+    const snapP3 = await readScroll1mParitySnapshot(page, `after_${p3End}`)
+    parityCheckpoints.push(snapP3)
+    const heapP3 = await sampleCdpHeap(cdp)
+
+    // 4. Deep random-access jumps across the entire 32,000,000 px 1M range
+    const deepJumpSpecs = [
+      { name: 'jump_25pct', row: Math.floor(scrollRows * 0.25) },
+      { name: 'jump_50pct', row: Math.floor(scrollRows * 0.5) },
+      { name: 'jump_75pct', row: Math.floor(scrollRows * 0.75) },
+      { name: 'jump_tail', row: Math.max(0, scrollRows - 20) },
+    ]
+    const deepJumpFrames = []
+    for (const spec of deepJumpSpecs) {
+      const jf = await runScrollTargetsInPage(
+        page,
+        [spec.row],
+        SCROLL1M_ROW_HEIGHT,
+      )
+      deepJumpFrames.push(...jf)
+      const jSnap = await readScroll1mParitySnapshot(page, spec.name)
+      parityCheckpoints.push(jSnap)
+      if (spec.name === 'jump_tail') {
+        const expectedLastId = String(scrollRows - 1)
+        if (jSnap.lastVisibleRowId !== expectedLastId) {
+          throw new Error(
+            `1M tail scroll verification failed: lastVisibleRowId="${jSnap.lastVisibleRowId}" (expected "${expectedLastId}")`,
+          )
+        }
+      }
+    }
+
+    const heapAfterDeepJumps = await sampleCdpHeap(cdp)
+
+    const allFrames = [
+      ...phase1Frames,
+      ...phase2Frames,
+      ...phase3Frames,
+      ...deepJumpFrames,
+    ]
+    const distinctRowsScrolled =
+      Number(snapP3.lastVisibleRowId || p3End) +
+      1 +
+      deepJumpSpecs.length * 30
+
+    const allHeapSamples = [
+      baselineHeap,
+      mountHeap,
+      heapP1,
+      heapP2,
+      heapP3,
+      heapAfterDeepJumps,
+    ]
+    const peakHeapBeforeGcMB = round2(
+      Math.max(...allHeapSamples.map((h) => h.beforeGcMB)),
+    )
+    const peakLiveHeapAfterGcMB = round2(
+      Math.max(...allHeapSamples.map((h) => h.usedMB)),
+    )
+
+    return {
+      rows: scrollRows,
+      rowHeightPx: SCROLL1M_ROW_HEIGHT,
+      stepRows,
+      phaseEnds: { p1End, p2End, p3End },
+      distinctRowsScrolled,
+      mount: mountMarks,
+      heap: {
+        baselineDataHeapMB: baselineHeap.usedMB,
+        mountHeapMB: mountHeap.usedMB,
+        mountHeapDeltaMB: round2(mountHeap.usedMB - baselineHeap.usedMB),
+        phase1HeapMB: heapP1.usedMB,
+        phase1ScrollDeltaMB: round2(heapP1.usedMB - mountHeap.usedMB),
+        phase2HeapMB: heapP2.usedMB,
+        phase2ScrollDeltaMB: round2(heapP2.usedMB - mountHeap.usedMB),
+        phase3HeapMB: heapP3.usedMB,
+        phase3ScrollDeltaMB: round2(heapP3.usedMB - mountHeap.usedMB),
+        finalHeapMB: heapAfterDeepJumps.usedMB,
+        scrollRetainedHeapDeltaMB: round2(
+          heapAfterDeepJumps.usedMB - mountHeap.usedMB,
+        ),
+        peakHeapBeforeGcMB,
+        peakLiveHeapAfterGcMB,
+      },
+      framesAll: summarizeScrollFrames(allFrames),
+      phases: {
+        phase1: summarizeScrollFrames(phase1Frames),
+        phase2: summarizeScrollFrames(phase2Frames),
+        phase3: summarizeScrollFrames(phase3Frames),
+        deepJumps: summarizeScrollFrames(deepJumpFrames),
+      },
+      parityCheckpoints,
+    }
+  } finally {
+    if (cdp) {
+      await cdp.detach().catch(() => {})
+    }
+  }
+}
+
+function aggregateScroll1mRuns(runs) {
+  const first = runs[0]
+  const medField = (getter) => round2(median(runs.map(getter)))
+  const aggFrameSummary = (getter) => ({
+    frames: first.framesAll.frames,
+    p50PaintMs: medField((r) => getter(r).p50PaintMs),
+    p95PaintMs: medField((r) => getter(r).p95PaintMs),
+    p99PaintMs: medField((r) => getter(r).p99PaintMs),
+    maxPaintMs: medField((r) => getter(r).maxPaintMs),
+    meanPaintMs: medField((r) => getter(r).meanPaintMs),
+    p50CommitMs: medField((r) => getter(r).p50CommitMs),
+    p95CommitMs: medField((r) => getter(r).p95CommitMs),
+    p99CommitMs: medField((r) => getter(r).p99CommitMs),
+    maxCommitMs: medField((r) => getter(r).maxCommitMs),
+    p50TableCoreMs: medField((r) => getter(r).p50TableCoreMs),
+    p95TableCoreMs: medField((r) => getter(r).p95TableCoreMs),
+    p99TableCoreMs: medField((r) => getter(r).p99TableCoreMs),
+    maxTableCoreMs: medField((r) => getter(r).maxTableCoreMs),
+    meanTableCoreMs: medField((r) => getter(r).meanTableCoreMs),
+    p50ReactVirtualMs: medField((r) => getter(r).p50ReactVirtualMs),
+    p95ReactVirtualMs: medField((r) => getter(r).p95ReactVirtualMs),
+    p99ReactVirtualMs: medField((r) => getter(r).p99ReactVirtualMs),
+    p50BrowserPaintMs: medField((r) => getter(r).p50BrowserPaintMs),
+    p95BrowserPaintMs: medField((r) => getter(r).p95BrowserPaintMs),
+    p99BrowserPaintMs: medField((r) => getter(r).p99BrowserPaintMs),
+    jankFramesGt16_7ms: Math.round(
+      median(runs.map((r) => getter(r).jankFramesGt16_7ms)),
+    ),
+    jankPctGt16_7ms: medField((r) => getter(r).jankPctGt16_7ms),
+    jankFramesGt50ms: Math.round(
+      median(runs.map((r) => getter(r).jankFramesGt50ms)),
+    ),
+    jankPctGt50ms: medField((r) => getter(r).jankPctGt50ms),
+  })
+
+  return {
+    rows: first.rows,
+    rowHeightPx: first.rowHeightPx,
+    stepRows: first.stepRows,
+    phaseEnds: first.phaseEnds,
+    distinctRowsScrolled: first.distinctRowsScrolled,
+    mount: summarize(runs.map((r) => r.mount)),
+    heap: {
+      baselineDataHeapMB: medField((r) => r.heap.baselineDataHeapMB),
+      mountHeapMB: medField((r) => r.heap.mountHeapMB),
+      mountHeapDeltaMB: medField((r) => r.heap.mountHeapDeltaMB),
+      phase1HeapMB: medField((r) => r.heap.phase1HeapMB),
+      phase1ScrollDeltaMB: medField((r) => r.heap.phase1ScrollDeltaMB),
+      phase2HeapMB: medField((r) => r.heap.phase2HeapMB),
+      phase2ScrollDeltaMB: medField((r) => r.heap.phase2ScrollDeltaMB),
+      phase3HeapMB: medField((r) => r.heap.phase3HeapMB),
+      phase3ScrollDeltaMB: medField((r) => r.heap.phase3ScrollDeltaMB),
+      finalHeapMB: medField((r) => r.heap.finalHeapMB),
+      scrollRetainedHeapDeltaMB: medField(
+        (r) => r.heap.scrollRetainedHeapDeltaMB,
+      ),
+      peakHeapBeforeGcMB: medField((r) => r.heap.peakHeapBeforeGcMB),
+      peakLiveHeapAfterGcMB: medField((r) => r.heap.peakLiveHeapAfterGcMB),
+    },
+    framesAll: aggFrameSummary((r) => r.framesAll),
+    phases: {
+      phase1: {
+        ...aggFrameSummary((r) => r.phases.phase1),
+        frames: first.phases.phase1.frames,
+      },
+      phase2: {
+        ...aggFrameSummary((r) => r.phases.phase2),
+        frames: first.phases.phase2.frames,
+      },
+      phase3: {
+        ...aggFrameSummary((r) => r.phases.phase3),
+        frames: first.phases.phase3.frames,
+      },
+      deepJumps: {
+        ...aggFrameSummary((r) => r.phases.deepJumps),
+        frames: first.phases.deepJumps.frames,
+      },
+    },
+    parityCheckpoints: first.parityCheckpoints,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Aggregation & Reporting
 // ---------------------------------------------------------------------------
 
@@ -1400,14 +1956,25 @@ function printMarkdownReport(report) {
   lines.push(`- **Dist**: \`${report.distDir}\``)
   lines.push('')
 
-  lines.push(
-    '## Summary (3-Layer Split: TableCore + React/Virtual + BrowserPaint = Input-to-Paint)',
+  const hasDefaultScenarios = Boolean(
+    report.scenarios.searchAuto ||
+      report.scenarios.searchExplicit ||
+      report.scenarios.sorting ||
+      report.scenarios.grouping ||
+      report.scenarios.selection ||
+      report.scenarios.colFilterFacet,
   )
-  lines.push('')
-  lines.push(
-    '| Scenario | Metric | Median Paint (ms) | p95 Paint (ms) | TableCore (ms) | React+Virt (ms) | BrowserPaint (ms) | DOM Verify |',
-  )
-  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |')
+
+  if (hasDefaultScenarios) {
+    lines.push(
+      '## Summary (3-Layer Split: TableCore + React/Virtual + BrowserPaint = Input-to-Paint)',
+    )
+    lines.push('')
+    lines.push(
+      '| Scenario | Metric | Median Paint (ms) | p95 Paint (ms) | TableCore (ms) | React+Virt (ms) | BrowserPaint (ms) | DOM Verify |',
+    )
+    lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |')
+  }
 
   const addRow = (scenario, name, m, verify) => {
     lines.push(
@@ -1558,6 +2125,90 @@ function printMarkdownReport(report) {
     }
   }
 
+  if (report.scenarios.scroll1m) {
+    const s1m = report.scenarios.scroll1m
+    const h = s1m.heap
+    const m = s1m.mount
+    const f = s1m.framesAll
+    const pe = s1m.phaseEnds
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Virtualized Scroll Benchmark (${s1m.rows.toLocaleString('en-US')} rows × 15 cols, rowHeight=${s1m.rowHeightPx}px, ${s1m.distinctRowsScrolled.toLocaleString('en-US')} distinct rows scrolled across ${f.frames} frames)`,
+    )
+    lines.push('')
+    lines.push('### Mount & Live Chromium JS Heap Trajectory (CDP `JSHeapUsedSize` after GC)')
+    lines.push('')
+    lines.push('| Checkpoint | Value | Delta vs Baseline / Mount |')
+    lines.push('| --- | ---: | ---: |')
+    lines.push(
+      `| 1M Mount-to-Paint (median / p95) | ${m.medianPaintMs.toFixed(2)} ms / ${m.p95PaintMs.toFixed(2)} ms | TableCore ${m.medianTableCoreMs.toFixed(2)} ms · React+Virt ${m.medianReactVirtualMs.toFixed(2)} ms · Paint ${m.medianBrowserPaintMs.toFixed(2)} ms |`,
+    )
+    lines.push(
+      `| Baseline Data Heap (pre-mount) | ${h.baselineDataHeapMB.toFixed(2)} MB | baseline |`,
+    )
+    lines.push(
+      `| After 1M Table Mount | ${h.mountHeapMB.toFixed(2)} MB | +${h.mountHeapDeltaMB.toFixed(2)} MB vs data |`,
+    )
+    lines.push(
+      `| After Phase 1 (row ${pe.p1End.toLocaleString('en-US')}) | ${h.phase1HeapMB.toFixed(2)} MB | ${h.phase1ScrollDeltaMB >= 0 ? '+' : ''}${h.phase1ScrollDeltaMB.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Phase 2 (row ${pe.p2End.toLocaleString('en-US')}) | ${h.phase2HeapMB.toFixed(2)} MB | ${h.phase2ScrollDeltaMB >= 0 ? '+' : ''}${h.phase2ScrollDeltaMB.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Phase 3 (row ${pe.p3End.toLocaleString('en-US')}) | ${h.phase3HeapMB.toFixed(2)} MB | ${h.phase3ScrollDeltaMB >= 0 ? '+' : ''}${h.phase3ScrollDeltaMB.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Deep Jumps (25% / 50% / 75% / tail) | ${h.finalHeapMB.toFixed(2)} MB | **${h.scrollRetainedHeapDeltaMB >= 0 ? '+' : ''}${h.scrollRetainedHeapDeltaMB.toFixed(2)} MB retained** |`,
+    )
+    lines.push(
+      `| Peak Heap (before GC / after GC) | ${h.peakHeapBeforeGcMB.toFixed(2)} MB / ${h.peakLiveHeapAfterGcMB.toFixed(2)} MB | GC headroom |`,
+    )
+
+    lines.push('')
+    lines.push('### Per-Frame Scroll-to-Paint Latency & 3-Layer Split')
+    lines.push('')
+    lines.push(
+      '| Phase | Frames | p50 Paint (ms) | p95 Paint (ms) | p99 Paint (ms) | Max Paint (ms) | p50 Core (ms) | p95 Core (ms) | p50 React+Virt (ms) | p50 PaintLayer (ms) | Jank >16.7ms | Jank >50ms |',
+    )
+    lines.push(
+      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    )
+    const addScrollPhaseRow = (label, st) => {
+      lines.push(
+        `| ${label} | ${st.frames} | ${st.p50PaintMs.toFixed(2)} | ${st.p95PaintMs.toFixed(2)} | ${st.p99PaintMs.toFixed(2)} | ${st.maxPaintMs.toFixed(2)} | ${st.p50TableCoreMs.toFixed(2)} | ${st.p95TableCoreMs.toFixed(2)} | ${st.p50ReactVirtualMs.toFixed(2)} | ${st.p50BrowserPaintMs.toFixed(2)} | ${st.jankFramesGt16_7ms} (${st.jankPctGt16_7ms.toFixed(1)}%) | ${st.jankFramesGt50ms} (${st.jankPctGt50ms.toFixed(1)}%) |`,
+      )
+    }
+    addScrollPhaseRow('**All Scroll Frames**', s1m.framesAll)
+    addScrollPhaseRow(`Phase 1 (0 -> ${pe.p1End.toLocaleString('en-US')})`, s1m.phases.phase1)
+    addScrollPhaseRow(
+      `Phase 2 (${pe.p1End.toLocaleString('en-US')} -> ${pe.p2End.toLocaleString('en-US')})`,
+      s1m.phases.phase2,
+    )
+    addScrollPhaseRow(
+      `Phase 3 (${pe.p2End.toLocaleString('en-US')} -> ${pe.p3End.toLocaleString('en-US')})`,
+      s1m.phases.phase3,
+    )
+    addScrollPhaseRow('Deep Jumps (25%/50%/75%/tail)', s1m.phases.deepJumps)
+
+    lines.push('')
+    lines.push('### DOM Parity Checkpoints')
+    lines.push('')
+    lines.push(
+      '| Checkpoint | scrollTop (px) | Visible Rows | First Row ID | Last Row ID | Checksum (truncated) |',
+    )
+    lines.push('| --- | ---: | ---: | --- | --- | --- |')
+    for (const cp of s1m.parityCheckpoints) {
+      const shortSum =
+        cp.cellChecksum.length > 72
+          ? `${cp.cellChecksum.slice(0, 69)}...`
+          : cp.cellChecksum
+      lines.push(
+        `| \`${cp.name}\` | ${cp.scrollTop.toLocaleString('en-US')} | ${cp.visibleRowCount} | \`${cp.firstVisibleRowId}\` | \`${cp.lastVisibleRowId}\` | \`${shortSum}\` |`,
+      )
+    }
+  }
+
   console.log(lines.join('\n'))
 }
 
@@ -1576,11 +2227,26 @@ function printComparisonReport(baseReport, headReport) {
   lines.push(
     `# Side-by-Side E2E Comparison: \`${baseReport.label}\` (base) vs \`${headReport.label}\` (head)`,
   )
-  lines.push('')
-  lines.push(
-    '| Scenario | Metric | Base Paint (ms) | Head Paint (ms) | Paint Speedup | Base Core (ms) | Head Core (ms) | Core Speedup | Parity |',
+
+  const bS = baseReport.scenarios ?? {}
+  const hS = headReport.scenarios ?? {}
+
+  const hasSharedDefault = Boolean(
+    (bS.searchAuto && hS.searchAuto) ||
+      (bS.searchExplicit && hS.searchExplicit) ||
+      (bS.sorting && hS.sorting) ||
+      (bS.grouping?.metrics && hS.grouping?.metrics) ||
+      (bS.selection && hS.selection) ||
+      (bS.colFilterFacet && hS.colFilterFacet),
   )
-  lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+
+  if (hasSharedDefault) {
+    lines.push('')
+    lines.push(
+      '| Scenario | Metric | Base Paint (ms) | Head Paint (ms) | Paint Speedup | Base Core (ms) | Head Core (ms) | Core Speedup | Parity |',
+    )
+    lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+  }
 
   const compareRow = (scenario, name, b, h, parityCheck) => {
     let parityStatus = 'OK'
@@ -1614,9 +2280,6 @@ function printComparisonReport(baseReport, headReport) {
     }
     return null
   }
-
-  const bS = baseReport.scenarios ?? {}
-  const hS = headReport.scenarios ?? {}
 
   if (bS.searchAuto && hS.searchAuto) {
     compareRow(
@@ -1733,6 +2396,94 @@ function printComparisonReport(baseReport, headReport) {
     )
   }
 
+  if (bS.scroll1m && hS.scroll1m) {
+    const b1 = bS.scroll1m
+    const h1 = hS.scroll1m
+    const bCps = b1.parityCheckpoints ?? []
+    const hCps = h1.parityCheckpoints ?? []
+    let scrollParity = 'OK'
+    if (bCps.length !== hCps.length) {
+      scrollParity = `MISMATCH: checkpoints ${bCps.length} vs ${hCps.length}`
+      parityErrors.push(`scroll1m: ${scrollParity}`)
+    } else {
+      for (let i = 0; i < bCps.length; i++) {
+        const bc = bCps[i]
+        const hc = hCps[i]
+        if (
+          bc.name !== hc.name ||
+          bc.visibleRowCount !== hc.visibleRowCount ||
+          bc.firstVisibleRowId !== hc.firstVisibleRowId ||
+          bc.lastVisibleRowId !== hc.lastVisibleRowId ||
+          bc.cellChecksum !== hc.cellChecksum
+        ) {
+          const detail = `checkpoint ${bc.name} mismatch (first=${bc.firstVisibleRowId}/${hc.firstVisibleRowId}, last=${bc.lastVisibleRowId}/${hc.lastVisibleRowId}, rows=${bc.visibleRowCount}/${hc.visibleRowCount})`
+          scrollParity = `MISMATCH: ${detail}`
+          parityErrors.push(`scroll1m: ${detail}`)
+          break
+        }
+      }
+    }
+
+    const fmtDelta = (bv, hv, unit) => {
+      const diff = hv - bv
+      const sign = diff > 0 ? '+' : ''
+      return `${sign}${diff.toFixed(2)} ${unit}`
+    }
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Virtualized Scroll Comparison (${h1.rows.toLocaleString('en-US')} rows, ${h1.framesAll.frames} frames, DOM Parity across ${hCps.length} checkpoints: **${scrollParity}**)`,
+    )
+    lines.push('')
+    lines.push('| Category | Metric | Base | Head | Delta / Ratio |')
+    lines.push('| --- | --- | ---: | ---: | ---: |')
+
+    const addS1mRow = (cat, metric, bVal, hVal, unit, ratioMode = 'speedup') => {
+      let comp = fmtDelta(bVal, hVal, unit)
+      if (ratioMode === 'speedup') {
+        comp = `${formatSpeedup(bVal, hVal)} (${fmtDelta(bVal, hVal, unit)})`
+      } else if (ratioMode === 'reduction') {
+        const pct =
+          bVal > 0 ? `${(((bVal - hVal) / bVal) * 100).toFixed(1)}% less` : 'n/a'
+        comp = `${fmtDelta(bVal, hVal, unit)} (${pct})`
+      }
+      lines.push(
+        `| ${cat} | ${metric} | ${bVal.toFixed(2)} ${unit} | ${hVal.toFixed(2)} ${unit} | ${comp} |`,
+      )
+    }
+
+    addS1mRow('Mount', 'Mount-to-Paint (median)', b1.mount.medianPaintMs, h1.mount.medianPaintMs, 'ms', 'speedup')
+    addS1mRow('Mount', 'Mount TableCore (median)', b1.mount.medianTableCoreMs, h1.mount.medianTableCoreMs, 'ms', 'speedup')
+    addS1mRow('Heap (CDP)', 'Baseline Data Heap', b1.heap.baselineDataHeapMB, h1.heap.baselineDataHeapMB, 'MB', 'delta')
+    addS1mRow('Heap (CDP)', 'Mount Live Heap', b1.heap.mountHeapMB, h1.heap.mountHeapMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', '**Mount Heap Delta (vs data)**', b1.heap.mountHeapDeltaMB, h1.heap.mountHeapDeltaMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', `Live Heap @ ${h1.phaseEnds.p1End.toLocaleString('en-US')} rows`, b1.heap.phase1HeapMB, h1.heap.phase1HeapMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', `Live Heap @ ${h1.phaseEnds.p2End.toLocaleString('en-US')} rows`, b1.heap.phase2HeapMB, h1.heap.phase2HeapMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', `Live Heap @ ${h1.phaseEnds.p3End.toLocaleString('en-US')} rows`, b1.heap.phase3HeapMB, h1.heap.phase3HeapMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', 'Final Live Heap (after deep jumps)', b1.heap.finalHeapMB, h1.heap.finalHeapMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', '**Scroll Retained Heap Delta (leak)**', b1.heap.scrollRetainedHeapDeltaMB, h1.heap.scrollRetainedHeapDeltaMB, 'MB', 'reduction')
+    addS1mRow('Heap (CDP)', 'Peak Pre-GC Heap', b1.heap.peakHeapBeforeGcMB, h1.heap.peakHeapBeforeGcMB, 'MB', 'reduction')
+    addS1mRow('Scroll Latency', 'All Frames p50 Paint', b1.framesAll.p50PaintMs, h1.framesAll.p50PaintMs, 'ms', 'speedup')
+    addS1mRow('Scroll Latency', 'All Frames p95 Paint', b1.framesAll.p95PaintMs, h1.framesAll.p95PaintMs, 'ms', 'speedup')
+    addS1mRow('Scroll Latency', 'All Frames p99 Paint', b1.framesAll.p99PaintMs, h1.framesAll.p99PaintMs, 'ms', 'speedup')
+    addS1mRow('Scroll Latency', 'All Frames Max Paint', b1.framesAll.maxPaintMs, h1.framesAll.maxPaintMs, 'ms', 'speedup')
+    addS1mRow('Scroll Latency', 'All Frames Mean Paint', b1.framesAll.meanPaintMs, h1.framesAll.meanPaintMs, 'ms', 'speedup')
+    addS1mRow('Scroll Core', 'All Frames p50 TableCore', b1.framesAll.p50TableCoreMs, h1.framesAll.p50TableCoreMs, 'ms', 'speedup')
+    addS1mRow('Scroll Core', 'All Frames p95 TableCore', b1.framesAll.p95TableCoreMs, h1.framesAll.p95TableCoreMs, 'ms', 'speedup')
+    addS1mRow('Scroll Core', 'All Frames p99 TableCore', b1.framesAll.p99TableCoreMs, h1.framesAll.p99TableCoreMs, 'ms', 'speedup')
+    addS1mRow('Scroll Core', 'All Frames Max TableCore', b1.framesAll.maxTableCoreMs, h1.framesAll.maxTableCoreMs, 'ms', 'speedup')
+    lines.push(
+      `| Scroll Jank | Frames > 16.7ms | ${b1.framesAll.jankFramesGt16_7ms} (${b1.framesAll.jankPctGt16_7ms.toFixed(1)}%) | ${h1.framesAll.jankFramesGt16_7ms} (${h1.framesAll.jankPctGt16_7ms.toFixed(1)}%) | ${h1.framesAll.jankFramesGt16_7ms - b1.framesAll.jankFramesGt16_7ms} frames |`,
+    )
+    lines.push(
+      `| Scroll Jank | Frames > 50ms | ${b1.framesAll.jankFramesGt50ms} (${b1.framesAll.jankPctGt50ms.toFixed(1)}%) | ${h1.framesAll.jankFramesGt50ms} (${h1.framesAll.jankPctGt50ms.toFixed(1)}%) | ${h1.framesAll.jankFramesGt50ms - b1.framesAll.jankFramesGt50ms} frames |`,
+    )
+    addS1mRow('Phase Degradation', 'Phase 1 p95 Paint', b1.phases.phase1.p95PaintMs, h1.phases.phase1.p95PaintMs, 'ms', 'speedup')
+    addS1mRow('Phase Degradation', 'Phase 2 p95 Paint', b1.phases.phase2.p95PaintMs, h1.phases.phase2.p95PaintMs, 'ms', 'speedup')
+    addS1mRow('Phase Degradation', 'Phase 3 p95 Paint', b1.phases.phase3.p95PaintMs, h1.phases.phase3.p95PaintMs, 'ms', 'speedup')
+    addS1mRow('Phase Degradation', 'Deep Jumps p95 Paint', b1.phases.deepJumps.p95PaintMs, h1.phases.deepJumps.p95PaintMs, 'ms', 'speedup')
+  }
+
   console.log(lines.join('\n'))
 
   if (parityErrors.length > 0) {
@@ -1824,6 +2575,7 @@ async function main() {
     const groupingRuns = []
     const selectionRuns = []
     const colFilterFacetRuns = []
+    const scroll1mRuns = []
 
     const has = (name) => opts.onlyScenarios.has(name)
 
@@ -1864,6 +2616,12 @@ async function main() {
         const cfRes = await runColFilterFacetScenario(page, pageUrl, opts)
         assertNoPageErrors('colFilterFacet')
         if (!isWarmup) colFilterFacetRuns.push(cfRes)
+      }
+
+      if (has('scroll1m')) {
+        const s1mRes = await runScroll1mScenario(page, started.baseUrl, opts)
+        assertNoPageErrors('scroll1m')
+        if (!isWarmup) scroll1mRuns.push(s1mRes)
       }
     }
 
@@ -1907,6 +2665,9 @@ async function main() {
     if (has('colFilterFacet')) {
       scenarios.colFilterFacet =
         aggregateColFilterFacetRuns(colFilterFacetRuns)
+    }
+    if (has('scroll1m')) {
+      scenarios.scroll1m = aggregateScroll1mRuns(scroll1mRuns)
     }
 
     const report = {

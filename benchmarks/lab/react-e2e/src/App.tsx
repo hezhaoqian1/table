@@ -11,7 +11,9 @@ import {
   columnFacetingFeature,
   columnFilteringFeature,
   columnGroupingFeature,
+  columnPinningFeature,
   columnSizingFeature,
+  columnVisibilityFeature,
   createColumnHelper,
   createCoreRowModel,
   createExpandedRowModel,
@@ -24,9 +26,11 @@ import {
   filterFn_arrIncludesSome,
   filterFn_inNumberRange,
   filterFn_includesString,
+  flexRender,
   globalFilteringFeature,
   rowAggregationFeature,
   rowExpandingFeature,
+  rowPinningFeature,
   rowSelectionFeature,
   rowSortingFeature,
   sortFn_alphanumeric,
@@ -36,8 +40,8 @@ import {
   useTable,
 } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { generateEmployeeDataset } from './dataset'
-import type { EmployeeRow } from './dataset'
+import { generateEmployeeDataset, generateScroll1mDataset } from './dataset'
+import type { EmployeeRow, Scroll1mRow } from './dataset'
 
 export interface BenchPerfMarks {
   inputStart: number
@@ -53,9 +57,24 @@ export interface BenchPerfMarks {
   tableCoreMs: number
 }
 
+export interface ScrollPerfMarks {
+  mountStart: number
+  mountCommitEnd: number
+  mountPaintEnd: number
+  mountTableCoreMs: number
+  scrollStart: number
+  commitEnd: number
+  paintEnd: number
+  commitSeq: number
+  paintSeq: number
+  tableCoreMs: number
+  onPaintResolve: ((seq: number) => void) | null
+}
+
 declare global {
   interface Window {
     __perfMarks: BenchPerfMarks
+    __scrollPerf: ScrollPerfMarks
   }
 }
 
@@ -159,13 +178,22 @@ function getPaintChannel(): MessageChannel {
   return paintChannel
 }
 
-function parseQueryConfig(): { rowCount: number; seed: number } {
+function parseQueryConfig(): {
+  mode: 'default' | 'scroll1m'
+  rowCount: number
+  seed: number
+  deferMount: boolean
+} {
   const params = new URLSearchParams(window.location.search)
+  const mode = params.get('mode') === 'scroll1m' ? 'scroll1m' : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
+  const defaultRows = mode === 'scroll1m' ? 1_000_000 : 100_000
   return {
-    rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : 100_000,
+    mode,
+    rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : defaultRows,
     seed: Number.isFinite(rawSeed) ? rawSeed : 20260401,
+    deferMount: params.get('deferMount') === '1',
   }
 }
 
@@ -721,8 +749,13 @@ function VirtualEmployeeTable({
   )
 }
 
-export function App() {
-  const { rowCount, seed } = useMemo(() => parseQueryConfig(), [])
+function DefaultBenchApp({
+  rowCount,
+  seed,
+}: {
+  rowCount: number
+  seed: number
+}) {
   const data = useMemo(
     () => generateEmployeeDataset(rowCount, seed),
     [rowCount, seed],
@@ -780,4 +813,474 @@ export function App() {
       onToggleFilterMode={handleToggleFilterMode}
     />
   )
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated 1,000,000-Row Virtualized Scroll Benchmark (?mode=scroll1m)
+// ---------------------------------------------------------------------------
+
+// Chromium caps element layout height at 33,554,428 px:
+// 1,000,000 * 32 px = 32,000,000 px (natively scrollable end-to-end 0..999,999).
+const SCROLL1M_ROW_HEIGHT = 32
+
+const scroll1mFeatures = {
+  columnVisibilityFeature,
+  columnPinningFeature,
+  rowSelectionFeature,
+  rowPinningFeature,
+  columnSizingFeature,
+  coreRowModel: createCoreRowModel(),
+}
+
+const scroll1mColumnHelper = createColumnHelper<
+  typeof scroll1mFeatures,
+  Scroll1mRow
+>()
+
+function ensureScrollPerf(): ScrollPerfMarks {
+  if (!window.__scrollPerf) {
+    window.__scrollPerf = {
+      mountStart: 0,
+      mountCommitEnd: 0,
+      mountPaintEnd: 0,
+      mountTableCoreMs: 0,
+      scrollStart: 0,
+      commitEnd: 0,
+      paintEnd: 0,
+      commitSeq: 0,
+      paintSeq: 0,
+      tableCoreMs: 0,
+      onPaintResolve: null,
+    }
+  }
+  return window.__scrollPerf
+}
+
+let scrollPaintChannel: MessageChannel | null = null
+function getScrollPaintChannel(): MessageChannel {
+  if (!scrollPaintChannel) {
+    scrollPaintChannel = new MessageChannel()
+    scrollPaintChannel.port1.onmessage = (event: MessageEvent<number>) => {
+      const perf = ensureScrollPerf()
+      const seq = event.data
+      if (perf.commitSeq === seq) {
+        const now = performance.now()
+        perf.paintEnd = now
+        perf.paintSeq = seq
+        if (
+          perf.mountPaintEnd === 0 &&
+          perf.mountCommitEnd > 0 &&
+          perf.mountStart > 0
+        ) {
+          perf.mountPaintEnd = now
+          const mountEl = document.querySelector('[data-testid="mount-ms"]')
+          if (mountEl) {
+            mountEl.textContent = (now - perf.mountStart).toFixed(2)
+          }
+        }
+        const resolver = perf.onPaintResolve
+        if (resolver) {
+          perf.onPaintResolve = null
+          resolver(seq)
+        }
+      }
+    }
+  }
+  return scrollPaintChannel
+}
+
+function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
+  const columns = useMemo(
+    () =>
+      scroll1mColumnHelper.columns([
+        scroll1mColumnHelper.accessor('id', {
+          id: 'id',
+          header: 'ID',
+          size: 86,
+          cell: (info) => `EMP-${info.getValue()}`,
+        }),
+        scroll1mColumnHelper.accessor('name', {
+          id: 'name',
+          header: 'Name',
+          size: 130,
+        }),
+        scroll1mColumnHelper.accessor('dept', {
+          id: 'dept',
+          header: 'Dept',
+          size: 110,
+        }),
+        scroll1mColumnHelper.accessor('region', {
+          id: 'region',
+          header: 'Region',
+          size: 60,
+        }),
+        scroll1mColumnHelper.accessor('role', {
+          id: 'role',
+          header: 'Role',
+          size: 82,
+        }),
+        scroll1mColumnHelper.accessor('city', {
+          id: 'city',
+          header: 'City',
+          size: 84,
+        }),
+        scroll1mColumnHelper.accessor('status', {
+          id: 'status',
+          header: 'Status',
+          size: 68,
+        }),
+        scroll1mColumnHelper.accessor('salary', {
+          id: 'salary',
+          header: 'Salary',
+          size: 82,
+          cell: (info) => `$${info.getValue().toLocaleString('en-US')}`,
+        }),
+        scroll1mColumnHelper.accessor('bonus', {
+          id: 'bonus',
+          header: 'Bonus',
+          size: 68,
+        }),
+        scroll1mColumnHelper.accessor('age', {
+          id: 'age',
+          header: 'Age',
+          size: 48,
+        }),
+        scroll1mColumnHelper.accessor('score', {
+          id: 'score',
+          header: 'Score',
+          size: 62,
+          cell: (info) => (info.getValue() / 100).toFixed(2),
+        }),
+        scroll1mColumnHelper.accessor('rating', {
+          id: 'rating',
+          header: 'Rating',
+          size: 56,
+          cell: (info) => (info.getValue() / 10).toFixed(1),
+        }),
+        scroll1mColumnHelper.accessor('tenure', {
+          id: 'tenure',
+          header: 'Tenure',
+          size: 58,
+        }),
+        scroll1mColumnHelper.accessor('team', {
+          id: 'team',
+          header: 'Team',
+          size: 74,
+        }),
+        scroll1mColumnHelper.accessor('notes', {
+          id: 'notes',
+          header: 'Notes',
+          size: 180,
+        }),
+      ]),
+    [],
+  )
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const perf = ensureScrollPerf()
+  const isMountRender = perf.mountPaintEnd === 0
+  let frameCoreMs = 0
+
+  const tUseTable0 = performance.now()
+  const table = useTable(
+    {
+      features: scroll1mFeatures,
+      columns,
+      data,
+      initialState: {
+        columnPinning: {
+          start: ['id', 'name'],
+          end: ['notes'],
+        },
+      },
+    },
+    (state) => state,
+  )
+  if (isMountRender) {
+    frameCoreMs += performance.now() - tUseTable0
+  }
+
+  const tRows0 = performance.now()
+  const rows = table.getCenterRows()
+  frameCoreMs += performance.now() - tRows0
+
+  const rowVirtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
+    count: rows.length,
+    estimateSize: () => SCROLL1M_ROW_HEIGHT,
+    getScrollElement: () => scrollContainerRef.current,
+    overscan: 5,
+  })
+
+  const virtualItems = rowVirtualizer.getVirtualItems()
+
+  let firstVisibleRowId = ''
+  let lastVisibleRowId = ''
+  let cellChecksum = ''
+
+  const renderedRows = virtualItems.map((virtualRow, idx) => {
+    const row = rows[virtualRow.index]!
+    const tRow0 = performance.now()
+    const isSelected = row.getIsSelected()
+    const visibleCells = row.getVisibleCells()
+    const cellContexts = new Array<
+      ReturnType<(typeof visibleCells)[number]['getContext']>
+    >(visibleCells.length)
+    const isBoundaryRow = idx === 0 || idx === virtualItems.length - 1
+    const boundaryVals = isBoundaryRow
+      ? new Array<string>(visibleCells.length)
+      : null
+
+    for (let i = 0; i < visibleCells.length; i++) {
+      const cell = visibleCells[i]!
+      const ctx = cell.getContext()
+      cellContexts[i] = ctx
+      const val = cell.getValue()
+      if (boundaryVals) {
+        boundaryVals[i] = `${cell.column.id}=${String(val)}`
+      }
+    }
+    frameCoreMs += performance.now() - tRow0
+
+    if (idx === 0) {
+      firstVisibleRowId = row.id
+      if (boundaryVals) {
+        cellChecksum = `${row.id}:${boundaryVals.join(',')}`
+      }
+    }
+    if (idx === virtualItems.length - 1) {
+      lastVisibleRowId = row.id
+      if (boundaryVals) {
+        const lastPart = `${row.id}:${boundaryVals.join(',')}`
+        cellChecksum =
+          idx === 0 ? `${lastPart}||${lastPart}` : `${cellChecksum}||${lastPart}`
+      }
+    }
+
+    return { virtualRow, row, isSelected, visibleCells, cellContexts }
+  })
+
+  perf.tableCoreMs += frameCoreMs
+  if (isMountRender) {
+    perf.mountTableCoreMs += frameCoreMs
+  }
+
+  useLayoutEffect(() => {
+    const seq = ++perf.commitSeq
+    const now = performance.now()
+    perf.commitEnd = now
+    if (perf.mountPaintEnd === 0 && virtualItems.length > 0) {
+      perf.mountCommitEnd = now
+    }
+    const channel = getScrollPaintChannel()
+    requestAnimationFrame(() => {
+      channel.port2.postMessage(seq)
+    })
+  })
+
+  return (
+    <div className="app" data-testid="scroll1m-ready">
+      <div className="status-bar">
+        <span>
+          Total Rows: <strong data-testid="row-count">{rows.length}</strong>
+        </span>
+        <span>
+          Mount (ms): <strong data-testid="mount-ms">0.00</strong>
+        </span>
+        <span>
+          Visible Rows:{' '}
+          <strong data-testid="visible-row-count">{virtualItems.length}</strong>
+        </span>
+        <span>
+          First Row:{' '}
+          <strong data-testid="first-visible-row-id">{firstVisibleRowId}</strong>
+        </span>
+        <span>
+          Last Row:{' '}
+          <strong data-testid="last-visible-row-id">{lastVisibleRowId}</strong>
+        </span>
+        <span>
+          Checksum:{' '}
+          <strong className="scroll1m-checksum" data-testid="cell-checksum">
+            {cellChecksum}
+          </strong>
+        </span>
+      </div>
+
+      <div
+        className="scroll1m-container"
+        data-testid="scroll-container"
+        ref={scrollContainerRef}
+      >
+        <table style={{ display: 'grid' }}>
+          <thead
+            style={{
+              display: 'grid',
+              height: `${SCROLL1M_ROW_HEIGHT}px`,
+            }}
+          >
+            {table.getHeaderGroups().map((headerGroup) => (
+              <tr
+                key={headerGroup.id}
+                style={{
+                  display: 'flex',
+                  height: `${SCROLL1M_ROW_HEIGHT}px`,
+                  width: '100%',
+                }}
+              >
+                {headerGroup.headers.map((header) => {
+                  const pinned = header.column.getIsPinned()
+                  return (
+                    <th
+                      key={header.id}
+                      data-testid={`header-${header.id}`}
+                      data-pinned={pinned || undefined}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        height: `${SCROLL1M_ROW_HEIGHT}px`,
+                        width: header.getSize(),
+                      }}
+                    >
+                      {flexRender(
+                        header.column.columnDef.header,
+                        header.getContext(),
+                      )}
+                    </th>
+                  )
+                })}
+              </tr>
+            ))}
+          </thead>
+          <tbody
+            style={{
+              display: 'grid',
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              position: 'relative',
+            }}
+          >
+            {renderedRows.map(
+              ({ virtualRow, row, isSelected, visibleCells, cellContexts }) => (
+                <tr
+                  key={row.id}
+                  data-testid="scroll1m-row"
+                  data-row-id={row.id}
+                  className={isSelected ? 'selected-row' : undefined}
+                  style={{
+                    display: 'flex',
+                    position: 'absolute',
+                    transform: `translateY(${virtualRow.start}px)`,
+                    height: `${SCROLL1M_ROW_HEIGHT}px`,
+                    width: '100%',
+                  }}
+                >
+                  {visibleCells.map((cell, cIdx) => {
+                    const pinned = cell.column.getIsPinned()
+                    return (
+                      <td
+                        key={cell.id}
+                        data-col-id={cell.column.id}
+                        data-pinned={pinned || undefined}
+                        style={{
+                          display: 'flex',
+                          height: `${SCROLL1M_ROW_HEIGHT}px`,
+                          width: cell.column.getSize(),
+                        }}
+                      >
+                        {flexRender(
+                          cell.column.columnDef.cell,
+                          cellContexts[cIdx]!,
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ),
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function Scroll1mBenchmarkRoot({
+  rowCount,
+  seed,
+  deferMount,
+}: {
+  rowCount: number
+  seed: number
+  deferMount: boolean
+}) {
+  const data = useMemo(
+    () => generateScroll1mDataset(rowCount, seed),
+    [rowCount, seed],
+  )
+
+  const [mounted, setMounted] = useState(() => {
+    const perf = ensureScrollPerf()
+    if (!deferMount) {
+      perf.mountStart = performance.now()
+      perf.mountCommitEnd = 0
+      perf.mountPaintEnd = 0
+      perf.mountTableCoreMs = 0
+      perf.commitSeq = 0
+      perf.paintSeq = 0
+      return true
+    }
+    return false
+  })
+
+  const handleMountTable = useCallback(() => {
+    const perf = ensureScrollPerf()
+    perf.mountStart = performance.now()
+    perf.mountCommitEnd = 0
+    perf.mountPaintEnd = 0
+    perf.mountTableCoreMs = 0
+    perf.tableCoreMs = 0
+    perf.commitSeq = 0
+    perf.paintSeq = 0
+    setMounted(true)
+  }, [])
+
+  if (!mounted) {
+    return (
+      <div className="app" data-testid="data-ready" data-rows={data.length}>
+        <div className="toolbar">
+          <button
+            type="button"
+            data-testid="mount-table-btn"
+            onClick={handleMountTable}
+          >
+            Mount {data.length.toLocaleString('en-US')}-Row Table
+          </button>
+          <span>
+            Dataset ready: <strong>{data.length.toLocaleString('en-US')}</strong>{' '}
+            rows (seed {seed})
+          </span>
+        </div>
+      </div>
+    )
+  }
+
+  return <Scroll1mTable data={data} />
+}
+
+export function App() {
+  const { mode, rowCount, seed, deferMount } = useMemo(
+    () => parseQueryConfig(),
+    [],
+  )
+
+  if (mode === 'scroll1m') {
+    return (
+      <Scroll1mBenchmarkRoot
+        rowCount={rowCount}
+        seed={seed}
+        deferMount={deferMount}
+      />
+    )
+  }
+
+  return <DefaultBenchApp rowCount={rowCount} seed={seed} />
 }

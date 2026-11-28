@@ -204,3 +204,100 @@ export function generateEmployeeDataset(
 
   return rows
 }
+
+/**
+ * Lightweight 15-column row shape for the 1,000,000-row virtualized scroll benchmark.
+ * Reuses pooled strings and Smi integers so raw dataset generation takes < 300ms and
+ * keeps baseline heap lean (~100-150 MB), isolating TanStack Table mount + scroll overhead.
+ */
+export interface Scroll1mRow {
+  id: number
+  name: string
+  dept: string
+  region: string
+  role: string
+  city: string
+  status: string
+  salary: number
+  bonus: number
+  age: number
+  score: number
+  rating: number
+  tenure: number
+  team: string
+  notes: string
+}
+
+const FULL_NAMES_POOL: ReadonlyArray<string> = (() => {
+  const pool: Array<string> = []
+  for (let i = 0; i < FIRST_NAMES.length; i++) {
+    for (let j = 0; j < LAST_NAMES.length; j++) {
+      pool.push(`${FIRST_NAMES[i]} ${LAST_NAMES[j]}`)
+    }
+  }
+  return pool
+})()
+
+const TEAMS_POOL: ReadonlyArray<string> = Array.from(
+  { length: 32 },
+  (_, i) => `Team-${String(i + 1).padStart(2, '0')}`,
+)
+
+const SCROLL_NOTES_POOL: ReadonlyArray<string> = (() => {
+  const pool: Array<string> = []
+  for (let i = 0; i < NOTES_TEMPLATES.length; i++) {
+    for (let q = 1; q <= 4; q++) {
+      pool.push(`${NOTES_TEMPLATES[i]} [Q${q}]`)
+    }
+  }
+  return pool
+})()
+
+export function generateScroll1mDataset(
+  count = 1_000_000,
+  seed = 20260401,
+): Array<Scroll1mRow> {
+  let state = (seed >>> 0) || 1
+  const rows = new Array<Scroll1mRow>(count)
+  const nameLen = FULL_NAMES_POOL.length
+  const deptLen = DEPARTMENTS.length
+  const regionLen = REGIONS.length
+  const roleLen = ROLES.length
+  const cityLen = CITIES.length
+  const statusLen = STATUSES.length
+  const teamLen = TEAMS_POOL.length
+  const notesLen = SCROLL_NOTES_POOL.length
+
+  for (let i = 0; i < count; i++) {
+    // Fast inline xorshift32 (2 draws per row -> 64 bits of deterministic entropy)
+    state ^= state << 13
+    state ^= state >>> 17
+    state ^= state << 5
+    const r1 = state >>> 0
+
+    state ^= state << 13
+    state ^= state >>> 17
+    state ^= state << 5
+    const r2 = state >>> 0
+
+    rows[i] = {
+      id: i,
+      name: FULL_NAMES_POOL[r1 % nameLen]!,
+      dept: DEPARTMENTS[(r1 >>> 9) % deptLen]!,
+      region: REGIONS[(r1 >>> 12) % regionLen]!,
+      role: ROLES[(r1 >>> 15) % roleLen]!,
+      city: CITIES[(r1 >>> 19) % cityLen]!,
+      status: STATUSES[(r1 >>> 24) % statusLen]!,
+      salary: 45000 + (r2 % 215001),
+      bonus: (r2 >>> 8) % 40001,
+      age: 21 + ((r1 >>> 26) % 48),
+      score: (r2 >>> 14) % 10001,
+      rating: 10 + ((r2 >>> 20) % 41),
+      tenure: (r2 >>> 26) % 26,
+      team: TEAMS_POOL[(r1 >>> 4) % teamLen]!,
+      notes: SCROLL_NOTES_POOL[(r2 >>> 3) % notesLen]!,
+    }
+  }
+
+  return rows
+}

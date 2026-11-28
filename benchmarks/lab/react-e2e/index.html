@@ -138,6 +138,34 @@
         padding: 1px 6px;
         font-size: 12px;
       }
+      .scroll1m-container {
+        height: 640px;
+        overflow: auto;
+        position: relative;
+        background: #ffffff;
+        border: 1px solid #d1d5db;
+        border-radius: 4px;
+      }
+      .scroll1m-checksum {
+        display: inline-block;
+        max-width: 340px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        vertical-align: bottom;
+      }
+      tr.selected-row {
+        background: #eff6ff;
+      }
+      th[data-pinned='start'],
+      td[data-pinned='start'] {
+        background: #f8fafc;
+      }
+      th[data-pinned='end'],
+      td[data-pinned='end'] {
+        background: #f8fafc;
+        border-left: 1px solid #e5e7eb;
+      }
     </style>
   </head>
   <body>
