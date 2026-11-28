@@ -139,6 +139,22 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k
 - **跨合并选区与键盘导航**：`setFocusedCell('r0', 'region')`（合并单元格计 1 格）→ `extendCellSelection('right')`（覆盖 2 行合并共 3 逻辑格）→ `moveCellSelection('down')`（正确跳过 2 行合并落到 `r2:region`）→ `table.reset()` 清空选区，全过；
 - **独立按需注册**：仅注册 `cellSelectionFeature` 或仅注册 `cellSpanningFeature` 均独立通过。
 
+### 第二批按需拆包候选实测对比（基于 Batch 1 拆后当前 `fb5dbf0a` 产物 `26.35 kB` 基线，Rolldown + Brotli-11，2026-11-29 02:44 +08:00）
+_校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js` 为 `26.31 kB`、虚拟根基线为 `26.33 kB`（误差 `<= 20 B`）。以下均未改动仓库源码，纯只读实测供拍板。_
+
+| 第二批候选方案 | 拆出内容 | 拆前根入口（`fb5dbf0a`） | 拆后根入口 | 净降幅（br11 / raw） | 距 30 kB 余量 | 独立子路径体积（br11 / raw） | 仓内适配器 / 测试 / 示例受影响数 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **2C：`./grid`（低破坏面）** | `columnPinning` + `rowPinning` + `columnResizing` | `26.33 kB` | **`23.74 kB`** | **`-2.59 kB`** (`-14.24 kB`) | **`6.26 kB`** | `4.88 kB` (`19.59 kB`) | **1** 处源码（`table-devtools` 静态表）+ `useLegacyTable`（`stockFeatures`）/ **0** 适配器测试 / 77 示例 |
+| **2A：`./analytics`（最大领域减量）** | `columnGrouping` + `rowAggregation+Fns` + `columnFaceting+Models` | `26.33 kB` | **`21.10 kB`** | **`-5.23 kB`** (`-21.35 kB`) | **`8.90 kB`** | `8.17 kB` (`28.37 kB`) | **5** 处源码（`react-table/useLegacyTable`、`octane-table`、3 个 `table-devtools`）/ **1** 适配器测试 / 87 示例 |
+| **2E：`./grouping`（仅分组+聚合）** | `columnGrouping` + `rowAggregation+Fns`（保留 `faceting`） | `26.33 kB` | **`21.82 kB`** | **`-4.51 kB`** (`-17.26 kB`) | **`8.18 kB`** | `7.08 kB` (`23.02 kB`) | **5** 处源码（同 2A）/ **1** 适配器测试 / 51 示例 |
+| **2B：`./row-models`（客户端行模型）** | 全部 6 个 `create*RowModel` 工厂 | `26.33 kB` | **`20.91 kB`** | **`-5.42 kB`** (`-20.21 kB`) | **`9.09 kB`** | `8.30 kB` (`28.08 kB`) | **7** 个框架适配器源码 / **12** 适配器测试 / **237** 示例（破坏面最大） |
+| **2D：`./fns`（内置函数表）** | `filterFns` + `sortFns` + `aggregationFns` | `26.33 kB` | **`23.93 kB`** | **`-2.40 kB`** (`-10.09 kB`) | **`6.07 kB`** | `3.30 kB` (`12.39 kB`) | **10** 处适配器源码 / **4** 适配器测试 / **239** 示例（破坏面大） |
+| **2F：`./faceting`（仅分面）** | `columnFaceting` + `createFaceted*` | `26.33 kB` | **`25.62 kB`** | **`-0.71 kB`** (`-4.09 kB`) | **`4.38 kB`** | `2.21 kB` (`7.48 kB`) | **2** 处源码（`useLegacyTable`、`table-devtools`）/ **0** 适配器测试 / 54 示例 |
+| **不拆第二批（维持 Batch 1）** | 仅保留 `@tanstack/table-core/spreadsheet` | `26.35 kB` | **`26.35 kB`** | `0` | **`3.65 kB`** | — | **0 额外破坏**（3.65 kB 余量已够覆盖 B2 + PR-3 + PR-4b） |
+
+#### 剩余 15 个内置特性的单特性边际 Brotli-11 排名（`fb5dbf0a` 基线 `26.33 kB`）
+`rowSorting` `-3,460 B` (`22.87 kB`) · `rowAggregation` `-3,058 B` (`23.27 kB`) · `columnFiltering` `-2,974 B` (`23.36 kB`) · `rowSelection` `-1,519 B` (`24.81 kB`) · `columnGrouping` `-1,343 B` (`24.99 kB`) · `columnPinning` `-1,124 B` (`25.20 kB`) · `columnResizing` `-908 B` (`25.42 kB`) · `rowExpanding` `-793 B` (`25.54 kB`) · `rowPagination` `-758 B` (`25.57 kB`) · `columnFaceting` `-710 B` (`25.62 kB`) · `columnSizing` `-549 B` · `rowPinning` `-549 B` · `columnVisibility` `-490 B` · `columnOrdering` `-382 B` · `globalFiltering` `-355 B`。
+
 ### 深度质量抽查（`6e71c7a8`，`main..566e84e9`）发现的 6 个真实 P1 隐患
 - **已修复（5/6，全过只读复审 `APPROVE`）**：
   1. ~~P1-1.1 原型/访问器绕过~~（`fa91cfbd`）
@@ -150,6 +166,4 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k
   6. **P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项**：漏了 `globalFilterFn`、`getColumnCanGlobalFilter` 与 `groupedColumnMode`，切换后筛选行数缩水却未触发 `autoResetPageIndex` / `autoResetExpanded`（需兼顾 React 内联箭头函数不误重置）+ 剩余 3 处 `/* @__PURE__ */` + `columnGroupingFeature.ts:89` 复用 `columnsVersion`。
 
 ### 当前状态与节奏约束
-- **小步快提零积压**：已提交 Micro-Commit B1（8 文件，工作区除用户未暂存的 `AGENTS.md` 外 0 未提交文件）；
-- **第二批拆包继续暂停**：等用户看过第一批 `29.85 kB -> 26.07 kB`（`-3.78 kB`）数字及冒烟测试后再决定是否需要第二批；
-- **立刻推进（3.65 kB 余量充足）**：沿持久单会话 `table-core-coder`（`d211a53a`）+ `table-core-reviewer`（`9533e23d`）收尾 **Micro-Commit B2（最后 1 个 P1）** → **PR-3（清零最后 10 个 `it.fails`）** → **PR-4b Scope 1 + 真实浏览器 E2E**。
+- **工作区已清空，已暂停开新活**：`fb5dbf0a` 已提交前 7+1 个文件；当前已补齐第二批拆包在 `26.35 kB` 基线上的全部实测数字，`table-core-coder`（`d211a53a`）已暂停在 0 文件改动状态，等用户拍板后再启动第二批拆包或继续 Micro-Commit B2 → PR-3 → PR-4b。
