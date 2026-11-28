@@ -1184,8 +1184,7 @@ const BASELINE_PASSING_OPS: ReadonlyArray<FuzzOp> = [
 // 1. Baseline-Passing Differential Fuzzers (Flat Tables & Irregular Trees)
 //    Runs pure state ops + valid/empty grouping + paginateExpandedRows and
 //    verifies exact oracle equivalence + rowsById presence/depth/parentId.
-//    (Omits rowPinning under grouping+filtering+expanding, which triggers
-//    baseline bugs #7 and #8 proven via it.fails below.)
+//    (Section 2 below also covers rowPinning across all seeds and probes.)
 // ---------------------------------------------------------------------------
 
 describe('differential oracle fuzz: baseline-passing state pipeline vs fresh oracle', () => {
@@ -1244,18 +1243,15 @@ describe('differential oracle fuzz: baseline-passing state pipeline vs fresh ora
 
 // ---------------------------------------------------------------------------
 // 2. Full-Spectrum & Strict rowsById Differential Fuzzers
-//    Seeds fixed by PR-1 now run as `it()`; remaining baseline bugs stay
-//    `it.fails()` without weakening assertions or using `.skip`, and will
-//    flip to `it()` as PR-6 / PR-7 land.
+//    All baseline bugs (PR-1 + PR-3a rowPinning) are fixed; every seed runs
+//    as a strict passing `it()`.
 // ---------------------------------------------------------------------------
 
 describe('differential oracle fuzz: full-spectrum & strict rowsById', () => {
-  const flatPassingSeeds = [1003, 1005] as const
-  const flatRemainingBugSeeds = [1001, 1002, 1004] as const
-  const treePassingSeeds = [2003, 2005] as const
-  const treeRemainingBugSeeds = [2001, 2002, 2004] as const
+  const flatPassingSeeds = [1001, 1002, 1003, 1004, 1005] as const
+  const treePassingSeeds = [2001, 2002, 2003, 2004, 2005] as const
 
-  // Fixed in PR-1 (rowsById desync, stale _valuesCache, filterFromLeafRows, nonexistent-col grouping, global facet columns dep)
+  // Fixed across PR-1 + PR-3a (rowsById desync, stale _valuesCache, filterFromLeafRows, nonexistent-col grouping, global facet columns dep, keepPinnedRows / expanded deps)
   it.each(flatPassingSeeds)(
     'flat table full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
     (seed) => {
@@ -1270,38 +1266,8 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById', () => {
     },
   )
 
-  // Remaining baseline bugs (PR-6 / PR-7: keepPinnedRows / rowPinning / expanded deps): flip to it.each() once fixed.
-  it.fails.each(flatRemainingBugSeeds)(
-    'flat table full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
-    (seed) => {
-      runDifferentialFuzzSeed({
-        seed,
-        steps: 45,
-        isTree: false,
-        allowedOps: ALL_OPS,
-        strictRowsById: true,
-        allowNonexistentGrouping: true,
-      })
-    },
-  )
-
-  // Fixed in PR-1 (rowsById desync, stale _valuesCache, filterFromLeafRows, nonexistent-col grouping, global facet columns dep)
+  // Fixed across PR-1 + PR-3a (rowsById desync, stale _valuesCache, filterFromLeafRows, nonexistent-col grouping, global facet columns dep, keepPinnedRows / expanded deps)
   it.each(treePassingSeeds)(
-    'irregular subRows tree full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
-    (seed) => {
-      runDifferentialFuzzSeed({
-        seed,
-        steps: 45,
-        isTree: true,
-        allowedOps: ALL_OPS,
-        strictRowsById: true,
-        allowNonexistentGrouping: true,
-      })
-    },
-  )
-
-  // Remaining baseline bugs (PR-6 / PR-7: keepPinnedRows / rowPinning / expanded deps): flip to it.each() once fixed.
-  it.fails.each(treeRemainingBugSeeds)(
     'irregular subRows tree full-spectrum fuzz with strict rowsById matches fresh oracle (seed=%i)',
     (seed) => {
       runDifferentialFuzzSeed({
@@ -1345,8 +1311,8 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById', () => {
     },
   )
 
-  // Remaining baseline bug (PR-6: rowPinning + expanded on tree rows): flip to it() once PR-6 lands.
-  it.fails(
+  // Fixed in PR-3a (rowPinning + expanded on tree rows)
+  it(
     'irregular subRows tree pure state transitions with strict rowsById (seed=3002)',
     () => {
       runDifferentialFuzzSeed({
@@ -1391,8 +1357,8 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById', () => {
     },
   )
 
-  // Baseline bug #8 (PR-6): getTopRows/getBottomRows memoDeps missing expanded when keepPinnedRows is true.
-  it.fails(
+  // Fixed in PR-3a (getTopRows/getBottomRows memoDeps now include expanded & getIsRowExpanded when keepPinnedRows is true)
+  it(
     'tree pure state transitions with rowPinning + expanded + filtering (seed=7001)',
     () => {
       runDifferentialFuzzSeed({
@@ -1409,8 +1375,7 @@ describe('differential oracle fuzz: full-spectrum & strict rowsById', () => {
 
 // ---------------------------------------------------------------------------
 // 3. Minimal Focused Invariant Probes (isolating each individual cache boundary)
-//    5 probes fixed by PR-1 now run as `it()`; the remaining 3 rowPinning
-//    probes stay `it.fails()` until PR-6 lands.
+//    All probes (PR-1 + PR-3a rowPinning) now run as strict passing `it()`.
 // ---------------------------------------------------------------------------
 
 describe('minimal cache-coherence & row-model consistency probes', () => {
@@ -1567,8 +1532,8 @@ describe('minimal cache-coherence & row-model consistency probes', () => {
     ).toEqual(['c1'])
   })
 
-  // Baseline bug: flip to it() in PR-6 (rowPinningFeature getTopRows/getBottomRows missing keepPinnedRows dep)
-  it.fails(
+  // Fixed in PR-3a (rowPinningFeature getTopRows/getBottomRows now track keepPinnedRows dep)
+  it(
     'toggling keepPinnedRows via setOptions recomputes getTopRows() and getBottomRows()',
     () => {
     const data = generateFlatDataset(4002, 12)
@@ -1729,8 +1694,8 @@ describe('minimal cache-coherence & row-model consistency probes', () => {
     },
   )
 
-  // Baseline bug #8: flip to it() in PR-6 (rowPinningFeature getTopRows/getBottomRows missing expanded dep when keepPinnedRows: true)
-  it.fails(
+  // Fixed in PR-3a (rowPinningFeature getTopRows/getBottomRows now track expanded & getIsRowExpanded deps when keepPinnedRows: true)
+  it(
     'toggling expanded state recomputes getTopRows() for a pinned child row when keepPinnedRows: true',
     () => {
       const data: Array<FuzzRow> = [

@@ -1,9 +1,9 @@
-# Milestone Brief — All 6/6 Quality Audit P1s Fixed & Verified (`2026-11-29 03:09 +08:00`)
+# Milestone Brief — PR-3a Landed: Zero `it.fails` Across All 69 Test Suites (`1,512/1,512` Passed, `2026-11-29 03:23 +08:00`)
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-2289`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 18 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 20 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -22,10 +22,13 @@
 15. `fa91cfbd` — **Audit P1 Commit A (P1-1.1, P1-4.1, P1-4.2)**: `fix(table-core): harden plain-accessor fast paths, O(1) count/first/last, and lazy unique aggregation` (`APPROVE`, `26.18 kB / 30 kB`, 69/69 Vitest `1,486 passed`).
 16. `fb5dbf0a` — **Audit P1 Micro-Commit B1 (P1-1.3, P1-4.3, P2-sort/dead-code)**: `fix(table-core): preserve grouped->sorted aggregation consistency and lazy rowsById/leafRows` (`APPROVE`, `26.35 kB / 30 kB`, 69/69 Vitest `1,490 passed`).
 17. `f6087330` — `docs(lab)`: Recorded measured Batch 2 on-demand split candidates (`2A`–`2F` + remaining 15 marginal sizes) on post-Batch-1 `26.35 kB` baseline.
-18. **Commit 18 (Audit P1 Micro-Commit B2 — P1-1.2 & remaining P2s)** — `fix(table-core): detect non-causal filtered output changes for autoReset and complete tree-shaking cleanups` (`APPROVE`):
-    - **P1-1.2**: Added `hasOutputChanged` hook to `createRevisionedRowModelMemo` + `hasRowTreeChanged` in `createFilteredRowModel.ts` so switching `globalFilterFn`, `getColumnCanGlobalFilter`, `groupedColumnMode`, or `columns` triggers `autoResetPageIndex`/`autoResetExpanded` whenever filtered rows/subRows actually change — while unmemoized React inline arrows returning identical trees do NOT falsely reset pagination/expansion, and `filteredRowModel.rowsById` stays lazy.
-    - **P2s**: Added `/* @__PURE__ */` on remaining 3 module-level `new WeakMap()`s (`rowModelFilterFlags`, `globalSearchCaches`, `defaultCanGlobalFilterCache`) and reused `row._valuesCacheVersion` in `columnGroupingFeature.ts:89`.
-    - Verified: **`26.44 kB / 30 kB`** (`3.56 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn 236 B`, `aggFn 206 B`, **69/69 Vitest** (`1,496 passed | 10 expected fail`, incl. 31/31 `global-filtering-equivalence.test.ts` + 34/34 `autoReset.test.ts`), `eslint ./src` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS.
+18. `b148d907` — **Audit P1 Micro-Commit B2 (P1-1.2 & remaining P2s)**: `fix(table-core): detect non-causal filtered output changes for autoReset and finish tree-shaking cleanups` (`APPROVE`, `26.44 kB / 30 kB`, 69/69 Vitest `1,496 passed`).
+19. `dd65c816` — `docs`: Recorded persistent subagent policy in `AGENTS.md` and Batch 2 conclusion in `HOURLY_BRIEF.md`.
+20. **Commit 20 (PR-3a — `row-pinning`, ZERO `it.fails` achieved!)** — `fix(table-core): fix row-pinning memo deps, O(N+P) unpaginated pinning, and flip all 10/10 remaining fuzz it.fails` (`APPROVE`):
+    - Normalized partial `initialState.rowPinning`, removed stale `row.getPinnedIndex` memo wrapper, gated `getTopRows`/`getBottomRows` `memoDeps` (tracking `keepPinnedRows`, `expanded`, and `options.getIsRowExpanded`; `[0]` fast path when unpinned).
+    - Added `/* @__PURE__ */` WeakMap O(1) `getPinnedRowMap`, reference-reusing `table_getCenterRows`, O(N+P) single-pass `keepPinnedRows: false` (preserving lazy `rowsById`), prototype-safe `hasOwn` on `keepPinnedRows: true`, and stack-safe `row_pin` (verified on 135k leaves).
+    - Flipped **all 10/10 remaining `it.fails` → `it`** in `pipeline-oracle-fuzz.test.ts` (**0 expected fail** across the entire monorepo!).
+    - Verified: **`26.69 kB / 30 kB`** (`3.31 kB` headroom), `constructTable 5.46 kB`, `filterFn 238 B`, `sortFn 236 B`, `aggFn 206 B`, **69/69 Vitest `1,512 passed (0 expected fail)`**, `eslint ./src` 0/0, `tsc` + `declaration-emit` 0, `publint --strict` PASS; 100k `row_pinning_unpaginated_keep_false` **`156.6 ms -> 34.4 ms` (`4.55×` faster, `0.80 MB` heap)**.
 
 ## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
 
@@ -167,6 +170,6 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
 ### 当前状态与节奏约束
-- **小步快提零积压**：Micro-Commit B2（5 文件）已验证并提交；当前全量根包 **`26.44 kB / 30 kB`（余量 `3.56 kB`）**，69/69 Vitest `1,496 passed | 10 expected fail`；
-- **第二批拆包继续按住等待拍板**：实测对比表已在上方列出（`f6087330`），在用户定案前不动任何拆包导出；
-- **下一批（与拆包完全正交）**：拆成两笔小提交推进 **PR-3a（`row-pinning`，清零全部 10/10 剩余 `it.fails` + 100k 行固定提速 28–35×）** → **PR-3b（`column-pinning` + `column-visibility`，修 P0 部分 `initialState.columnPinning` 崩溃等边界）** → **PR-4b Scope 1 + 真实 Chromium 100k E2E**。
+- **小步快提零积压**：PR-3a（`row-pinning`，4 文件）已验证并提交 — **全仓 69 个测试套件 `1,512/1,512` 通过，0 个 `expected fail`**；当前全量根包 **`26.69 kB / 30 kB`（余量 `3.31 kB`）**；
+- **第二批拆包继续按住等待拍板**：实测对比表与结论已落盘（`f6087330` / `dd65c816`），在用户定案前不动任何拆包导出；
+- **下一笔小提交**：**PR-3b（`column-pinning` + `column-visibility`，约 6 文件，修 P0 部分 `initialState.columnPinning` 崩溃、分组混合 start/end 优先级、未注册 visibility 守卫、stale `defaultColumn` 与 `pinning_wide_50col`）** → **PR-4b Scope 1 + 真实 Chromium 100k E2E**。

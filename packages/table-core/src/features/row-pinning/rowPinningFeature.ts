@@ -4,7 +4,6 @@ import {
   makeStateUpdater,
 } from '../../utils'
 import {
-  getDefaultRowPinningState,
   row_getCanPin,
   row_getIsPinned,
   row_getPinnedIndex,
@@ -26,8 +25,8 @@ export const rowPinningFeature: TableFeature = {
     return {
       ...initialState,
       rowPinning: {
-        ...getDefaultRowPinningState(),
-        ...initialState.rowPinning,
+        top: initialState.rowPinning?.top ?? [],
+        bottom: initialState.rowPinning?.bottom ?? [],
       },
     }
   },
@@ -48,10 +47,6 @@ export const rowPinningFeature: TableFeature = {
       },
       row_getPinnedIndex: {
         fn: (row) => row_getPinnedIndex(row),
-        memoDeps: (row) => [
-          row.table.getRowModel().rows,
-          row.table.atoms.rowPinning?.get(),
-        ],
       },
       row_pin: {
         fn: (row, position, includeLeafRows, includeParentRows) =>
@@ -61,6 +56,22 @@ export const rowPinningFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
+    const getPinnedRowsMemoDeps = (position: 'top' | 'bottom') => {
+      const pinned = table.atoms.rowPinning?.get()?.[position]
+      if (!pinned?.length) return [0]
+      const keep = table.options.keepPinnedRows ?? true
+      return keep
+        ? [
+            pinned,
+            true,
+            table.getPrePaginatedRowModel(),
+            table.getCoreRowModel(),
+            table.atoms.expanded?.get(),
+            table.options.getIsRowExpanded,
+          ]
+        : [pinned, false, table.getRowModel().rows]
+    }
+
     assignTableAPIs('rowPinningFeature', table, {
       table_setRowPinning: {
         fn: (updater) => table_setRowPinning(table, updater),
@@ -73,17 +84,11 @@ export const rowPinningFeature: TableFeature = {
       },
       table_getTopRows: {
         fn: () => table_getTopRows(table),
-        memoDeps: () => [
-          table.getRowModel().rows,
-          table.atoms.rowPinning?.get()?.top,
-        ],
+        memoDeps: () => getPinnedRowsMemoDeps('top'),
       },
       table_getBottomRows: {
         fn: () => table_getBottomRows(table),
-        memoDeps: () => [
-          table.getRowModel().rows,
-          table.atoms.rowPinning?.get()?.bottom,
-        ],
+        memoDeps: () => getPinnedRowsMemoDeps('bottom'),
       },
       table_getCenterRows: {
         fn: () => table_getCenterRows(table),
