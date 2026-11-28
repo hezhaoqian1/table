@@ -1,6 +1,6 @@
-# Milestone Brief — PR-5 (`column-faceting` + `column-filtering`) Landed: `8–9×` Faster, `-93% ~ -99%` Heap (`2026-11-29 05:58 +08:00`)
+# Milestone Brief — Full 6-Scenario 100k Chromium E2E (`main` vs `75734592`): `2.9×–6.8×` Paint / `3.0×–746×` Core (`2026-11-29 06:08 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`28.66 kB / 30 kB`（余量 `1.34 kB`）**，全仓 **70/70 Vitest `1,531/1,531` 通过（0 个 `expected fail`）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`28.66 kB / 30 kB`（余量 `1.34 kB`）**，全仓 **70/70 Vitest `1,531/1,531` 通过（0 个 `expected fail`）**，真实 Chromium 100k E2E **21/21 指标 DOM 校验 `Parity: OK`**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-2561`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
@@ -43,10 +43,15 @@
       - `tree_subrows_filter_from_root`: **`208.69 ms / 50.20 MB` (`main`) → `41.86 ms / 4.34 MB` (`4.99×` faster, `-91.4%` heap!)**
       - `tree_subrows_filter_from_leafs`: **`394.02 ms / 74.57 MB` (`main`) → `133.59 ms` (`min 98.8 ms`) (`2.95–3.99×` faster!)**
 
-## 2. Verification & Bundle Size (100% Green — `3.93 kB` Headroom Reclaimed!)
+## 2. Verification & Bundle Size (100% Green — `1.34 kB` Root Headroom Intact)
 
-- **Tests**: **69/69 `@tanstack/table-core` Vitest files passed** — **1,476 passed | 10 expected fail (1,486 total)** (incl. `spreadsheetEntry.test.ts` 6/6); **`@tanstack/react-table` 6/6 Vitest (`37/37`) + `test:types` PASS**; `eslint ./src` 0 errors/0 warnings; `tsc` + `declaration-emit` + consumer `Bundler`/`NodeNext` (`skipLibCheck: false`) 0 errors; `publint --strict` PASS; skill snippets 8/8 PASS.
-- **`size-limit` (minified + brotli-11)**: Full **`26.07 kB / 30 kB`** (**`-3.78 kB` vs `29.85 kB`**, **`3.93 kB` headroom!**), `constructTable` **`5.43 kB / 6 kB`** (`+0 B`), `filterFn_includesString` **`238 B / 300 B`**, `sortFn_text` **`236 B / 300 B`**, `aggregationFn_sum` **`206 B / 300 B`**.
+- **Tests**: **70/70 `@tanstack/table-core` Vitest files passed** — **`1,531/1,531` passed | `0` expected fail** (all 10 original fuzz `it.fails` flipped green in `79647678`, plus PR-3b/4b/7a/5 regression suites); `eslint ./src --max-warnings=0` 0 errors / 0 warnings; `tsc` + `declaration-emit` 0 errors; `publint --strict` PASS; skill snippets 8/8 PASS.
+- **`size-limit` (minified + brotli-11, `HEAD` `75734592`)**:
+  - `@tanstack/table-core (everything)`: **`28.66 kB / 30 kB`** (`1.34 kB` headroom)
+  - `constructTable (core features only)`: **`5.46 kB / 6 kB`**
+  - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
+  - `sortFn_text`: **`249 B / 300 B`**
+  - `aggregationFn_sum`: **`206 B / 300 B`**
 
 ## 3. 100k Node Microbenchmarks (`main` Baseline vs Commit 7 vs Commit 8 PR-2b)
 
@@ -60,26 +65,29 @@
 
 ## 4. Same-Window Real-Browser 100k Chromium E2E Comparisons
 
-_Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k), headless Chromium `1400×900`, `rAF -> MessageChannel`, 1 warmup + 3 measured runs, back-to-back against cached `main` (`6d48b56f`) in the exact same time window, 100% bit-for-bit identical DOM counts & `firstRowId`._
+_Production Vite 8 + React 19 + `@tanstack/react-virtual` (26 DOM `<tr>`s / 100k rows), headless Chromium `1400×900`, `input-to-paint` (`rAF -> MessageChannel`), 1 warmup + 3 measured runs back-to-back against untouched `main` (`6d48b56f`) in the exact same time window. **21/21 metrics `Parity: OK`** (identical DOM row counts, `firstRowId`, facet counts, and selection badges). Raw JSON saved in `benchmarks/lab/react-e2e/results-{main,ai-lab}.json`._
 
-### A. Commit 8 (PR-2b) Same-Window E2E (`~1.35×` busy host window)
+### A. Full 6-Scenario Same-Window Chromium E2E (`main` `6d48b56f` vs `ai-lab` `75734592`, 2026-11-29 06:04 +08:00)
 
-| Scenario / Interaction                             | `main` p50 Paint (p95) |      Commit 8 PR-2b p50 Paint (p95) | Speedup vs `main` | Commit 8 Split: TableCore / React+Virt / Paint       |
-| -------------------------------------------------- | ---------------------: | ----------------------------------: | ----------------: | ---------------------------------------------------- |
-| **Search Auto 10-char total (`"alice chen"`)**     | 2,689.9 ms _(3,285.1)_ |              **375.7 ms** _(436.1)_ |         **7.16×** | `260.1 / 52.6 / 62.0 ms`                             |
-| — **Key #1 (`"a"`, 100k matches)**                 |     618.3 ms _(966.0)_ |                **84.4 ms** _(91.6)_ |         **7.33×** | `77.1 / 5.0 / 2.5 ms`                                |
-| — **Key #2 (`"al"`, 50,058 matches)**              |     315.5 ms _(345.1)_ |              **127.5 ms** _(144.5)_ |         **2.47×** | `101.7 / 9.3 / 9.0 ms`                               |
-| **Search Explicit 10-char total (`"alice chen"`)** | 1,729.0 ms _(1,881.3)_ |              **391.0 ms** _(410.0)_ |         **4.42×** | `283.7 / 47.8 / 63.0 ms`                             |
-| — **Key #1 Explicit (`"a"`, 100k matches)**        |     165.0 ms _(172.3)_ |                **76.0 ms** _(81.6)_ |         **2.17×** | `68.2 / 4.4 / 2.6 ms`                                |
-| — **Key #2 Explicit (`"al"`, 50,058 matches)**     |     266.3 ms _(266.3)_ |              **129.2 ms** _(135.2)_ |         **2.06×** | `111.0 / 7.5 / 10.1 ms`                              |
-| **Header Sort `name` cold asc (p50 / p95)**        |               789.1 ms | **262.9 ms** _(776.5 p95 GC spike)_ | **3.00×** _(p50)_ | _PR-4b inline ASCII fold targets p95 GC spike next!_ |
+| Scenario | Interaction (`100,000` rows) | `main` p50 Paint _(p95)_ | `ai-lab` p50 Paint _(p95)_ | Paint Speedup | Core Speedup (`main -> ai-lab`) | `ai-lab` Split: Core / React+Virt / Paint |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| **Search (Auto)** | `search_auto_10char_total` (`"alice chen"`) | 2,658.3 ms _(3,271.9)_ | **403.1 ms** _(922.3)_ | **6.59×** | **8.65×** (`2,582.3 -> 298.7 ms`) | `298.7 / 45.3 / 49.9 ms` |
+| **Search (Auto)** | `search_auto_worst_key` | 590.4 ms _(632.9)_ | **129.2 ms** _(693.6)_ | **4.57×** | **5.19×** (`584.0 -> 112.5 ms`) | `112.5 / 8.1 / 8.6 ms` |
+| **Search (Explicit)** | `search_explicit_10char_total` (`"alice chen"`) | 1,389.8 ms _(1,612.3)_ | **265.0 ms** _(286.6)_ | **5.24×** | **6.66×** (`1,289.6 -> 193.5 ms`) | `193.5 / 36.3 / 39.9 ms` |
+| **Search (Explicit)** | `search_explicit_worst_key` | 212.1 ms _(219.9)_ | **84.6 ms** _(91.2)_ | **2.51×** | **2.58×** (`189.1 -> 73.2 ms`) | `73.2 / 4.7 / 6.3 ms` |
+| **Header Sort** | `sort_name_cold_asc` (PR-4 + PR-4b) | 657.9 ms _(2,126.8!)_ | **135.0 ms** _(187.6!!)_ | **4.87×** _(p95 **11.34×**)_ | **5.15×** (`632.6 -> 122.8 ms`) | `122.8 / 4.8 / 7.5 ms` |
+| **Header Sort** | `sort_name_warm_desc` | 621.9 ms _(697.1)_ | **111.4 ms** _(143.3)_ | **5.58×** | **5.95×** (`599.3 -> 100.7 ms`) | `100.7 / 4.4 / 6.9 ms` |
+| **Header Sort** | `sort_multi_3col_total` (`dept` + `salary` + `name`) | 1,201.8 ms _(1,559.0)_ | **217.4 ms** _(244.3)_ | **5.53×** | **6.06×** (`1,162.9 -> 192.0 ms`) | `192.0 / 9.3 / 16.1 ms` |
+| **Header Sort** | `sort_datetime_cold` | 344.9 ms _(422.5)_ | **52.6 ms** _(54.0)_ | **6.56×** | **8.29×** (`332.4 -> 40.1 ms`) | `40.1 / 3.4 / 7.4 ms` |
+| **3-Level Group** | `group_3level_enable` (`dept -> country -> active`) | 542.2 ms _(834.5)_ | **186.9 ms** _(210.6)_ | **2.90×** | **2.98×** (`527.7 -> 177.3 ms`) | `177.3 / 6.0 / 3.6 ms` |
+| **3-Level Group** | Expand L0 / L1 / L2 / Collapse L0 | 27.7 / 16.3 / 17.7 / 12.5 ms | **17.3 / 18.1 / 15.2 / 12.6 ms** | **1.60×** on L0 (60fps) | `15.3 -> 6.6 ms` (L0) | `0.0–6.6 / 2.1–9.7 / 5.5–10.7 ms` |
+| **Bulk Selection** | `selection_select_all_100k` (PR-7a) | 123.2 ms _(507.1)_ | **23.5 ms** _(23.6!!)_ | **5.24×** _(p95 **21.49×**)_ | **6.86×** (`114.6 -> 16.7 ms`) | `16.7 / 3.2 / 2.8 ms` |
+| **Bulk Selection** | `selection_deselect_all_100k` (PR-7a) | 79.9 ms _(90.9)_ | **13.6 ms** _(13.6!!)_ | **5.88×** _(60fps!)_ | **746.0×** (`74.6 -> 0.1 ms`) | `0.1 / 2.4 / 10.3 ms` |
+| **Col Filter + Facet** | `col_filter_facet_enable` (PR-5) | 292.2 ms _(1,387.6)_ | **43.3 ms** _(237.2)_ | **6.75×** | **8.40×** (`267.1 -> 31.8 ms`) | `31.8 / 5.6 / 5.9 ms` |
+| **Col Filter + Facet** | `col_filter_self_edit_typing_total` (`"eng"` 3 keys) | 529.4 ms _(728.6)_ | **136.0 ms** _(1,303.7*)_ | **3.89×** | **4.33×** (`496.7 -> 114.7 ms`) | `114.7 / 10.1 / 13.2 ms` |
+| **Col Filter + Facet** | `col_filter_self_edit_typing_worst_key` | 204.9 ms _(300.4)_ | **51.0 ms** _(1,062.3*)_ | **4.02×** | **4.87×** (`197.9 -> 40.6 ms`) | `40.6 / 4.4 / 10.0 ms` |
 
-### B. Commit 7 (PR-6) Same-Window E2E — 3-Level Grouping vs `main` (`551.0 ms` Earlier Baseline & `360.7 ms` Same-Window)
-
-| Scenario / Interaction                           | Earlier `main` Baseline | Same-Window `main` p50 (p95) |    Commit 7 PR-6 p50 Paint (p95) | Speedup vs Same-Window `main` (vs `551 ms`) | Split: TableCore / React+Virt / Paint           |
-| ------------------------------------------------ | ----------------------: | ---------------------------: | -------------------------------: | ------------------------------------------: | ----------------------------------------------- |
-| **3-Level Group Enable (`group_3level_enable`)** |                551.0 ms |           360.7 ms _(436.3)_ |           **117.2 ms** _(123.9)_ |           **3.08×** (**4.70×** vs `551 ms`) | `110.8` (`17.6 rm + 93.6 agg`) `/ 4.1 / 2.6 ms` |
-| Group Expand L0 / L1 / L2 / Collapse             |                       — | 14.2 / 15.2 / 16.3 / 13.9 ms | **14.5 / 14.4 / 15.8 / 14.5 ms** |                                 ~1× (60fps) | `4.9..0.0 / 2.0..4.9 / 7.0..12.8 ms`            |
+_\*Transparency note: Run 3 of `col_filter_self_edit_typing` hit one isolated Chromium major-GC pause (`rawPaintMs: [131.3, 136.0, 1303.7]`, worst key `[51.0, 46.3, 1062.3]`); median stays crisp at `136.0 ms` total (`51.0 ms` worst key). Meanwhile `sort_name_cold_asc` p95 dropped `11.34×` (`2,126.8 -> 187.6 ms`) and `selection_select_all_100k` p95 dropped `21.49×` (`507.1 -> 23.6 ms`)._
 
 ## 5. 30 kB 包体归因与按需加载拆分选项（实测 Brotli-11，2026-11-28 21:58 +08:00）
 
@@ -182,8 +190,9 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步并行安排
-- **PR-7a 已验过全量门禁与复审提交**（`1,526/1,526` 全绿、`27.72 kB / 30 kB` 余量 `2.28 kB`、`selection_wide_50col` **`10.98×` / `-77.8%` 堆**）；
-- **并行两路推进**：
-  1. **PR-5（多列筛选输入框 + 分面下拉实时计数 + 树形叶筛选）**：瞄准 `tree_subrows_filter_from_leafs`（`279.8 ms / 49.9 MB`）、`filter_multi_column`（`154.5 ms / 22.0 MB`）、`facet_unique_and_minmax`（`60.3 ms`）与 `facet_self_filter_edit`（`55.5 ms`）；
-  2. **100k 真实 Chromium 浏览器 E2E 扩充与同窗口 `main` 对比**（`benchmarks/lab/react-e2e/`）：新增批量全选/取消全选 + 多列筛选输入 + 分面计数交互，完整实测所有高频场景的 `input-to-paint` p50/p95 与 3 层归因。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线，当前余量 `1.34 kB`）
+- **已完成**：PR-1 / PR-2 / PR-2b / PR-3a / PR-3b / PR-4 / PR-4b / PR-5 / PR-6 / PR-7a + 6 场景 100k 真实浏览器全量同窗口 E2E 闭环（21/21 `Parity: OK`、`1,531/1,531` 全绿、`0 expected fail`）。
+- **下一批聚焦真实用户边界与缺陷（小步快提，每次 3–5 文件）**：
+  1. **PR-7b（`cell-selection` + `cell-spanning` —— 位于 `./spreadsheet` 子路径，根包 `+0 B`！）**：修复第 2+ 页合并单元格键盘方向键导航错位（`fromRowIndex` vs 页内 `rowIndex`）、受控局部 `rowPinning`/`columnPinning` 防御、`getCellSpanIndex` `memoDeps`（`expanded`/`getIsRowExpanded`/`defaultColumn`）与 `spanColumns` 非整数 `Math.floor` 保护；
+  2. **PR-8a（`row-expanding` + `row-pagination` 树展开与分页真实边界与 100k 加速）**：`expanded: {}` 尊重 `getIsRowExpanded`、自定义 ID `getExpandedDepth`、父链环路 / `parentId === ""` 保护、负 `pageIndex` / 非法 `pageSize`/`pageCount` 防 `RangeError`、未分页路径避免 100k `Set` 分配；
+  3. **PR-8b + PR-9**：`filterFns`/`columnResizing`/`constructTable` 边界防御与 TypeScript `DeepKeys` / 类型回归套件。

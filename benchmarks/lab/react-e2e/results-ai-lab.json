@@ -1,91 +1,97 @@
 {
-  "label": "ai-lab-pr6-r4b",
-  "timestamp": "2026-11-27T22:10:56.927Z",
+  "label": "current",
+  "timestamp": "2026-11-28T22:04:34.540Z",
   "rows": 100000,
   "seed": 20260401,
   "runs": 3,
   "warmup": 1,
-  "distDir": "C:\\Users\\hezha\\.gemini\\antigravity-cli\\brain\\e26a9791-401f-4e78-bcd0-919634e2f637\\scratch\\dist-pr6-r4b",
+  "distDir": "C:\\Users\\hezha\\.gemini\\antigravity-cli\\brain\\e26a9791-401f-4e78-bcd0-919634e2f637\\scratch\\dist-ai-lab-v2",
   "scenarios": {
     "searchAuto": {
       "total": {
         "runs": 3,
-        "medianPaintMs": 266.9,
-        "p95PaintMs": 272.9,
-        "medianCommitMs": 200.3,
-        "p95CommitMs": 205.2,
-        "medianRowModelMs": 173.7,
+        "medianPaintMs": 403.1,
+        "p95PaintMs": 922.3,
+        "medianCommitMs": 347.3,
+        "p95CommitMs": 879.8,
+        "medianRowModelMs": 298.3,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 173.7,
-        "p95TableCoreMs": 180.5,
-        "medianReactVirtualMs": 24.7,
-        "p95ReactVirtualMs": 26.6,
-        "medianBrowserPaintMs": 61.7,
-        "p95BrowserPaintMs": 72.6,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 298.7,
+        "p95TableCoreMs": 834.5,
+        "medianReactVirtualMs": 45.3,
+        "p95ReactVirtualMs": 48.6,
+        "medianBrowserPaintMs": 49.9,
+        "p95BrowserPaintMs": 55.8,
         "rawPaintMs": [
-          272.9,
-          243.4,
-          266.9
+          403.1,
+          922.3,
+          294.1
         ],
         "rawCommitMs": [
-          200.3,
-          192.2,
-          205.2
+          347.3,
+          879.8,
+          244.2
         ],
         "rawTableCoreMs": [
-          173.7,
-          167.8,
-          180.5
+          298.7,
+          834.5,
+          206.3
         ],
         "rawReactVirtualMs": [
-          26.6,
-          24.4,
-          24.7
+          48.6,
+          45.3,
+          37.9
         ],
         "rawBrowserPaintMs": [
-          72.6,
-          51.2,
-          61.7
+          55.8,
+          42.5,
+          49.9
         ]
       },
       "worstKeystroke": {
         "runs": 3,
-        "medianPaintMs": 75.9,
-        "p95PaintMs": 77.4,
-        "medianCommitMs": 71.4,
-        "p95CommitMs": 72.7,
-        "medianRowModelMs": 66.4,
+        "medianPaintMs": 129.2,
+        "p95PaintMs": 693.6,
+        "medianCommitMs": 120.6,
+        "p95CommitMs": 690.8,
+        "medianRowModelMs": 112.4,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 66.4,
-        "p95TableCoreMs": 68.1,
-        "medianReactVirtualMs": 4.6,
-        "p95ReactVirtualMs": 5,
-        "medianBrowserPaintMs": 4.5,
-        "p95BrowserPaintMs": 4.7,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 112.5,
+        "p95TableCoreMs": 680.9,
+        "medianReactVirtualMs": 8.1,
+        "p95ReactVirtualMs": 9.9,
+        "medianBrowserPaintMs": 8.6,
+        "p95BrowserPaintMs": 11.8,
         "rawPaintMs": [
-          75.9,
-          74.6,
-          77.4
+          129.2,
+          693.6,
+          101
         ],
         "rawCommitMs": [
-          71.4,
-          70.1,
-          72.7
+          120.6,
+          690.8,
+          89.2
         ],
         "rawTableCoreMs": [
-          66.4,
-          66,
-          68.1
+          112.5,
+          680.9,
+          83.1
         ],
         "rawReactVirtualMs": [
-          5,
-          4.1,
-          4.6
+          8.1,
+          9.9,
+          6.1
         ],
         "rawBrowserPaintMs": [
-          4.5,
-          4.5,
-          4.7
+          8.6,
+          2.8,
+          11.8
         ]
       },
       "perKeystroke": [
@@ -97,42 +103,45 @@
           "firstRowId": "EMP-0",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 54.1,
-          "p95PaintMs": 58.1,
-          "medianCommitMs": 52.5,
-          "p95CommitMs": 56.5,
-          "medianRowModelMs": 49.9,
+          "medianPaintMs": 96.9,
+          "p95PaintMs": 693.6,
+          "medianCommitMs": 94.4,
+          "p95CommitMs": 690.8,
+          "medianRowModelMs": 88.9,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 49.9,
-          "p95TableCoreMs": 53.9,
-          "medianReactVirtualMs": 2.6,
-          "p95ReactVirtualMs": 2.6,
-          "medianBrowserPaintMs": 1.6,
-          "p95BrowserPaintMs": 1.6,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 89.2,
+          "p95TableCoreMs": 680.9,
+          "medianReactVirtualMs": 5.2,
+          "p95ReactVirtualMs": 9.9,
+          "medianBrowserPaintMs": 2.5,
+          "p95BrowserPaintMs": 2.8,
           "rawPaintMs": [
-            54.1,
-            50.8,
-            58.1
+            96.9,
+            693.6,
+            60.4
           ],
           "rawCommitMs": [
-            52.5,
-            49.2,
-            56.5
+            94.4,
+            690.8,
+            58
           ],
           "rawTableCoreMs": [
-            49.9,
-            46.7,
-            53.9
+            89.2,
+            680.9,
+            54.3
           ],
           "rawReactVirtualMs": [
-            2.6,
-            2.5,
-            2.6
+            5.2,
+            9.9,
+            3.7
           ],
           "rawBrowserPaintMs": [
-            1.6,
-            1.6,
-            1.6
+            2.5,
+            2.8,
+            2.4
           ]
         },
         {
@@ -143,42 +152,45 @@
           "firstRowId": "EMP-2",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 75.9,
-          "p95PaintMs": 77.4,
-          "medianCommitMs": 71.4,
-          "p95CommitMs": 72.7,
-          "medianRowModelMs": 66.4,
+          "medianPaintMs": 101,
+          "p95PaintMs": 129.2,
+          "medianCommitMs": 89.2,
+          "p95CommitMs": 120.6,
+          "medianRowModelMs": 83,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 66.4,
-          "p95TableCoreMs": 68.1,
-          "medianReactVirtualMs": 4.6,
-          "p95ReactVirtualMs": 5,
-          "medianBrowserPaintMs": 4.5,
-          "p95BrowserPaintMs": 4.7,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 83.1,
+          "p95TableCoreMs": 112.5,
+          "medianReactVirtualMs": 6.3,
+          "p95ReactVirtualMs": 8.1,
+          "medianBrowserPaintMs": 8.6,
+          "p95BrowserPaintMs": 11.8,
           "rawPaintMs": [
-            75.9,
-            74.6,
-            77.4
+            129.2,
+            93.2,
+            101
           ],
           "rawCommitMs": [
-            71.4,
-            70.1,
-            72.7
+            120.6,
+            86.1,
+            89.2
           ],
           "rawTableCoreMs": [
-            66.4,
-            66,
-            68.1
+            112.5,
+            79.8,
+            83.1
           ],
           "rawReactVirtualMs": [
-            5,
-            4.1,
-            4.6
+            8.1,
+            6.3,
+            6.1
           ],
           "rawBrowserPaintMs": [
-            4.5,
-            4.5,
-            4.7
+            8.6,
+            7.1,
+            11.8
           ]
         },
         {
@@ -189,42 +201,45 @@
           "firstRowId": "EMP-4",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 46.7,
-          "p95PaintMs": 47.4,
-          "medianCommitMs": 38,
-          "p95CommitMs": 40.1,
-          "medianRowModelMs": 34.4,
+          "medianPaintMs": 58.6,
+          "p95PaintMs": 81.5,
+          "medianCommitMs": 50.8,
+          "p95CommitMs": 70.5,
+          "medianRowModelMs": 45.5,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 34.4,
-          "p95TableCoreMs": 36.8,
-          "medianReactVirtualMs": 3.4,
-          "p95ReactVirtualMs": 3.6,
-          "medianBrowserPaintMs": 6.7,
-          "p95BrowserPaintMs": 9.4,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 45.5,
+          "p95TableCoreMs": 63.5,
+          "medianReactVirtualMs": 5.3,
+          "p95ReactVirtualMs": 7,
+          "medianBrowserPaintMs": 7.8,
+          "p95BrowserPaintMs": 11,
           "rawPaintMs": [
-            47.4,
-            43.3,
-            46.7
+            81.5,
+            58.6,
+            50.2
           ],
           "rawCommitMs": [
-            38,
-            36.6,
-            40.1
+            70.5,
+            50.8,
+            43.2
           ],
           "rawTableCoreMs": [
-            34.4,
-            33.2,
-            36.8
+            63.5,
+            45.5,
+            38.5
           ],
           "rawReactVirtualMs": [
-            3.6,
-            3.4,
-            3.3
+            7,
+            5.3,
+            4.7
           ],
           "rawBrowserPaintMs": [
-            9.4,
-            6.7,
-            6.6
+            11,
+            7.8,
+            7
           ]
         },
         {
@@ -235,42 +250,45 @@
           "firstRowId": "EMP-19",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 18.8,
-          "p95PaintMs": 20.9,
-          "medianCommitMs": 13.8,
-          "p95CommitMs": 15,
-          "medianRowModelMs": 10.8,
+          "medianPaintMs": 32.7,
+          "p95PaintMs": 35.5,
+          "medianCommitMs": 23.3,
+          "p95CommitMs": 24.5,
+          "medianRowModelMs": 17.7,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 10.8,
-          "p95TableCoreMs": 12.2,
-          "medianReactVirtualMs": 2.9,
-          "p95ReactVirtualMs": 3,
-          "medianBrowserPaintMs": 5.1,
-          "p95BrowserPaintMs": 5.9,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 17.7,
+          "p95TableCoreMs": 18.5,
+          "medianReactVirtualMs": 5.6,
+          "p95ReactVirtualMs": 6,
+          "medianBrowserPaintMs": 9.4,
+          "p95BrowserPaintMs": 11,
           "rawPaintMs": [
-            20.9,
-            18.8,
-            18.7
+            35.5,
+            25.4,
+            32.7
           ],
           "rawCommitMs": [
-            15,
-            13.8,
-            13.6
+            24.5,
+            18.1,
+            23.3
           ],
           "rawTableCoreMs": [
-            12.2,
-            10.8,
-            10.7
+            18.5,
+            13.7,
+            17.7
           ],
           "rawReactVirtualMs": [
-            2.8,
-            3,
-            2.9
+            6,
+            4.4,
+            5.6
           ],
           "rawBrowserPaintMs": [
-            5.9,
-            5,
-            5.1
+            11,
+            7.3,
+            9.4
           ]
         },
         {
@@ -281,42 +299,45 @@
           "firstRowId": "EMP-19",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 6.1,
-          "p95PaintMs": 11.6,
-          "medianCommitMs": 4.2,
-          "p95CommitMs": 4.3,
-          "medianRowModelMs": 2.5,
+          "medianPaintMs": 8.2,
+          "p95PaintMs": 8.6,
+          "medianCommitMs": 6.3,
+          "p95CommitMs": 6.6,
+          "medianRowModelMs": 3.1,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 2.5,
-          "p95TableCoreMs": 2.6,
-          "medianReactVirtualMs": 1.7,
-          "p95ReactVirtualMs": 1.8,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 3.1,
+          "p95TableCoreMs": 3.3,
+          "medianReactVirtualMs": 3,
+          "p95ReactVirtualMs": 3.5,
           "medianBrowserPaintMs": 1.9,
-          "p95BrowserPaintMs": 7.3,
+          "p95BrowserPaintMs": 2,
           "rawPaintMs": [
-            11.6,
-            5.4,
-            6.1
+            8.6,
+            8.2,
+            6.5
           ],
           "rawCommitMs": [
-            4.3,
-            4.2,
-            4.2
+            6.6,
+            6.3,
+            4.9
           ],
           "rawTableCoreMs": [
-            2.5,
-            2.5,
-            2.6
+            3.1,
+            3.3,
+            2.7
           ],
           "rawReactVirtualMs": [
-            1.8,
-            1.7,
-            1.6
+            3.5,
+            3,
+            2.2
           ],
           "rawBrowserPaintMs": [
-            7.3,
-            1.2,
-            1.9
+            2,
+            1.9,
+            1.6
           ]
         },
         {
@@ -327,42 +348,45 @@
           "firstRowId": "EMP-19",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 10.9,
-          "p95PaintMs": 14.6,
-          "medianCommitMs": 4.2,
-          "p95CommitMs": 4.2,
-          "medianRowModelMs": 2.6,
+          "medianPaintMs": 8.5,
+          "p95PaintMs": 9.2,
+          "medianCommitMs": 6.3,
+          "p95CommitMs": 6.5,
+          "medianRowModelMs": 3.2,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 2.6,
-          "p95TableCoreMs": 2.6,
-          "medianReactVirtualMs": 1.6,
-          "p95ReactVirtualMs": 1.6,
-          "medianBrowserPaintMs": 6.7,
-          "p95BrowserPaintMs": 10.6,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 3.2,
+          "p95TableCoreMs": 3.2,
+          "medianReactVirtualMs": 3.1,
+          "p95ReactVirtualMs": 3.3,
+          "medianBrowserPaintMs": 2,
+          "p95BrowserPaintMs": 4.1,
           "rawPaintMs": [
-            14.6,
-            7.4,
-            10.9
+            8.5,
+            8.3,
+            9.2
           ],
           "rawCommitMs": [
-            4,
-            4.2,
-            4.2
+            6.5,
+            6.3,
+            5.1
           ],
           "rawTableCoreMs": [
-            2.5,
-            2.6,
-            2.6
+            3.2,
+            3.2,
+            2.8
           ],
           "rawReactVirtualMs": [
-            1.5,
-            1.6,
-            1.6
+            3.3,
+            3.1,
+            2.3
           ],
           "rawBrowserPaintMs": [
-            10.6,
-            3.2,
-            6.7
+            2,
+            2,
+            4.1
           ]
         },
         {
@@ -373,42 +397,45 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 15.5,
-          "p95PaintMs": 16.9,
-          "medianCommitMs": 8.3,
-          "p95CommitMs": 8.3,
-          "medianRowModelMs": 5.2,
+          "medianPaintMs": 20.4,
+          "p95PaintMs": 27.4,
+          "medianCommitMs": 12,
+          "p95CommitMs": 14.5,
+          "medianRowModelMs": 7.4,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 5.2,
-          "p95TableCoreMs": 5.3,
-          "medianReactVirtualMs": 3,
-          "p95ReactVirtualMs": 3.1,
-          "medianBrowserPaintMs": 7.2,
-          "p95BrowserPaintMs": 8.6,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 7.4,
+          "p95TableCoreMs": 7.9,
+          "medianReactVirtualMs": 4.6,
+          "p95ReactVirtualMs": 6.6,
+          "medianBrowserPaintMs": 8.4,
+          "p95BrowserPaintMs": 12.9,
           "rawPaintMs": [
-            16.9,
-            14.5,
-            15.5
+            27.4,
+            20.4,
+            18.2
           ],
           "rawCommitMs": [
-            8.3,
-            8.1,
-            8.3
+            14.5,
+            12,
+            10.5
           ],
           "rawTableCoreMs": [
-            5.3,
-            5.2,
-            5.2
+            7.9,
+            7.4,
+            6.2
           ],
           "rawReactVirtualMs": [
-            3,
-            2.9,
-            3.1
+            6.6,
+            4.6,
+            4.3
           ],
           "rawBrowserPaintMs": [
-            8.6,
-            6.4,
-            7.2
+            12.9,
+            8.4,
+            7.7
           ]
         },
         {
@@ -419,42 +446,45 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 4.8,
-          "p95PaintMs": 5.9,
-          "medianCommitMs": 2.3,
-          "p95CommitMs": 2.4,
-          "medianRowModelMs": 0.2,
+          "medianPaintMs": 5.4,
+          "p95PaintMs": 5.5,
+          "medianCommitMs": 3.3,
+          "p95CommitMs": 3.4,
+          "medianRowModelMs": 0.3,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 0.2,
-          "p95TableCoreMs": 0.3,
-          "medianReactVirtualMs": 2.1,
-          "p95ReactVirtualMs": 2.1,
-          "medianBrowserPaintMs": 2.5,
-          "p95BrowserPaintMs": 3.8,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 0.3,
+          "p95TableCoreMs": 0.4,
+          "medianReactVirtualMs": 2.9,
+          "p95ReactVirtualMs": 3.1,
+          "medianBrowserPaintMs": 2,
+          "p95BrowserPaintMs": 2.2,
           "rawPaintMs": [
-            4.8,
-            3.8,
-            5.9
+            5.4,
+            4.9,
+            5.5
           ],
           "rawCommitMs": [
-            2.3,
-            2.4,
-            2.1
+            3.4,
+            3.2,
+            3.3
           ],
           "rawTableCoreMs": [
-            0.2,
             0.3,
-            0.2
+            0.3,
+            0.4
           ],
           "rawReactVirtualMs": [
-            2.1,
-            2.1,
-            1.9
+            3.1,
+            2.9,
+            2.9
           ],
           "rawBrowserPaintMs": [
-            2.5,
-            1.4,
-            3.8
+            2,
+            1.7,
+            2.2
           ]
         },
         {
@@ -465,42 +495,45 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 12.9,
-          "p95PaintMs": 13.3,
-          "medianCommitMs": 1.8,
-          "p95CommitMs": 2.2,
-          "medianRowModelMs": 0.2,
+          "medianPaintMs": 5.2,
+          "p95PaintMs": 6.1,
+          "medianCommitMs": 3.3,
+          "p95CommitMs": 4.1,
+          "medianRowModelMs": 0.3,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 0.2,
-          "p95TableCoreMs": 0.3,
-          "medianReactVirtualMs": 1.5,
-          "p95ReactVirtualMs": 2,
-          "medianBrowserPaintMs": 11.1,
-          "p95BrowserPaintMs": 11.2,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 0.3,
+          "p95TableCoreMs": 0.4,
+          "medianReactVirtualMs": 3.1,
+          "p95ReactVirtualMs": 3.7,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2,
           "rawPaintMs": [
-            13.3,
-            10,
-            12.9
+            4.9,
+            5.2,
+            6.1
           ],
           "rawCommitMs": [
-            2.2,
-            1.8,
-            1.7
+            3.1,
+            3.3,
+            4.1
           ],
           "rawTableCoreMs": [
-            0.2,
             0.3,
-            0.2
+            0.2,
+            0.4
           ],
           "rawReactVirtualMs": [
-            2,
-            1.5,
-            1.5
+            2.8,
+            3.1,
+            3.7
           ],
           "rawBrowserPaintMs": [
-            11.1,
-            8.2,
-            11.2
+            1.8,
+            1.9,
+            2
           ]
         },
         {
@@ -511,42 +544,45 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 14.7,
-          "p95PaintMs": 14.8,
-          "medianCommitMs": 1.8,
-          "p95CommitMs": 2.3,
+          "medianPaintMs": 4.5,
+          "p95PaintMs": 5.2,
+          "medianCommitMs": 2.9,
+          "p95CommitMs": 3.2,
           "medianRowModelMs": 0.2,
           "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
           "medianTableCoreMs": 0.2,
           "p95TableCoreMs": 0.2,
-          "medianReactVirtualMs": 1.6,
-          "p95ReactVirtualMs": 2.2,
-          "medianBrowserPaintMs": 12.9,
-          "p95BrowserPaintMs": 13,
+          "medianReactVirtualMs": 2.7,
+          "p95ReactVirtualMs": 3,
+          "medianBrowserPaintMs": 1.7,
+          "p95BrowserPaintMs": 2,
           "rawPaintMs": [
-            13.4,
-            14.8,
-            14.7
+            5.2,
+            4.5,
+            4.3
           ],
           "rawCommitMs": [
-            2.3,
-            1.8,
-            1.8
+            3.2,
+            2.9,
+            2.6
           ],
           "rawTableCoreMs": [
-            0.1,
+            0.2,
             0.2,
             0.2
           ],
           "rawReactVirtualMs": [
-            2.2,
-            1.6,
-            1.6
+            3,
+            2.7,
+            2.4
           ],
           "rawBrowserPaintMs": [
-            11.1,
-            13,
-            12.9
+            2,
+            1.6,
+            1.7
           ]
         }
       ]
@@ -554,82 +590,88 @@
     "searchExplicit": {
       "total": {
         "runs": 3,
-        "medianPaintMs": 259.3,
-        "p95PaintMs": 280.7,
-        "medianCommitMs": 188.2,
-        "p95CommitMs": 238.1,
-        "medianRowModelMs": 158.1,
+        "medianPaintMs": 265,
+        "p95PaintMs": 286.6,
+        "medianCommitMs": 225.1,
+        "p95CommitMs": 243.4,
+        "medianRowModelMs": 193.1,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 158.1,
-        "p95TableCoreMs": 209.8,
-        "medianReactVirtualMs": 30.1,
-        "p95ReactVirtualMs": 32.1,
-        "medianBrowserPaintMs": 42.6,
-        "p95BrowserPaintMs": 71.1,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 193.5,
+        "p95TableCoreMs": 205.5,
+        "medianReactVirtualMs": 36.3,
+        "p95ReactVirtualMs": 37.9,
+        "medianBrowserPaintMs": 39.9,
+        "p95BrowserPaintMs": 43.2,
         "rawPaintMs": [
+          265,
           259.3,
-          220.5,
-          280.7
+          286.6
         ],
         "rawCommitMs": [
-          188.2,
-          187.2,
-          238.1
+          225.1,
+          225.1,
+          243.4
         ],
         "rawTableCoreMs": [
-          158.1,
-          155.1,
-          209.8
+          188.8,
+          193.5,
+          205.5
         ],
         "rawReactVirtualMs": [
-          30.1,
-          32.1,
-          28.3
+          36.3,
+          31.6,
+          37.9
         ],
         "rawBrowserPaintMs": [
-          71.1,
-          33.3,
-          42.6
+          39.9,
+          34.2,
+          43.2
         ]
       },
       "worstKeystroke": {
         "runs": 3,
-        "medianPaintMs": 77.3,
-        "p95PaintMs": 99.4,
-        "medianCommitMs": 71.9,
-        "p95CommitMs": 94.1,
-        "medianRowModelMs": 63.6,
+        "medianPaintMs": 84.6,
+        "p95PaintMs": 91.2,
+        "medianCommitMs": 77.9,
+        "p95CommitMs": 85.7,
+        "medianRowModelMs": 73,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 63.6,
-        "p95TableCoreMs": 90.5,
-        "medianReactVirtualMs": 8,
-        "p95ReactVirtualMs": 9.4,
-        "medianBrowserPaintMs": 5.3,
-        "p95BrowserPaintMs": 5.7,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 73.2,
+        "p95TableCoreMs": 81.3,
+        "medianReactVirtualMs": 4.7,
+        "p95ReactVirtualMs": 4.8,
+        "medianBrowserPaintMs": 6.3,
+        "p95BrowserPaintMs": 6.7,
         "rawPaintMs": [
-          77.3,
-          76.7,
-          99.4
+          84.6,
+          91.2,
+          82.5
         ],
         "rawCommitMs": [
-          71.6,
-          71.9,
-          94.1
+          77.9,
+          85.7,
+          76.2
         ],
         "rawTableCoreMs": [
-          63.6,
-          62.5,
-          90.5
+          73.2,
+          81.3,
+          71.4
         ],
         "rawReactVirtualMs": [
-          8,
-          9.4,
-          3.6
+          4.7,
+          4.4,
+          4.8
         ],
         "rawBrowserPaintMs": [
-          5.7,
-          4.8,
-          5.3
+          6.7,
+          5.5,
+          6.3
         ]
       },
       "perKeystroke": [
@@ -641,42 +683,45 @@
           "firstRowId": "EMP-0",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 45,
-          "p95PaintMs": 64.5,
-          "medianCommitMs": 43.1,
-          "p95CommitMs": 62.6,
-          "medianRowModelMs": 40.6,
+          "medianPaintMs": 48.5,
+          "p95PaintMs": 69.5,
+          "medianCommitMs": 46.5,
+          "p95CommitMs": 67.3,
+          "medianRowModelMs": 42.8,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 40.6,
-          "p95TableCoreMs": 59.8,
-          "medianReactVirtualMs": 2.5,
-          "p95ReactVirtualMs": 2.8,
-          "medianBrowserPaintMs": 1.9,
-          "p95BrowserPaintMs": 1.9,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 43.1,
+          "p95TableCoreMs": 63.2,
+          "medianReactVirtualMs": 3.4,
+          "p95ReactVirtualMs": 4.1,
+          "medianBrowserPaintMs": 2.2,
+          "p95BrowserPaintMs": 2.2,
           "rawPaintMs": [
-            45,
-            42.9,
-            64.5
+            44.8,
+            48.5,
+            69.5
           ],
           "rawCommitMs": [
-            43.1,
-            41.2,
-            62.6
+            42.6,
+            46.5,
+            67.3
           ],
           "rawTableCoreMs": [
-            40.6,
-            38.7,
-            59.8
+            39.4,
+            43.1,
+            63.2
           ],
           "rawReactVirtualMs": [
-            2.5,
-            2.5,
-            2.8
+            3.2,
+            3.4,
+            4.1
           ],
           "rawBrowserPaintMs": [
-            1.9,
-            1.7,
-            1.9
+            2.2,
+            2,
+            2.2
           ]
         },
         {
@@ -687,42 +732,45 @@
           "firstRowId": "EMP-2",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 77.3,
-          "p95PaintMs": 99.4,
-          "medianCommitMs": 71.9,
-          "p95CommitMs": 94.1,
-          "medianRowModelMs": 63.6,
+          "medianPaintMs": 84.6,
+          "p95PaintMs": 91.2,
+          "medianCommitMs": 77.9,
+          "p95CommitMs": 85.7,
+          "medianRowModelMs": 73,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 63.6,
-          "p95TableCoreMs": 90.5,
-          "medianReactVirtualMs": 8,
-          "p95ReactVirtualMs": 9.4,
-          "medianBrowserPaintMs": 5.3,
-          "p95BrowserPaintMs": 5.7,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 73.2,
+          "p95TableCoreMs": 81.3,
+          "medianReactVirtualMs": 4.7,
+          "p95ReactVirtualMs": 4.8,
+          "medianBrowserPaintMs": 6.3,
+          "p95BrowserPaintMs": 6.7,
           "rawPaintMs": [
-            77.3,
-            76.7,
-            99.4
+            84.6,
+            91.2,
+            82.5
           ],
           "rawCommitMs": [
-            71.6,
-            71.9,
-            94.1
+            77.9,
+            85.7,
+            76.2
           ],
           "rawTableCoreMs": [
-            63.6,
-            62.5,
-            90.5
+            73.2,
+            81.3,
+            71.4
           ],
           "rawReactVirtualMs": [
-            8,
-            9.4,
-            3.6
+            4.7,
+            4.4,
+            4.8
           ],
           "rawBrowserPaintMs": [
-            5.7,
-            4.8,
-            5.3
+            6.7,
+            5.5,
+            6.3
           ]
         },
         {
@@ -733,42 +781,45 @@
           "firstRowId": "EMP-4",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 43,
-          "p95PaintMs": 46.8,
-          "medianCommitMs": 36.9,
-          "p95CommitMs": 41.1,
-          "medianRowModelMs": 32.2,
+          "medianPaintMs": 57.3,
+          "p95PaintMs": 64,
+          "medianCommitMs": 49.9,
+          "p95CommitMs": 56.5,
+          "medianRowModelMs": 44.9,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 32.2,
-          "p95TableCoreMs": 36.7,
-          "medianReactVirtualMs": 4.4,
-          "p95ReactVirtualMs": 4.7,
-          "medianBrowserPaintMs": 5.8,
-          "p95BrowserPaintMs": 6.1,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 44.9,
+          "p95TableCoreMs": 50.7,
+          "medianReactVirtualMs": 5,
+          "p95ReactVirtualMs": 5.8,
+          "medianBrowserPaintMs": 7.4,
+          "p95BrowserPaintMs": 7.5,
           "rawPaintMs": [
-            43,
-            41.4,
-            46.8
+            64,
+            50.9,
+            57.3
           ],
           "rawCommitMs": [
-            36.9,
-            35.6,
-            41.1
+            56.5,
+            44.8,
+            49.9
           ],
           "rawTableCoreMs": [
-            32.2,
-            32,
-            36.7
+            50.7,
+            40.6,
+            44.9
           ],
           "rawReactVirtualMs": [
-            4.7,
-            3.6,
-            4.4
+            5.8,
+            4.2,
+            5
           ],
           "rawBrowserPaintMs": [
+            7.5,
             6.1,
-            5.8,
-            5.7
+            7.4
           ]
         },
         {
@@ -779,42 +830,45 @@
           "firstRowId": "EMP-19",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 19.2,
-          "p95PaintMs": 21.4,
-          "medianCommitMs": 13.7,
-          "p95CommitMs": 15.3,
-          "medianRowModelMs": 10.5,
+          "medianPaintMs": 26,
+          "p95PaintMs": 28.5,
+          "medianCommitMs": 17.7,
+          "p95CommitMs": 19.8,
+          "medianRowModelMs": 13.1,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 10.5,
-          "p95TableCoreMs": 11.1,
-          "medianReactVirtualMs": 3.2,
-          "p95ReactVirtualMs": 4.2,
-          "medianBrowserPaintMs": 5.7,
-          "p95BrowserPaintMs": 6.1,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 13.1,
+          "p95TableCoreMs": 16.2,
+          "medianReactVirtualMs": 3.7,
+          "p95ReactVirtualMs": 4.6,
+          "medianBrowserPaintMs": 7,
+          "p95BrowserPaintMs": 10.8,
           "rawPaintMs": [
-            19.2,
-            19.1,
-            21.4
+            23.1,
+            26,
+            28.5
           ],
           "rawCommitMs": [
-            13.5,
-            13.7,
-            15.3
+            16.1,
+            19.8,
+            17.7
           ],
           "rawTableCoreMs": [
-            10.4,
-            10.5,
-            11.1
+            12.4,
+            16.2,
+            13.1
           ],
           "rawReactVirtualMs": [
-            3.1,
-            3.2,
-            4.2
+            3.7,
+            3.6,
+            4.6
           ],
           "rawBrowserPaintMs": [
-            5.7,
-            5.4,
-            6.1
+            7,
+            6.2,
+            10.8
           ]
         },
         {
@@ -825,42 +879,45 @@
           "firstRowId": "EMP-19",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 6.2,
-          "p95PaintMs": 9.5,
-          "medianCommitMs": 4.4,
-          "p95CommitMs": 4.8,
-          "medianRowModelMs": 2.6,
+          "medianPaintMs": 7.7,
+          "p95PaintMs": 7.9,
+          "medianCommitMs": 6,
+          "p95CommitMs": 6.1,
+          "medianRowModelMs": 3,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 2.6,
-          "p95TableCoreMs": 2.8,
-          "medianReactVirtualMs": 1.8,
-          "p95ReactVirtualMs": 2,
-          "medianBrowserPaintMs": 1.4,
-          "p95BrowserPaintMs": 5.1,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 3.1,
+          "p95TableCoreMs": 3.1,
+          "medianReactVirtualMs": 2.9,
+          "p95ReactVirtualMs": 3,
+          "medianBrowserPaintMs": 1.7,
+          "p95BrowserPaintMs": 1.8,
           "rawPaintMs": [
-            9.5,
-            5.5,
-            6.2
+            7.9,
+            5.9,
+            7.7
           ],
           "rawCommitMs": [
-            4.4,
-            4.2,
-            4.8
+            6.1,
+            4.5,
+            6
           ],
           "rawTableCoreMs": [
-            2.6,
-            2.4,
-            2.8
+            3.1,
+            2.5,
+            3.1
           ],
           "rawReactVirtualMs": [
-            1.8,
-            1.8,
-            2
+            3,
+            2,
+            2.9
           ],
           "rawBrowserPaintMs": [
-            5.1,
-            1.3,
-            1.4
+            1.8,
+            1.4,
+            1.7
           ]
         },
         {
@@ -871,42 +928,45 @@
           "firstRowId": "EMP-19",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 6.5,
-          "p95PaintMs": 12,
-          "medianCommitMs": 4.7,
-          "p95CommitMs": 5,
-          "medianRowModelMs": 2.8,
+          "medianPaintMs": 8,
+          "p95PaintMs": 8.5,
+          "medianCommitMs": 6.1,
+          "p95CommitMs": 6.4,
+          "medianRowModelMs": 3,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 2.8,
-          "p95TableCoreMs": 2.9,
-          "medianReactVirtualMs": 1.9,
-          "p95ReactVirtualMs": 2.1,
-          "medianBrowserPaintMs": 1.8,
-          "p95BrowserPaintMs": 7.6,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 3,
+          "p95TableCoreMs": 3.2,
+          "medianReactVirtualMs": 3.1,
+          "p95ReactVirtualMs": 3.2,
+          "medianBrowserPaintMs": 1.9,
+          "p95BrowserPaintMs": 2.1,
           "rawPaintMs": [
-            12,
-            6.3,
-            6.5
+            8,
+            6.1,
+            8.5
           ],
           "rawCommitMs": [
-            4.4,
-            5,
-            4.7
+            6.1,
+            4.6,
+            6.4
           ],
           "rawTableCoreMs": [
-            2.7,
-            2.9,
-            2.8
+            3,
+            2.4,
+            3.2
           ],
           "rawReactVirtualMs": [
-            1.7,
-            2.1,
-            1.9
+            3.1,
+            2.2,
+            3.2
           ],
           "rawBrowserPaintMs": [
-            7.6,
-            1.3,
-            1.8
+            1.9,
+            1.5,
+            2.1
           ]
         },
         {
@@ -917,42 +977,45 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 16.1,
-          "p95PaintMs": 16.5,
-          "medianCommitMs": 8.7,
-          "p95CommitMs": 8.8,
-          "medianRowModelMs": 5.4,
+          "medianPaintMs": 17.7,
+          "p95PaintMs": 18.1,
+          "medianCommitMs": 10.4,
+          "p95CommitMs": 10.8,
+          "medianRowModelMs": 6.2,
           "medianCellEvalMs": 0,
-          "medianTableCoreMs": 5.4,
-          "p95TableCoreMs": 5.4,
-          "medianReactVirtualMs": 3.3,
-          "p95ReactVirtualMs": 3.4,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 6.2,
+          "p95TableCoreMs": 6.8,
+          "medianReactVirtualMs": 4.1,
+          "p95ReactVirtualMs": 4.6,
           "medianBrowserPaintMs": 7.4,
-          "p95BrowserPaintMs": 8.1,
+          "p95BrowserPaintMs": 7.7,
           "rawPaintMs": [
-            16.5,
-            16.1,
-            16.1
+            17.7,
+            17.7,
+            18.1
           ],
           "rawCommitMs": [
-            8.4,
-            8.7,
-            8.8
+            10.3,
+            10.8,
+            10.4
           ],
           "rawTableCoreMs": [
-            5.4,
-            5.4,
-            5.4
+            6.2,
+            6.8,
+            5.8
           ],
           "rawReactVirtualMs": [
-            3,
-            3.3,
-            3.4
+            4.1,
+            4,
+            4.6
           ],
           "rawBrowserPaintMs": [
-            8.1,
             7.4,
-            7.3
+            6.9,
+            7.7
           ]
         },
         {
@@ -963,42 +1026,45 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 4,
-          "p95PaintMs": 8.7,
-          "medianCommitMs": 1.9,
-          "p95CommitMs": 2.7,
+          "medianPaintMs": 5.1,
+          "p95PaintMs": 5.4,
+          "medianCommitMs": 3.3,
+          "p95CommitMs": 3.5,
           "medianRowModelMs": 0.3,
           "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
           "medianTableCoreMs": 0.3,
-          "p95TableCoreMs": 0.3,
-          "medianReactVirtualMs": 1.6,
-          "p95ReactVirtualMs": 2.4,
-          "medianBrowserPaintMs": 1.5,
-          "p95BrowserPaintMs": 7,
+          "p95TableCoreMs": 0.4,
+          "medianReactVirtualMs": 3,
+          "p95ReactVirtualMs": 3.2,
+          "medianBrowserPaintMs": 1.8,
+          "p95BrowserPaintMs": 1.9,
           "rawPaintMs": [
-            8.7,
-            3.4,
-            4
+            5.1,
+            4.9,
+            5.4
           ],
           "rawCommitMs": [
-            1.7,
-            1.9,
-            2.7
+            3.3,
+            3.2,
+            3.5
           ],
           "rawTableCoreMs": [
+            0.4,
             0.2,
-            0.3,
             0.3
           ],
           "rawReactVirtualMs": [
-            1.5,
-            1.6,
-            2.4
+            2.9,
+            3,
+            3.2
           ],
           "rawBrowserPaintMs": [
-            7,
-            1.5,
-            1.3
+            1.8,
+            1.7,
+            1.9
           ]
         },
         {
@@ -1010,41 +1076,44 @@
           "renderedDomRows": 26,
           "runs": 3,
           "medianPaintMs": 4.8,
-          "p95PaintMs": 13.7,
-          "medianCommitMs": 2,
-          "p95CommitMs": 2.6,
+          "p95PaintMs": 5,
+          "medianCommitMs": 3.2,
+          "p95CommitMs": 3.2,
           "medianRowModelMs": 0.2,
           "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
           "medianTableCoreMs": 0.2,
-          "p95TableCoreMs": 0.2,
-          "medianReactVirtualMs": 1.8,
-          "p95ReactVirtualMs": 2.4,
-          "medianBrowserPaintMs": 2.8,
-          "p95BrowserPaintMs": 11.7,
+          "p95TableCoreMs": 0.3,
+          "medianReactVirtualMs": 2.9,
+          "p95ReactVirtualMs": 3,
+          "medianBrowserPaintMs": 1.6,
+          "p95BrowserPaintMs": 1.8,
           "rawPaintMs": [
-            13.7,
-            4.8,
-            4.7
+            5,
+            4.4,
+            4.8
           ],
           "rawCommitMs": [
-            2,
-            2.6,
-            1.9
+            3.2,
+            2.9,
+            3.2
           ],
           "rawTableCoreMs": [
             0.2,
             0.2,
-            0.2
+            0.3
           ],
           "rawReactVirtualMs": [
-            1.8,
-            2.4,
-            1.7
+            3,
+            2.7,
+            2.9
           ],
           "rawBrowserPaintMs": [
-            11.7,
-            2.2,
-            2.8
+            1.8,
+            1.5,
+            1.6
           ]
         },
         {
@@ -1055,27 +1124,30 @@
           "firstRowId": "EMP-484",
           "renderedDomRows": 26,
           "runs": 3,
-          "medianPaintMs": 11.1,
-          "p95PaintMs": 14.4,
-          "medianCommitMs": 2.2,
-          "p95CommitMs": 2.4,
+          "medianPaintMs": 4.3,
+          "p95PaintMs": 4.8,
+          "medianCommitMs": 2.8,
+          "p95CommitMs": 3,
           "medianRowModelMs": 0.2,
           "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
           "medianTableCoreMs": 0.2,
           "p95TableCoreMs": 0.2,
-          "medianReactVirtualMs": 2,
-          "p95ReactVirtualMs": 2.2,
-          "medianBrowserPaintMs": 9,
-          "p95BrowserPaintMs": 12.2,
+          "medianReactVirtualMs": 2.6,
+          "p95ReactVirtualMs": 2.8,
+          "medianBrowserPaintMs": 1.5,
+          "p95BrowserPaintMs": 1.8,
           "rawPaintMs": [
-            14.4,
-            4.3,
-            11.1
+            4.8,
+            3.7,
+            4.3
           ],
           "rawCommitMs": [
-            2.2,
-            2.4,
-            2.1
+            3,
+            2.3,
+            2.8
           ],
           "rawTableCoreMs": [
             0.2,
@@ -1083,14 +1155,14 @@
             0.2
           ],
           "rawReactVirtualMs": [
-            2,
-            2.2,
-            1.9
+            2.8,
+            2.1,
+            2.6
           ],
           "rawBrowserPaintMs": [
-            12.2,
-            1.9,
-            9
+            1.8,
+            1.4,
+            1.5
           ]
         }
       ]
@@ -1098,42 +1170,45 @@
     "sorting": {
       "sort_name_cold_asc": {
         "runs": 3,
-        "medianPaintMs": 119.9,
-        "p95PaintMs": 126.6,
-        "medianCommitMs": 112.9,
-        "p95CommitMs": 120.2,
-        "medianRowModelMs": 108.2,
+        "medianPaintMs": 135,
+        "p95PaintMs": 187.6,
+        "medianCommitMs": 127.5,
+        "p95CommitMs": 176.6,
+        "medianRowModelMs": 122.8,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 108.2,
-        "p95TableCoreMs": 114.9,
-        "medianReactVirtualMs": 4.7,
-        "p95ReactVirtualMs": 5.3,
-        "medianBrowserPaintMs": 6.4,
-        "p95BrowserPaintMs": 7,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 122.8,
+        "p95TableCoreMs": 170.5,
+        "medianReactVirtualMs": 4.8,
+        "p95ReactVirtualMs": 6.1,
+        "medianBrowserPaintMs": 7.5,
+        "p95BrowserPaintMs": 11,
         "rawPaintMs": [
-          119.9,
-          116.7,
-          126.6
+          131.4,
+          135,
+          187.6
         ],
         "rawCommitMs": [
-          112.9,
-          110.5,
-          120.2
+          124,
+          127.5,
+          176.6
         ],
         "rawTableCoreMs": [
-          108.2,
-          106.8,
-          114.9
+          119.2,
+          122.8,
+          170.5
         ],
         "rawReactVirtualMs": [
+          4.8,
           4.7,
-          3.7,
-          5.3
+          6.1
         ],
         "rawBrowserPaintMs": [
-          7,
-          6.2,
-          6.4
+          7.4,
+          7.5,
+          11
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-30481",
@@ -1141,42 +1216,45 @@
       },
       "sort_name_warm_desc": {
         "runs": 3,
-        "medianPaintMs": 101.5,
-        "p95PaintMs": 107,
-        "medianCommitMs": 93.8,
-        "p95CommitMs": 100.9,
-        "medianRowModelMs": 90.5,
+        "medianPaintMs": 111.4,
+        "p95PaintMs": 143.3,
+        "medianCommitMs": 104.7,
+        "p95CommitMs": 135.6,
+        "medianRowModelMs": 100.7,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 90.5,
-        "p95TableCoreMs": 97.6,
-        "medianReactVirtualMs": 3.3,
-        "p95ReactVirtualMs": 3.5,
-        "medianBrowserPaintMs": 7.7,
-        "p95BrowserPaintMs": 9.6,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 100.7,
+        "p95TableCoreMs": 130.4,
+        "medianReactVirtualMs": 4.4,
+        "p95ReactVirtualMs": 5.2,
+        "medianBrowserPaintMs": 6.9,
+        "p95BrowserPaintMs": 7.7,
         "rawPaintMs": [
-          101.5,
-          101.1,
-          107
+          111.4,
+          108.3,
+          143.3
         ],
         "rawCommitMs": [
-          93.8,
-          91.5,
-          100.9
+          104.7,
+          101.4,
+          135.6
         ],
         "rawTableCoreMs": [
-          90.5,
-          88,
-          97.6
+          100.7,
+          97,
+          130.4
         ],
         "rawReactVirtualMs": [
-          3.3,
-          3.5,
-          3.3
+          4,
+          4.4,
+          5.2
         ],
         "rawBrowserPaintMs": [
-          7.7,
-          9.6,
-          6.1
+          6.7,
+          6.9,
+          7.7
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-87270",
@@ -1184,42 +1262,45 @@
       },
       "sort_multi_step1_dept": {
         "runs": 3,
-        "medianPaintMs": 47.9,
-        "p95PaintMs": 51.1,
-        "medianCommitMs": 41.8,
-        "p95CommitMs": 44.1,
-        "medianRowModelMs": 37.8,
+        "medianPaintMs": 49,
+        "p95PaintMs": 68.1,
+        "medianCommitMs": 42.7,
+        "p95CommitMs": 60,
+        "medianRowModelMs": 39.4,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 37.8,
-        "p95TableCoreMs": 39.6,
-        "medianReactVirtualMs": 4,
-        "p95ReactVirtualMs": 4.5,
-        "medianBrowserPaintMs": 6.1,
-        "p95BrowserPaintMs": 7,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 39.4,
+        "p95TableCoreMs": 54.4,
+        "medianReactVirtualMs": 3.5,
+        "p95ReactVirtualMs": 5.6,
+        "medianBrowserPaintMs": 6.9,
+        "p95BrowserPaintMs": 8.1,
         "rawPaintMs": [
-          51.1,
-          44.6,
-          47.9
+          49,
+          48.8,
+          68.1
         ],
         "rawCommitMs": [
-          44.1,
-          39.2,
-          41.8
+          42.7,
+          41.9,
+          60
         ],
         "rawTableCoreMs": [
-          39.6,
-          36.5,
-          37.8
+          39.4,
+          38.4,
+          54.4
         ],
         "rawReactVirtualMs": [
-          4.5,
-          2.7,
-          4
+          3.3,
+          3.5,
+          5.6
         ],
         "rawBrowserPaintMs": [
-          7,
-          5.4,
-          6.1
+          6.3,
+          6.9,
+          8.1
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-15",
@@ -1227,42 +1308,45 @@
       },
       "sort_multi_step2_salary": {
         "runs": 3,
-        "medianPaintMs": 86.3,
-        "p95PaintMs": 90.4,
-        "medianCommitMs": 78.5,
-        "p95CommitMs": 84.8,
-        "medianRowModelMs": 75.4,
+        "medianPaintMs": 88,
+        "p95PaintMs": 99,
+        "medianCommitMs": 80.9,
+        "p95CommitMs": 91,
+        "medianRowModelMs": 77,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 75.4,
-        "p95TableCoreMs": 81.7,
-        "medianReactVirtualMs": 3.1,
-        "p95ReactVirtualMs": 3.1,
-        "medianBrowserPaintMs": 6,
-        "p95BrowserPaintMs": 7.8,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 77.1,
+        "p95TableCoreMs": 87.1,
+        "medianReactVirtualMs": 3.8,
+        "p95ReactVirtualMs": 3.9,
+        "medianBrowserPaintMs": 7.2,
+        "p95BrowserPaintMs": 8,
         "rawPaintMs": [
-          86.3,
-          80.8,
-          90.4
+          83.1,
+          88,
+          99
         ],
         "rawCommitMs": [
-          78.5,
-          74.8,
-          84.8
+          75.9,
+          80.9,
+          91
         ],
         "rawTableCoreMs": [
-          75.4,
-          71.9,
-          81.7
+          72.2,
+          77.1,
+          87.1
         ],
         "rawReactVirtualMs": [
-          3.1,
-          2.9,
-          3.1
+          3.7,
+          3.8,
+          3.9
         ],
         "rawBrowserPaintMs": [
-          7.8,
-          6,
-          5.6
+          7.2,
+          7.1,
+          8
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-42629",
@@ -1270,42 +1354,45 @@
       },
       "sort_multi_step3_name": {
         "runs": 3,
-        "medianPaintMs": 72.3,
-        "p95PaintMs": 76.9,
-        "medianCommitMs": 70.6,
-        "p95CommitMs": 74.9,
-        "medianRowModelMs": 68.9,
+        "medianPaintMs": 77.2,
+        "p95PaintMs": 80.6,
+        "medianCommitMs": 74.6,
+        "p95CommitMs": 78.5,
+        "medianRowModelMs": 72.6,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 68.9,
-        "p95TableCoreMs": 73.2,
-        "medianReactVirtualMs": 1.7,
-        "p95ReactVirtualMs": 1.7,
-        "medianBrowserPaintMs": 1.7,
-        "p95BrowserPaintMs": 2,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 72.6,
+        "p95TableCoreMs": 76.5,
+        "medianReactVirtualMs": 2,
+        "p95ReactVirtualMs": 2,
+        "medianBrowserPaintMs": 2.1,
+        "p95BrowserPaintMs": 2.6,
         "rawPaintMs": [
-          76.9,
-          72.3,
-          72.1
+          66.1,
+          80.6,
+          77.2
         ],
         "rawCommitMs": [
-          74.9,
-          70.6,
-          70.4
+          64.2,
+          78.5,
+          74.6
         ],
         "rawTableCoreMs": [
-          73.2,
-          68.9,
-          68.7
+          62.4,
+          76.5,
+          72.6
         ],
         "rawReactVirtualMs": [
-          1.7,
-          1.7,
-          1.7
+          1.8,
+          2,
+          2
         ],
         "rawBrowserPaintMs": [
-          2,
-          1.7,
-          1.7
+          1.9,
+          2.1,
+          2.6
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-54900",
@@ -1313,42 +1400,45 @@
       },
       "sort_multi_3col_total": {
         "runs": 3,
-        "medianPaintMs": 210.4,
-        "p95PaintMs": 214.3,
-        "medianCommitMs": 197,
-        "p95CommitMs": 197.5,
-        "medianRowModelMs": 188.2,
+        "medianPaintMs": 217.4,
+        "p95PaintMs": 244.3,
+        "medianCommitMs": 201.3,
+        "p95CommitMs": 225.6,
+        "medianRowModelMs": 191.9,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 188.2,
-        "p95TableCoreMs": 188.2,
-        "medianReactVirtualMs": 8.8,
-        "p95ReactVirtualMs": 9.3,
-        "medianBrowserPaintMs": 13.4,
-        "p95BrowserPaintMs": 16.8,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 192,
+        "p95TableCoreMs": 214.1,
+        "medianReactVirtualMs": 9.3,
+        "p95ReactVirtualMs": 11.5,
+        "medianBrowserPaintMs": 16.1,
+        "p95BrowserPaintMs": 18.7,
         "rawPaintMs": [
-          214.3,
-          197.7,
-          210.4
+          198.2,
+          217.4,
+          244.3
         ],
         "rawCommitMs": [
-          197.5,
-          184.6,
-          197
+          182.8,
+          201.3,
+          225.6
         ],
         "rawTableCoreMs": [
-          188.2,
-          177.3,
-          188.2
+          174,
+          192,
+          214.1
         ],
         "rawReactVirtualMs": [
+          8.8,
           9.3,
-          7.3,
-          8.8
+          11.5
         ],
         "rawBrowserPaintMs": [
-          16.8,
-          13.1,
-          13.4
+          15.4,
+          16.1,
+          18.7
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-54900",
@@ -1356,42 +1446,45 @@
       },
       "sort_datetime_cold": {
         "runs": 3,
-        "medianPaintMs": 50.2,
-        "p95PaintMs": 52.2,
-        "medianCommitMs": 43,
-        "p95CommitMs": 46.2,
-        "medianRowModelMs": 40.6,
+        "medianPaintMs": 52.6,
+        "p95PaintMs": 54,
+        "medianCommitMs": 43.3,
+        "p95CommitMs": 45.2,
+        "medianRowModelMs": 40.1,
         "medianCellEvalMs": 0,
-        "medianTableCoreMs": 40.6,
-        "p95TableCoreMs": 43.5,
-        "medianReactVirtualMs": 2.5,
-        "p95ReactVirtualMs": 2.7,
-        "medianBrowserPaintMs": 6.1,
-        "p95BrowserPaintMs": 8.3,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 40.1,
+        "p95TableCoreMs": 41.7,
+        "medianReactVirtualMs": 3.4,
+        "p95ReactVirtualMs": 3.5,
+        "medianBrowserPaintMs": 7.4,
+        "p95BrowserPaintMs": 12.1,
         "rawPaintMs": [
-          52.2,
-          50.2,
-          49.1
+          50,
+          54,
+          52.6
         ],
         "rawCommitMs": [
-          46.2,
+          43.3,
           41.9,
-          43
+          45.2
         ],
         "rawTableCoreMs": [
-          43.5,
-          39.4,
-          40.6
+          40.1,
+          38.5,
+          41.7
         ],
         "rawReactVirtualMs": [
-          2.7,
-          2.5,
-          2.4
+          3.2,
+          3.4,
+          3.5
         ],
         "rawBrowserPaintMs": [
-          6,
-          8.3,
-          6.1
+          6.7,
+          12.1,
+          7.4
         ],
         "verifiedRowCount": 100000,
         "verifiedFirstRowId": "EMP-35108",
@@ -1408,42 +1501,45 @@
       "metrics": {
         "group_3level_enable": {
           "runs": 3,
-          "medianPaintMs": 117.2,
-          "p95PaintMs": 123.9,
-          "medianCommitMs": 114.6,
-          "p95CommitMs": 121.4,
-          "medianRowModelMs": 17.6,
-          "medianCellEvalMs": 93.6,
-          "medianTableCoreMs": 110.8,
-          "p95TableCoreMs": 117.3,
-          "medianReactVirtualMs": 4.1,
-          "p95ReactVirtualMs": 4.8,
-          "medianBrowserPaintMs": 2.6,
-          "p95BrowserPaintMs": 3.2,
+          "medianPaintMs": 186.9,
+          "p95PaintMs": 210.6,
+          "medianCommitMs": 183.3,
+          "p95CommitMs": 205.2,
+          "medianRowModelMs": 22.7,
+          "medianCellEvalMs": 147.4,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0.1,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 177.3,
+          "p95TableCoreMs": 198.2,
+          "medianReactVirtualMs": 6,
+          "p95ReactVirtualMs": 7,
+          "medianBrowserPaintMs": 3.6,
+          "p95BrowserPaintMs": 5.4,
           "rawPaintMs": [
-            114,
-            123.9,
-            117.2
+            186.9,
+            210.6,
+            156.7
           ],
           "rawCommitMs": [
-            110.8,
-            121.4,
-            114.6
+            183.3,
+            205.2,
+            153.1
           ],
           "rawTableCoreMs": [
-            106,
-            117.3,
-            110.8
+            177.3,
+            198.2,
+            148.1
           ],
           "rawReactVirtualMs": [
-            4.8,
-            4.1,
-            3.8
+            6,
+            7,
+            5
           ],
           "rawBrowserPaintMs": [
-            3.2,
-            2.5,
-            2.6
+            3.6,
+            5.4,
+            3.6
           ],
           "verifiedRowCount": 5,
           "verifiedFirstRowId": "region:NA",
@@ -1451,42 +1547,45 @@
         },
         "group_expand_level0": {
           "runs": 3,
-          "medianPaintMs": 14.5,
-          "p95PaintMs": 15,
-          "medianCommitMs": 7.5,
-          "p95CommitMs": 7.5,
-          "medianRowModelMs": 0.1,
-          "medianCellEvalMs": 4.8,
-          "medianTableCoreMs": 4.9,
-          "p95TableCoreMs": 4.9,
-          "medianReactVirtualMs": 2.6,
-          "p95ReactVirtualMs": 2.6,
-          "medianBrowserPaintMs": 7,
-          "p95BrowserPaintMs": 8.3,
+          "medianPaintMs": 17.3,
+          "p95PaintMs": 17.6,
+          "medianCommitMs": 11.7,
+          "p95CommitMs": 11.8,
+          "medianRowModelMs": 0,
+          "medianCellEvalMs": 6.6,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 6.6,
+          "p95TableCoreMs": 6.8,
+          "medianReactVirtualMs": 5,
+          "p95ReactVirtualMs": 5.1,
+          "medianBrowserPaintMs": 5.5,
+          "p95BrowserPaintMs": 5.9,
           "rawPaintMs": [
-            15,
-            14.5,
-            14.1
+            17.3,
+            17.6,
+            11.6
           ],
           "rawCommitMs": [
-            6.7,
-            7.5,
-            7.5
+            11.8,
+            11.7,
+            7.8
           ],
           "rawTableCoreMs": [
-            4.4,
-            4.9,
-            4.9
+            6.8,
+            6.6,
+            4.5
           ],
           "rawReactVirtualMs": [
-            2.3,
-            2.6,
-            2.6
+            5,
+            5.1,
+            3.3
           ],
           "rawBrowserPaintMs": [
-            8.3,
-            7,
-            6.6
+            5.5,
+            5.9,
+            3.8
           ],
           "verifiedRowCount": 13,
           "verifiedFirstRowId": "region:NA",
@@ -1494,42 +1593,45 @@
         },
         "group_expand_level1": {
           "runs": 3,
-          "medianPaintMs": 14.4,
-          "p95PaintMs": 15.1,
-          "medianCommitMs": 5.7,
-          "p95CommitMs": 6,
+          "medianPaintMs": 18.1,
+          "p95PaintMs": 18.3,
+          "medianCommitMs": 11,
+          "p95CommitMs": 12.1,
           "medianRowModelMs": 0.1,
-          "medianCellEvalMs": 0.7,
-          "medianTableCoreMs": 0.8,
-          "p95TableCoreMs": 0.9,
-          "medianReactVirtualMs": 4.9,
-          "p95ReactVirtualMs": 5.5,
-          "medianBrowserPaintMs": 8.7,
-          "p95BrowserPaintMs": 9.4,
+          "medianCellEvalMs": 0.9,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
+          "medianTableCoreMs": 1,
+          "p95TableCoreMs": 1.3,
+          "medianReactVirtualMs": 9.7,
+          "p95ReactVirtualMs": 11.1,
+          "medianBrowserPaintMs": 6,
+          "p95BrowserPaintMs": 7.3,
           "rawPaintMs": [
-            10.2,
-            14.4,
-            15.1
+            18.3,
+            18.1,
+            13.5
           ],
           "rawCommitMs": [
-            6,
-            5.7,
-            5.7
+            11,
+            12.1,
+            8.5
           ],
           "rawTableCoreMs": [
-            0.5,
-            0.8,
-            0.9
+            1.3,
+            1,
+            0.7
           ],
           "rawReactVirtualMs": [
-            5.5,
-            4.9,
-            4.8
+            9.7,
+            11.1,
+            7.8
           ],
           "rawBrowserPaintMs": [
-            4.2,
-            8.7,
-            9.4
+            7.3,
+            6,
+            5
           ],
           "verifiedRowCount": 23,
           "verifiedFirstRowId": "region:NA",
@@ -1537,42 +1639,45 @@
         },
         "group_expand_level2": {
           "runs": 3,
-          "medianPaintMs": 15.8,
-          "p95PaintMs": 16.3,
-          "medianCommitMs": 3,
-          "p95CommitMs": 3.1,
+          "medianPaintMs": 15.2,
+          "p95PaintMs": 15.8,
+          "medianCommitMs": 4.1,
+          "p95CommitMs": 4.6,
           "medianRowModelMs": 0.1,
           "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
           "medianTableCoreMs": 0.1,
-          "p95TableCoreMs": 0.2,
-          "medianReactVirtualMs": 2.9,
-          "p95ReactVirtualMs": 3.1,
-          "medianBrowserPaintMs": 12.8,
-          "p95BrowserPaintMs": 13.2,
+          "p95TableCoreMs": 0.1,
+          "medianReactVirtualMs": 4,
+          "p95ReactVirtualMs": 4.5,
+          "medianBrowserPaintMs": 10.7,
+          "p95BrowserPaintMs": 11.8,
           "rawPaintMs": [
-            16.3,
+            15.8,
             15.2,
-            15.8
+            14.8
           ],
           "rawCommitMs": [
-            3.1,
-            3,
-            3
+            4,
+            4.6,
+            4.1
           ],
           "rawTableCoreMs": [
-            0,
             0.1,
-            0.2
+            0.1,
+            0.1
           ],
           "rawReactVirtualMs": [
-            3.1,
-            2.9,
-            2.8
+            3.9,
+            4.5,
+            4
           ],
           "rawBrowserPaintMs": [
-            13.2,
-            12.2,
-            12.8
+            11.8,
+            10.6,
+            10.7
           ],
           "verifiedRowCount": 275,
           "verifiedFirstRowId": "region:NA",
@@ -1580,47 +1685,447 @@
         },
         "group_collapse_level0": {
           "runs": 3,
-          "medianPaintMs": 14.5,
-          "p95PaintMs": 14.8,
-          "medianCommitMs": 2,
-          "p95CommitMs": 2.3,
+          "medianPaintMs": 12.6,
+          "p95PaintMs": 12.7,
+          "medianCommitMs": 2.3,
+          "p95CommitMs": 2.9,
           "medianRowModelMs": 0,
           "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0,
+          "medianFacetMs": 0,
           "medianTableCoreMs": 0,
-          "p95TableCoreMs": 0,
-          "medianReactVirtualMs": 2,
-          "p95ReactVirtualMs": 2.3,
-          "medianBrowserPaintMs": 12.8,
-          "p95BrowserPaintMs": 13,
+          "p95TableCoreMs": 0.2,
+          "medianReactVirtualMs": 2.1,
+          "p95ReactVirtualMs": 2.9,
+          "medianBrowserPaintMs": 10.3,
+          "p95BrowserPaintMs": 10.9,
           "rawPaintMs": [
-            14.5,
-            14.1,
-            14.8
+            12.7,
+            12.6,
+            11.1
           ],
           "rawCommitMs": [
-            1.5,
+            1.8,
             2.3,
-            2
+            2.9
           ],
           "rawTableCoreMs": [
             0,
-            0,
+            0.2,
             0
           ],
           "rawReactVirtualMs": [
-            1.5,
-            2.3,
-            2
+            1.8,
+            2.1,
+            2.9
           ],
           "rawBrowserPaintMs": [
-            13,
-            11.8,
-            12.8
+            10.9,
+            10.3,
+            8.2
           ],
           "verifiedRowCount": 5,
           "verifiedFirstRowId": "region:NA",
           "verifiedDomRows": 5
         }
+      }
+    },
+    "selection": {
+      "selection_select_all_100k": {
+        "runs": 3,
+        "medianPaintMs": 23.5,
+        "p95PaintMs": 23.6,
+        "medianCommitMs": 19.9,
+        "p95CommitMs": 20.8,
+        "medianRowModelMs": 0,
+        "medianCellEvalMs": 0,
+        "medianActionMs": 16.3,
+        "medianSelectionMs": 0.3,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 16.7,
+        "p95TableCoreMs": 17.6,
+        "medianReactVirtualMs": 3.2,
+        "p95ReactVirtualMs": 3.2,
+        "medianBrowserPaintMs": 2.8,
+        "p95BrowserPaintMs": 3.6,
+        "rawPaintMs": [
+          19.8,
+          23.6,
+          23.5
+        ],
+        "rawCommitMs": [
+          17.5,
+          20.8,
+          19.9
+        ],
+        "rawTableCoreMs": [
+          14.9,
+          17.6,
+          16.7
+        ],
+        "rawReactVirtualMs": [
+          2.6,
+          3.2,
+          3.2
+        ],
+        "rawBrowserPaintMs": [
+          2.3,
+          2.8,
+          3.6
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-0",
+        "verifiedDomRows": 26,
+        "verifiedSelectedCount": 100000,
+        "verifiedHeaderChecked": true,
+        "verifiedVisibleCheckedCount": 26
+      },
+      "selection_deselect_all_100k": {
+        "runs": 3,
+        "medianPaintMs": 13.6,
+        "p95PaintMs": 13.6,
+        "medianCommitMs": 2.4,
+        "p95CommitMs": 3.3,
+        "medianRowModelMs": 0,
+        "medianCellEvalMs": 0,
+        "medianActionMs": 0.1,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 0,
+        "medianTableCoreMs": 0.1,
+        "p95TableCoreMs": 0.1,
+        "medianReactVirtualMs": 2.4,
+        "p95ReactVirtualMs": 3.2,
+        "medianBrowserPaintMs": 10.3,
+        "p95BrowserPaintMs": 11.2,
+        "rawPaintMs": [
+          13.6,
+          13.6,
+          12.5
+        ],
+        "rawCommitMs": [
+          2.4,
+          3.3,
+          2.4
+        ],
+        "rawTableCoreMs": [
+          0.1,
+          0.1,
+          0
+        ],
+        "rawReactVirtualMs": [
+          2.3,
+          3.2,
+          2.4
+        ],
+        "rawBrowserPaintMs": [
+          11.2,
+          10.3,
+          10.1
+        ],
+        "verifiedRowCount": 100000,
+        "verifiedFirstRowId": "EMP-0",
+        "verifiedDomRows": 26,
+        "verifiedSelectedCount": 0,
+        "verifiedHeaderChecked": false,
+        "verifiedVisibleCheckedCount": 0
+      }
+    },
+    "colFilterFacet": {
+      "col_filter_facet_enable": {
+        "runs": 3,
+        "medianPaintMs": 43.3,
+        "p95PaintMs": 237.2,
+        "medianCommitMs": 37.4,
+        "p95CommitMs": 175.1,
+        "medianRowModelMs": 15.9,
+        "medianCellEvalMs": 0,
+        "medianActionMs": 0,
+        "medianSelectionMs": 0,
+        "medianFacetMs": 15.9,
+        "medianTableCoreMs": 31.8,
+        "p95TableCoreMs": 105.9,
+        "medianReactVirtualMs": 5.6,
+        "p95ReactVirtualMs": 69.2,
+        "medianBrowserPaintMs": 5.9,
+        "p95BrowserPaintMs": 62.1,
+        "rawPaintMs": [
+          41.7,
+          43.3,
+          237.2
+        ],
+        "rawCommitMs": [
+          36.5,
+          37.4,
+          175.1
+        ],
+        "rawTableCoreMs": [
+          31.4,
+          31.8,
+          105.9
+        ],
+        "rawReactVirtualMs": [
+          5.1,
+          5.6,
+          69.2
+        ],
+        "rawBrowserPaintMs": [
+          5.2,
+          5.9,
+          62.1
+        ],
+        "verifiedRowCount": 50200,
+        "verifiedFirstRowId": "EMP-0",
+        "verifiedDomRows": 26,
+        "verifiedDeptFacetCount": 8,
+        "verifiedDeptFacetChecksum": "Engineering 1=6146|Engineering 10=6303|Engineering 2=6361|Finance=6198|Operations=6344|Research=6279|Sales 1=6332|Sales 2=6237",
+        "verifiedSalaryFacetMinMax": "0..259998"
+      },
+      "col_filter_self_edit_typing": {
+        "total": {
+          "runs": 3,
+          "medianPaintMs": 136,
+          "p95PaintMs": 1303.7,
+          "medianCommitMs": 124.8,
+          "p95CommitMs": 1280.3,
+          "medianRowModelMs": 73.9,
+          "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0.2,
+          "medianFacetMs": 40.6,
+          "medianTableCoreMs": 114.7,
+          "p95TableCoreMs": 1245.3,
+          "medianReactVirtualMs": 10.1,
+          "p95ReactVirtualMs": 35,
+          "medianBrowserPaintMs": 13.2,
+          "p95BrowserPaintMs": 23.4,
+          "rawPaintMs": [
+            131.3,
+            136,
+            1303.7
+          ],
+          "rawCommitMs": [
+            118.1,
+            124.8,
+            1280.3
+          ],
+          "rawTableCoreMs": [
+            108.8,
+            114.7,
+            1245.3
+          ],
+          "rawReactVirtualMs": [
+            9.3,
+            10.1,
+            35
+          ],
+          "rawBrowserPaintMs": [
+            13.2,
+            11.2,
+            23.4
+          ]
+        },
+        "worstKeystroke": {
+          "runs": 3,
+          "medianPaintMs": 51,
+          "p95PaintMs": 1062.3,
+          "medianCommitMs": 43.8,
+          "p95CommitMs": 1049.2,
+          "medianRowModelMs": 24.8,
+          "medianCellEvalMs": 0,
+          "medianActionMs": 0,
+          "medianSelectionMs": 0.1,
+          "medianFacetMs": 16.4,
+          "medianTableCoreMs": 40.6,
+          "p95TableCoreMs": 1042.9,
+          "medianReactVirtualMs": 4.4,
+          "p95ReactVirtualMs": 6.3,
+          "medianBrowserPaintMs": 10,
+          "p95BrowserPaintMs": 13.1,
+          "rawPaintMs": [
+            51,
+            46.3,
+            1062.3
+          ],
+          "rawCommitMs": [
+            41,
+            43.8,
+            1049.2
+          ],
+          "rawTableCoreMs": [
+            36.6,
+            40.6,
+            1042.9
+          ],
+          "rawReactVirtualMs": [
+            4.4,
+            3.2,
+            6.3
+          ],
+          "rawBrowserPaintMs": [
+            10,
+            2.5,
+            13.1
+          ]
+        },
+        "perKeystroke": [
+          {
+            "keystroke": 1,
+            "char": "e",
+            "prefix": "e",
+            "matchedRows": 50200,
+            "firstRowId": "EMP-0",
+            "renderedDomRows": 26,
+            "deptFacetCount": 8,
+            "deptFacetChecksum": "Engineering 1=6146|Engineering 10=6303|Engineering 2=6361|Finance=6198|Operations=6344|Research=6279|Sales 1=6332|Sales 2=6237",
+            "salaryFacetMinMax": "0..259998",
+            "runs": 3,
+            "medianPaintMs": 46.3,
+            "p95PaintMs": 192.5,
+            "medianCommitMs": 43.8,
+            "p95CommitMs": 184.2,
+            "medianRowModelMs": 24.2,
+            "medianCellEvalMs": 0,
+            "medianActionMs": 0,
+            "medianSelectionMs": 0.2,
+            "medianFacetMs": 16.4,
+            "medianTableCoreMs": 40.6,
+            "p95TableCoreMs": 158.2,
+            "medianReactVirtualMs": 3.2,
+            "p95ReactVirtualMs": 26,
+            "medianBrowserPaintMs": 2.5,
+            "p95BrowserPaintMs": 8.3,
+            "rawPaintMs": [
+              44.3,
+              46.3,
+              192.5
+            ],
+            "rawCommitMs": [
+              42.6,
+              43.8,
+              184.2
+            ],
+            "rawTableCoreMs": [
+              39.8,
+              40.6,
+              158.2
+            ],
+            "rawReactVirtualMs": [
+              2.8,
+              3.2,
+              26
+            ],
+            "rawBrowserPaintMs": [
+              1.7,
+              2.5,
+              8.3
+            ]
+          },
+          {
+            "keystroke": 2,
+            "char": "n",
+            "prefix": "en",
+            "matchedRows": 18810,
+            "firstRowId": "EMP-0",
+            "renderedDomRows": 26,
+            "deptFacetCount": 8,
+            "deptFacetChecksum": "Engineering 1=6146|Engineering 10=6303|Engineering 2=6361|Finance=6198|Operations=6344|Research=6279|Sales 1=6332|Sales 2=6237",
+            "salaryFacetMinMax": "0..259997",
+            "runs": 3,
+            "medianPaintMs": 51,
+            "p95PaintMs": 1062.3,
+            "medianCommitMs": 41,
+            "p95CommitMs": 1049.2,
+            "medianRowModelMs": 24.8,
+            "medianCellEvalMs": 0,
+            "medianActionMs": 0,
+            "medianSelectionMs": 0,
+            "medianFacetMs": 11.9,
+            "medianTableCoreMs": 36.6,
+            "p95TableCoreMs": 1042.9,
+            "medianReactVirtualMs": 4.4,
+            "p95ReactVirtualMs": 6.3,
+            "medianBrowserPaintMs": 10,
+            "p95BrowserPaintMs": 13.1,
+            "rawPaintMs": [
+              51,
+              45.2,
+              1062.3
+            ],
+            "rawCommitMs": [
+              41,
+              38.3,
+              1049.2
+            ],
+            "rawTableCoreMs": [
+              36.6,
+              34,
+              1042.9
+            ],
+            "rawReactVirtualMs": [
+              4.4,
+              4.3,
+              6.3
+            ],
+            "rawBrowserPaintMs": [
+              10,
+              6.9,
+              13.1
+            ]
+          },
+          {
+            "keystroke": 3,
+            "char": "g",
+            "prefix": "eng",
+            "matchedRows": 18810,
+            "firstRowId": "EMP-0",
+            "renderedDomRows": 26,
+            "deptFacetCount": 8,
+            "deptFacetChecksum": "Engineering 1=6146|Engineering 10=6303|Engineering 2=6361|Finance=6198|Operations=6344|Research=6279|Sales 1=6332|Sales 2=6237",
+            "salaryFacetMinMax": "0..259997",
+            "runs": 3,
+            "medianPaintMs": 44.5,
+            "p95PaintMs": 48.9,
+            "medianCommitMs": 42.7,
+            "p95CommitMs": 46.9,
+            "medianRowModelMs": 27.8,
+            "medianCellEvalMs": 0,
+            "medianActionMs": 0,
+            "medianSelectionMs": 0,
+            "medianFacetMs": 12.3,
+            "medianTableCoreMs": 40.1,
+            "p95TableCoreMs": 44.2,
+            "medianReactVirtualMs": 2.6,
+            "p95ReactVirtualMs": 2.7,
+            "medianBrowserPaintMs": 1.8,
+            "p95BrowserPaintMs": 2,
+            "rawPaintMs": [
+              36,
+              44.5,
+              48.9
+            ],
+            "rawCommitMs": [
+              34.5,
+              42.7,
+              46.9
+            ],
+            "rawTableCoreMs": [
+              32.4,
+              40.1,
+              44.2
+            ],
+            "rawReactVirtualMs": [
+              2.1,
+              2.6,
+              2.7
+            ],
+            "rawBrowserPaintMs": [
+              1.5,
+              1.8,
+              2
+            ]
+          }
+        ]
       }
     }
   }
