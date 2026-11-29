@@ -42,9 +42,9 @@
 - [x] **PR-7b (`cell-selection` + `cell-spanning` in `@tanstack/table-core/spreadsheet` — `+0 B` root)**:
   - `cellSelectionFeature.utils.ts`: Fixed Page 2+ merged-cell arrow navigation (`fromRowIndex = rows[rowIndex]!.getDisplayIndex()` instead of page-local `rowIndex`).
   - `cellSpanningFeature.ts` & `.utils.ts`: Guarded partial controlled `rowPinning`/`columnPinning`, added `defaultColumn` & gated `expanded`/`getIsRowExpanded` to `getCellSpanIndex.memoDeps`, and `Math.floor(requested)` in `spanColumns`.
-- [ ] **PR-8a (`row-expanding` & `row-pagination` edge hardening & perf)**:
-  - `createExpandedRowModel.ts` & `rowExpandingFeature.utils.ts`: Respect `options.getIsRowExpanded` when `expanded: {}`, hoist `expanded` in `expandRows`, fix `getExpandedDepth` for custom IDs, add cycle guard / `parentId === ""` safety in parent walks, lazy `rowsById`.
-  - `createPaginatedRowModel.ts` & `rowPaginationFeature.utils.ts`: Clamp negative `pageIndex`, guard `pageSize <= 0` / `NaN` / `Infinity` / float `pageCount` `RangeError`, avoid 100k `Set` allocation on unpaginated fast path.
+- [x] **PR-8a (`row-expanding` & `row-pagination` edge hardening & perf — `95fd31cf`)**:
+  - `createExpandedRowModel.ts` & `rowExpandingFeature.utils.ts`: Honored `options.getIsRowExpanded` across `createExpandedRowModel`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, and `table_getExpandedDepth`; hoisted recursion + `hasOwnCacheKey` fast path; fixed `table_getExpandedDepth` for custom dotted/UUID IDs & stale IDs; added `parentId !== undefined` empty-string safety + lazy-`Set` cycle guard in `row_getIsAllParentsExpanded`.
+  - `createPaginatedRowModel.ts` & `rowPaginationFeature.utils.ts`: Gated `getIsRowExpanded` in `memoDeps`; guarded invalid `pageIndex`/`pageSize` (`NaN`, `< 0`, `<= 0`) -> `[]` & `0` pages; `table_setPageSize` preserves `old` identity on `NaN` & guards non-finite/overflow `old` state; `table_getPageOptions` guards `Infinity`/`NaN`/negative/float `RangeError`; lazy `flatRows` reusing `prePaginatedRowModel.flatRows` and skipping 100k `Set` on flat pages.
 - [ ] **PR-8b (`filterFns`, `column-resizing`, `constructTable` boundary hardening)**:
   - `filterFns.ts`: Fix `between([null, 10])`, non-iterable range / `Symbol` crashes.
   - `columnResizingFeature.utils.ts` & `constructTable.ts`: Fix shared mutable `newColumnSizing` updater race and `try/finally` around `syncExternal`.

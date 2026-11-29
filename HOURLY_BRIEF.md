@@ -1,11 +1,11 @@
 # Milestone Brief — 1,000,000-Row Virtualized Scrolling Overhaul (`main` vs `3036e5e8`): `-98% ~ -99.7%` Scroll Heap Leak & `4.9×–13.5×` Faster Core (`2026-11-29 07:48 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.43 kB / 30 kB`（余量 `570 B`）**、`constructTable` **`6.00 kB / 6 kB`**，全仓 **71/71 Vitest `1,548/1,548` 通过（0 个 `expected fail`）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.75 kB / 30 kB`（余量 `250 B`）**、`constructTable` **`6.00 kB / 6 kB`**，全仓 **71/71 Vitest `1,560/1,560` 通过（0 个 `expected fail`）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
-**Workflow**: 15-min quiet heartbeat (`task-2561`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+**Workflow**: 15-min quiet heartbeat (`task-3150`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 30 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 34 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -48,13 +48,15 @@
 29. `157617a6` — **1M-Row Scroll Features (`APPROVE`)**: `perf(table-core): bound visible/pinned cell caches and avoid eager _valuesCache materialization` — moved `getVisibleCells` / `getVisibleCellsByColumnId` / `getCenterVisibleCells` / `getStartVisibleCells` / `getEndVisibleCells` to bounded 2-gen cache, added table-level `visibleCellsPlanCache`, and updated filtering/grouping/aggregation readers to `getOwnValuesCache` so unvisited rows never materialize caches.
 30. `3036e5e8` — **1M-Row Scroll Test Suite (`APPROVE`)**: `test(table-core): add 1M-row virtualized scroll memory and cache invariant suite` (17/17 tests covering lazy `CoreRowModel`, prototype `_valuesCache` overrides & invalidation, 5,000-row scroll eviction & clean reconstruction, cold-row `getStartVisibleCells`/`getEndVisibleCells` memo stability, overridden `table.getRowId`, stale held `cell.getValue()`, and cold static `row_getAllCells` isolation).
 31. `e574199d` — `docs(lab)`: Recorded real Chromium CDP & Node `--expose-gc` 1,000,000-row virtualized scroll before/after results (`results-scroll1m-{main,ai-lab}.json`).
-32. **PR-7b (`cell-selection` + `cell-spanning` in `@tanstack/table-core/spreadsheet`, `+0 B` root, `APPROVE`)**: Fixed Page 2+ merged-cell keyboard arrow navigation (`fromRowIndex` display index vs page-local `rowIndex`), partial controlled `rowPinning`/`columnPinning` crashes, fractional `spanColumns` hidden-cell corruption (`Math.floor`), and `defaultColumn` + gated `expanded`/`getIsRowExpanded` `memoDeps` on `getCellSpanIndex` (`71/71 Vitest 1,555/1,555`, `29.43 kB / 30 kB`, `constructTable 6.00 kB / 6 kB`).
+32. `1d9a2825` — **PR-7b (`cell-selection` + `cell-spanning` in `@tanstack/table-core/spreadsheet`, `+0 B` root, `APPROVE`)**: Fixed Page 2+ merged-cell keyboard arrow navigation (`fromRowIndex` display index vs page-local `rowIndex`), partial controlled `rowPinning`/`columnPinning` crashes, fractional `spanColumns` hidden-cell corruption (`Math.floor`), and `defaultColumn` + gated `expanded`/`getIsRowExpanded` `memoDeps` on `getCellSpanIndex` (`71/71 Vitest 1,555/1,555`, `29.43 kB / 30 kB`, `constructTable 6.00 kB / 6 kB`).
+33. `dd431845` — `docs(lab)`: Synced `ROADMAP.md` and `HOURLY_BRIEF.md` with landed PR-7b.
+34. `95fd31cf` — **PR-8a (`row-expanding` + `row-pagination`, `APPROVE`)**: Honored `options.getIsRowExpanded` across `createExpandedRowModel`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, `table_getExpandedDepth`, and `createPaginatedRowModel`; fixed custom dotted/UUID & stale IDs in `table_getExpandedDepth`, empty-string `parentId` + cycle guard in `row_getIsAllParentsExpanded`, `NaN`/non-finite/overflow guards in `table_setPageIndex`/`table_setPageSize`/`table_getPageOptions`/`table_getPageCount`, and lazy `flatRows` / zero `Set` allocation on flat pages (`71/71 Vitest 1,560/1,560`, `29.75 kB / 30 kB`, `constructTable 6.00 kB / 6 kB`).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **71/71 `@tanstack/table-core` Vitest files passed** — **`1,555/1,555` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + 7 PR-7b spreadsheet regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS.
-- **`size-limit` (minified + brotli-11, `HEAD` `3036e5e8`)**:
-  - `@tanstack/table-core (everything)`: **`29.43 kB / 30 kB`** (`570 B` headroom)
+- **Tests**: **71/71 `@tanstack/table-core` Vitest files passed** — **`1,560/1,560` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + 7 PR-7b spreadsheet regression tests + PR-8a expanding/pagination edge suite); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS.
+- **`size-limit` (minified + brotli-11, `HEAD` `95fd31cf`)**:
+  - `@tanstack/table-core (everything)`: **`29.75 kB / 30 kB`** (`250 B` headroom)
   - `constructTable (core features only)`: **`6.00 kB / 6 kB`** (`PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
@@ -231,9 +233,8 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步安排（严守 `30 kB` 根包硬线，当前余量 `1.34 kB`）
-- **已完成**：PR-1 / PR-2 / PR-2b / PR-3a / PR-3b / PR-4 / PR-4b / PR-5 / PR-6 / PR-7a + 6 场景 100k 真实浏览器全量同窗口 E2E 闭环（21/21 `Parity: OK`、`1,531/1,531` 全绿、`0 expected fail`）。
-- **下一批聚焦真实用户边界与缺陷（小步快提，每次 3–5 文件）**：
-  1. **PR-7b（`cell-selection` + `cell-spanning` —— 位于 `./spreadsheet` 子路径，根包 `+0 B`！）**：修复第 2+ 页合并单元格键盘方向键导航错位（`fromRowIndex` vs 页内 `rowIndex`）、受控局部 `rowPinning`/`columnPinning` 防御、`getCellSpanIndex` `memoDeps`（`expanded`/`getIsRowExpanded`/`defaultColumn`）与 `spanColumns` 非整数 `Math.floor` 保护；
-  2. **PR-8a（`row-expanding` + `row-pagination` 树展开与分页真实边界与 100k 加速）**：`expanded: {}` 尊重 `getIsRowExpanded`、自定义 ID `getExpandedDepth`、父链环路 / `parentId === ""` 保护、负 `pageIndex` / 非法 `pageSize`/`pageCount` 防 `RangeError`、未分页路径避免 100k `Set` 分配；
-  3. **PR-8b + PR-9**：`filterFns`/`columnResizing`/`constructTable` 边界防御与 TypeScript `DeepKeys` / 类型回归套件。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线，当前根包余量 `250 B`）
+- **已完成**：PR-1 / PR-2 / PR-2b / PR-3a / PR-3b / PR-4 / PR-4b / PR-5 / PR-6 / PR-7a / **1M-Row Scroll Overhaul** / PR-7b / **PR-8a** + 100k 6 场景 & 1M 滚动真实浏览器全量同窗口 E2E 闭环（`71/71` Vitest `1,560/1,560` 全绿、`0 expected fail`）。
+- **剩余收尾候选（一轮一个，小步快提，每次 3–5 文件）**：
+  1. **PR-8b（`filterFns` + `column-resizing` + `constructTable` 边界防御）**：修复 `between([null, 10])`、非可迭代区间 / `Symbol` 异常、`columnResizing` 共享可变 `newColumnSizing` updater 竞态、`constructTable` `syncExternal` `try/finally`（注意 `constructTable` 预算余量 `0 B`、根包 `250 B`）；
+  2. **PR-9（TypeScript `DeepKeys` + 内部类型去 `@ts-ignore` + `featureStubs` + 类型回归套件 — `+0 B` 运行时体积！）**：收紧 `DeepKeys<T>` 排除内建对象、清理内部 `@ts-ignore` 槽位与 `expectTypeOf` 回归测试。
