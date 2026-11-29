@@ -184,7 +184,7 @@ function getPaintChannel(): MessageChannel {
 }
 
 function parseQueryConfig(): {
-  mode: 'default' | 'scroll1m' | 'pin1m' | 'select1m' | 'sort1m'
+  mode: 'default' | 'scroll1m' | 'pin1m' | 'select1m' | 'sort1m' | 'filter1m'
   rowCount: number
   seed: number
   deferMount: boolean
@@ -200,17 +200,27 @@ function parseQueryConfig(): {
           ? 'select1m'
           : rawMode === 'sort1m'
             ? 'sort1m'
-            : 'default'
+            : rawMode === 'filter1m'
+              ? 'filter1m'
+              : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
   const defaultRows = mode === 'default' ? 100_000 : 1_000_000
   const defaultSeed =
-    mode === 'pin1m' || mode === 'select1m' || mode === 'sort1m' ? 42 : 20260401
+    mode === 'pin1m' ||
+    mode === 'select1m' ||
+    mode === 'sort1m' ||
+    mode === 'filter1m'
+      ? 42
+      : 20260401
   const deferParam = params.get('deferMount')
   const deferMount =
     deferParam !== null
       ? deferParam === '1'
-      : mode === 'pin1m' || mode === 'select1m' || mode === 'sort1m'
+      : mode === 'pin1m' ||
+        mode === 'select1m' ||
+        mode === 'sort1m' ||
+        mode === 'filter1m'
   return {
     mode,
     rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : defaultRows,
@@ -861,6 +871,17 @@ const scroll1mFeatures = {
   },
 }
 
+const filter1mFeatures = {
+  ...scroll1mFeatures,
+  columnFilteringFeature,
+  globalFilteringFeature,
+  filteredRowModel: createFilteredRowModel(),
+  filterFns: {
+    includesString: filterFn_includesString,
+    inNumberRange: filterFn_inNumberRange,
+  },
+}
+
 const scroll1mColumnHelper = createColumnHelper<
   typeof scroll1mFeatures,
   Scroll1mRow
@@ -938,11 +959,13 @@ function Scroll1mTable({
   enableRowPinningControls = false,
   enableRowSelectionControls = false,
   enableRowSortingControls = false,
+  enableFilteringControls = false,
 }: {
   data: ReadonlyArray<Scroll1mRow>
   enableRowPinningControls?: boolean
   enableRowSelectionControls?: boolean
   enableRowSortingControls?: boolean
+  enableFilteringControls?: boolean
 }) {
   const columns = useMemo(() => {
     const baseCols = [
@@ -1159,7 +1182,8 @@ function Scroll1mTable({
   const hasInteractiveControls =
     enableRowPinningControls ||
     enableRowSelectionControls ||
-    enableRowSortingControls
+    enableRowSortingControls ||
+    enableFilteringControls
 
   useEffect(() => {
     if (!hasInteractiveControls) return
@@ -1188,7 +1212,9 @@ function Scroll1mTable({
   const tUseTable0 = performance.now()
   const table = useTable(
     {
-      features: scroll1mFeatures,
+      features: enableFilteringControls
+        ? (filter1mFeatures as unknown as typeof scroll1mFeatures)
+        : scroll1mFeatures,
       columns,
       data,
       initialState: {
@@ -1274,6 +1300,62 @@ function Scroll1mTable({
       delete w.__sort1mInspect
     }
   }, [enableRowSortingControls, table])
+
+  const filterTable = table as unknown as {
+    setColumnFilters: (
+      filters: Array<{ id: string; value: unknown }>,
+    ) => void
+    resetColumnFilters: (defaultState?: boolean) => void
+    setGlobalFilter: (val: string) => void
+    getFilteredRowModel: () => {
+      rows: ReadonlyArray<unknown>
+      flatRows: unknown
+      rowsById: unknown
+    }
+    state: {
+      columnFilters?: Array<{ id: string; value: unknown }>
+      globalFilter?: string
+    }
+  }
+
+  useEffect(() => {
+    if (!enableFilteringControls) return
+    const w = window as unknown as {
+      __filter1mInspect?: () => {
+        flatRowsLazy: boolean
+        rowsByIdLazy: boolean
+        filteredFlatRowsLazy: boolean
+        filteredRowsByIdLazy: boolean
+        columnFiltersJson: string
+        globalFilter: string
+      }
+    }
+    w.__filter1mInspect = () => {
+      const core = table.getCoreRowModel()
+      const filtered = filterTable.getFilteredRowModel()
+      return {
+        flatRowsLazy:
+          typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get ===
+          'function',
+        rowsByIdLazy:
+          typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get ===
+          'function',
+        filteredFlatRowsLazy:
+          typeof Object.getOwnPropertyDescriptor(filtered, 'flatRows')?.get ===
+          'function',
+        filteredRowsByIdLazy:
+          typeof Object.getOwnPropertyDescriptor(filtered, 'rowsById')?.get ===
+          'function',
+        columnFiltersJson: JSON.stringify(
+          filterTable.state.columnFilters ?? [],
+        ),
+        globalFilter: String(filterTable.state.globalFilter ?? ''),
+      }
+    }
+    return () => {
+      delete w.__filter1mInspect
+    }
+  }, [enableFilteringControls, table, filterTable])
 
   let topRows: ReturnType<typeof table.getTopRows> = []
   let bottomRows: ReturnType<typeof table.getBottomRows> = []
@@ -1432,6 +1514,46 @@ function Scroll1mTable({
     p.tableCoreMs += dt
   }, [table])
 
+  const runFilterAction = useCallback((fn: () => void) => {
+    const p = ensureScrollPerf()
+    const t0 = performance.now()
+    fn()
+    const dt = performance.now() - t0
+    p.actionMs += dt
+    p.tableCoreMs += dt
+  }, [])
+
+  const handleFilterDeptEng = useCallback(() => {
+    runFilterAction(() =>
+      filterTable.setColumnFilters([{ id: 'dept', value: 'eng' }]),
+    )
+  }, [filterTable, runFilterAction])
+
+  const handleFilterDeptAndSalary = useCallback(() => {
+    runFilterAction(() =>
+      filterTable.setColumnFilters([
+        { id: 'dept', value: 'eng' },
+        { id: 'salary', value: [120000, 180000] },
+      ]),
+    )
+  }, [filterTable, runFilterAction])
+
+  const handleClearColFilters = useCallback(() => {
+    runFilterAction(() => filterTable.resetColumnFilters(true))
+  }, [filterTable, runFilterAction])
+
+  const handleGlobalAli = useCallback(() => {
+    runFilterAction(() => filterTable.setGlobalFilter('ali'))
+  }, [filterTable, runFilterAction])
+
+  const handleGlobalAliceC = useCallback(() => {
+    runFilterAction(() => filterTable.setGlobalFilter('alice c'))
+  }, [filterTable, runFilterAction])
+
+  const handleClearGlobal = useCallback(() => {
+    runFilterAction(() => filterTable.setGlobalFilter(''))
+  }, [filterTable, runFilterAction])
+
   const pinnedTopIds = enableRowPinningControls
     ? topRows.map((r) => r.id).join(',')
     : ''
@@ -1441,6 +1563,12 @@ function Scroll1mTable({
   const sort1mStateJson = enableRowSortingControls
     ? JSON.stringify(table.state.sorting ?? [])
     : '[]'
+  const filter1mStateJson = enableFilteringControls
+    ? JSON.stringify({
+        c: filterTable.state.columnFilters ?? [],
+        g: filterTable.state.globalFilter ?? '',
+      })
+    : '{}'
   let select1mAllState = 'none'
   if (enableRowSelectionControls) {
     const tSel0 = performance.now()
@@ -1468,7 +1596,9 @@ function Scroll1mTable({
             ? 'select1m-ready'
             : enableRowSortingControls
               ? 'sort1m-ready'
-              : 'scroll1m-ready'
+              : enableFilteringControls
+                ? 'filter1m-ready'
+                : 'scroll1m-ready'
       }
     >
       {enableRowPinningControls ? (
@@ -1523,6 +1653,56 @@ function Scroll1mTable({
           <span>
             Sort State:{' '}
             <strong data-testid="sort1m-state">{sort1mStateJson}</strong>
+          </span>
+        </div>
+      ) : null}
+      {enableFilteringControls ? (
+        <div className="toolbar">
+          <button
+            type="button"
+            data-testid="filter1m-dept-eng"
+            onClick={handleFilterDeptEng}
+          >
+            Dept: eng
+          </button>
+          <button
+            type="button"
+            data-testid="filter1m-dept-salary"
+            onClick={handleFilterDeptAndSalary}
+          >
+            Dept+Salary
+          </button>
+          <button
+            type="button"
+            data-testid="filter1m-clear-col"
+            onClick={handleClearColFilters}
+          >
+            Clear Col
+          </button>
+          <button
+            type="button"
+            data-testid="filter1m-global-ali"
+            onClick={handleGlobalAli}
+          >
+            Global: ali
+          </button>
+          <button
+            type="button"
+            data-testid="filter1m-global-alice-c"
+            onClick={handleGlobalAliceC}
+          >
+            Global: alice c
+          </button>
+          <button
+            type="button"
+            data-testid="filter1m-clear-global"
+            onClick={handleClearGlobal}
+          >
+            Clear Global
+          </button>
+          <span>
+            Filter State:{' '}
+            <strong data-testid="filter1m-state">{filter1mStateJson}</strong>
           </span>
         </div>
       ) : null}
@@ -1798,6 +1978,7 @@ function Scroll1mBenchmarkRoot({
   enableRowPinningControls = false,
   enableRowSelectionControls = false,
   enableRowSortingControls = false,
+  enableFilteringControls = false,
 }: {
   rowCount: number
   seed: number
@@ -1805,6 +1986,7 @@ function Scroll1mBenchmarkRoot({
   enableRowPinningControls?: boolean
   enableRowSelectionControls?: boolean
   enableRowSortingControls?: boolean
+  enableFilteringControls?: boolean
 }) {
   const data = useMemo(
     () => generateScroll1mDataset(rowCount, seed),
@@ -1874,6 +2056,7 @@ function Scroll1mBenchmarkRoot({
       enableRowPinningControls={enableRowPinningControls}
       enableRowSelectionControls={enableRowSelectionControls}
       enableRowSortingControls={enableRowSortingControls}
+      enableFilteringControls={enableFilteringControls}
     />
   )
 }
@@ -1888,7 +2071,8 @@ export function App() {
     mode === 'scroll1m' ||
     mode === 'pin1m' ||
     mode === 'select1m' ||
-    mode === 'sort1m'
+    mode === 'sort1m' ||
+    mode === 'filter1m'
   ) {
     return (
       <Scroll1mBenchmarkRoot
@@ -1898,6 +2082,7 @@ export function App() {
         enableRowPinningControls={mode === 'pin1m'}
         enableRowSelectionControls={mode === 'select1m'}
         enableRowSortingControls={mode === 'sort1m'}
+        enableFilteringControls={mode === 'filter1m'}
       />
     )
   }

@@ -83,6 +83,7 @@ const ALL_SCENARIOS = [
   'pin1m',
   'select1m',
   'sort1m',
+  'filter1m',
 ]
 
 const SCENARIO_ALIASES = {
@@ -127,6 +128,10 @@ const SCENARIO_ALIASES = {
   sort_1m: ['sort1m'],
   'sort-1m': ['sort1m'],
   rowsort1m: ['sort1m'],
+  filter1m: ['filter1m'],
+  filter_1m: ['filter1m'],
+  'filter-1m': ['filter1m'],
+  search1m: ['filter1m'],
 }
 
 // ---------------------------------------------------------------------------
@@ -271,12 +276,17 @@ function parseArgs(argv) {
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('select1m')
   const onlySort1m =
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('sort1m')
-  if (onlyScroll1m || onlyPin1m || onlySelect1m || onlySort1m) {
+  const onlyFilter1m =
+    opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('filter1m')
+  if (onlyScroll1m || onlyPin1m || onlySelect1m || onlySort1m || onlyFilter1m) {
     if (!opts.rowsExplicit) opts.rows = 1_000_000
     if (!opts.runsExplicit) opts.runs = 1
     if (!opts.warmupExplicit) opts.warmup = 0
   }
-  if ((onlyPin1m || onlySelect1m || onlySort1m) && !opts.seedExplicit) {
+  if (
+    (onlyPin1m || onlySelect1m || onlySort1m || onlyFilter1m) &&
+    !opts.seedExplicit
+  ) {
     opts.seed = 42
   }
 
@@ -3146,6 +3156,294 @@ function aggregateSort1mRuns(runs) {
 }
 
 // ---------------------------------------------------------------------------
+// 1,000,000-Row Column Filtering + Global Search Scenario (--only=filter1m)
+// ---------------------------------------------------------------------------
+
+async function readFilter1mParitySnapshot(page, name) {
+  return page.evaluate((cpName) => {
+    const inspect = window.__filter1mInspect?.() ?? {
+      flatRowsLazy: false,
+      rowsByIdLazy: false,
+      filteredFlatRowsLazy: false,
+      filteredRowsByIdLazy: false,
+      columnFiltersJson: '[]',
+      globalFilter: '',
+    }
+    return {
+      name: cpName,
+      rowCount: Number(
+        document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+      ),
+      columnFiltersJson: inspect.columnFiltersJson,
+      globalFilter: inspect.globalFilter,
+      flatRowsLazy: inspect.flatRowsLazy,
+      rowsByIdLazy: inspect.rowsByIdLazy,
+      filteredFlatRowsLazy: inspect.filteredFlatRowsLazy,
+      filteredRowsByIdLazy: inspect.filteredRowsByIdLazy,
+      firstVisibleRowId:
+        document.querySelector('[data-testid="first-visible-row-id"]')
+          ?.textContent ?? '',
+      lastVisibleRowId:
+        document.querySelector('[data-testid="last-visible-row-id"]')
+          ?.textContent ?? '',
+      cellChecksum:
+        document.querySelector('[data-testid="cell-checksum"]')?.textContent ??
+        '',
+    }
+  }, name)
+}
+
+async function runFilter1mScenario(page, baseUrl, opts) {
+  const filterRows = opts.rowsExplicit ? opts.rows : 1_000_000
+  const filterUrl = `${baseUrl}/?mode=filter1m&rows=${filterRows}&seed=${opts.seed}&deferMount=1`
+
+  let cdp = null
+  try {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+    await cdp.send('HeapProfiler.enable')
+
+    await page.goto(filterUrl, { waitUntil: 'domcontentloaded' })
+    await page
+      .getByTestId('data-ready')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+
+    const dataOnlyHeap = await sampleCdpHeap(cdp)
+
+    await page.getByTestId('mount-table-btn').click()
+    await page
+      .getByTestId('scroll-container')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+    await page.waitForFunction(
+      (expectedRows) => {
+        const rc = Number(
+          document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+        )
+        const vis = Number(
+          document.querySelector('[data-testid="visible-row-count"]')
+            ?.textContent ?? 0,
+        )
+        const p = window.__scrollPerf
+        return (
+          rc === expectedRows &&
+          vis > 0 &&
+          vis < 60 &&
+          p &&
+          p.mountStart > 0 &&
+          p.mountCommitEnd >= p.mountStart &&
+          p.mountPaintEnd >= p.mountCommitEnd &&
+          p.paintSeq === p.commitSeq
+        )
+      },
+      filterRows,
+      { timeout: 120_000 },
+    )
+
+    const mountMarks = await page.evaluate(() => {
+      const p = window.__scrollPerf
+      const commitMs = Math.max(0, p.mountCommitEnd - p.mountStart)
+      const paintMs = Math.max(0, p.mountPaintEnd - p.mountStart)
+      const tableCoreMs = p.mountTableCoreMs
+      const r2 = (n) => Math.round(n * 100) / 100
+      return {
+        commitMs: r2(commitMs),
+        inputToPaintMs: r2(paintMs),
+        tableCoreMs: r2(tableCoreMs),
+        reactVirtualMs: r2(Math.max(0, commitMs - tableCoreMs)),
+        browserPaintMs: r2(Math.max(0, paintMs - commitMs)),
+      }
+    })
+
+    const parityCheckpoints = []
+    parityCheckpoints.push(await readFilter1mParitySnapshot(page, 'mount'))
+    const afterMountHeap = await sampleCdpHeap(cdp)
+
+    const clickFilterAndWait = async (btnTestId, prevStateJson) => {
+      return measurePinClick(page, btnTestId, async () => {
+        await page.waitForFunction(
+          (prev) => {
+            const st =
+              document.querySelector('[data-testid="filter1m-state"]')
+                ?.textContent ?? '{}'
+            return st !== prev
+          },
+          prevStateJson,
+          { timeout: 180_000 },
+        )
+      })
+    }
+
+    const readFilterStateJson = () =>
+      page.evaluate(
+        () =>
+          document.querySelector('[data-testid="filter1m-state"]')
+            ?.textContent ?? '{}',
+      )
+
+    // Step 1 — Column Filter: dept includes "eng" (auto -> includesString)
+    let prevState = await readFilterStateJson()
+    const step1ColDeptEng = await clickFilterAndWait(
+      'filter1m-dept-eng',
+      prevState,
+    )
+    const cp1 = await readFilter1mParitySnapshot(page, 'col_dept_eng')
+    parityCheckpoints.push(cp1)
+    const afterColDeptHeap = await sampleCdpHeap(cdp)
+
+    // Step 2 — Multi-Column Filter: dept "eng" + salary [120000, 180000]
+    prevState = await readFilterStateJson()
+    const step2ColDeptSalary = await clickFilterAndWait(
+      'filter1m-dept-salary',
+      prevState,
+    )
+    const cp2 = await readFilter1mParitySnapshot(page, 'col_dept_salary')
+    parityCheckpoints.push(cp2)
+
+    // Step 3 — Clear Column Filters
+    prevState = await readFilterStateJson()
+    const step3ClearCol = await clickFilterAndWait(
+      'filter1m-clear-col',
+      prevState,
+    )
+    const cp3 = await readFilter1mParitySnapshot(page, 'after_clear_col')
+    parityCheckpoints.push(cp3)
+    const afterClearColHeap = await sampleCdpHeap(cdp)
+
+    // Step 4 — Global Search Cold: "ali" across all 15 columns × 1,000,000 rows
+    prevState = await readFilterStateJson()
+    const step4GlobalAli = await clickFilterAndWait(
+      'filter1m-global-ali',
+      prevState,
+    )
+    const cp4 = await readFilter1mParitySnapshot(page, 'global_ali')
+    parityCheckpoints.push(cp4)
+    const afterGlobalAliHeap = await sampleCdpHeap(cdp)
+
+    // Step 5 — Global Search Monotonic Narrowing: "alice c"
+    prevState = await readFilterStateJson()
+    const step5GlobalAliceC = await clickFilterAndWait(
+      'filter1m-global-alice-c',
+      prevState,
+    )
+    const cp5 = await readFilter1mParitySnapshot(page, 'global_alice_c')
+    parityCheckpoints.push(cp5)
+
+    // Step 6 — Clear Global Search (measures permanent retained heap)
+    prevState = await readFilterStateJson()
+    const step6ClearGlobal = await clickFilterAndWait(
+      'filter1m-clear-global',
+      prevState,
+    )
+    const cp6 = await readFilter1mParitySnapshot(page, 'after_clear_global')
+    parityCheckpoints.push(cp6)
+    const afterClearGlobalHeap = await sampleCdpHeap(cdp)
+
+    const allHeapSamples = [
+      dataOnlyHeap,
+      afterMountHeap,
+      afterColDeptHeap,
+      afterClearColHeap,
+      afterGlobalAliHeap,
+      afterClearGlobalHeap,
+    ]
+    const peakHeapBeforeGcMb = round2(
+      Math.max(...allHeapSamples.map((h) => h.beforeGcMB)),
+    )
+
+    return {
+      rows: filterRows,
+      rowHeightPx: SCROLL1M_ROW_HEIGHT,
+      mount: mountMarks,
+      heap: {
+        dataOnlyHeapMb: dataOnlyHeap.usedMB,
+        afterMountHeapMb: afterMountHeap.usedMB,
+        mountHeapDeltaMb: round2(afterMountHeap.usedMB - dataOnlyHeap.usedMB),
+        afterColDeptHeapMb: afterColDeptHeap.usedMB,
+        colDeptHeapDeltaMb: round2(
+          afterColDeptHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterClearColHeapMb: afterClearColHeap.usedMB,
+        clearColRetainedDeltaMb: round2(
+          afterClearColHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterGlobalAliHeapMb: afterGlobalAliHeap.usedMB,
+        globalAliHeapDeltaMb: round2(
+          afterGlobalAliHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterClearGlobalHeapMb: afterClearGlobalHeap.usedMB,
+        clearGlobalRetainedDeltaMb: round2(
+          afterClearGlobalHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        totalRetainedVsDataMb: round2(
+          afterClearGlobalHeap.usedMB - dataOnlyHeap.usedMB,
+        ),
+        peakHeapBeforeGcMb,
+      },
+      steps: {
+        colDeptEng: { matchedRows: cp1.rowCount, ...step1ColDeptEng },
+        colDeptSalary: { matchedRows: cp2.rowCount, ...step2ColDeptSalary },
+        clearCol: { matchedRows: cp3.rowCount, ...step3ClearCol },
+        globalAli: { matchedRows: cp4.rowCount, ...step4GlobalAli },
+        globalAliceC: { matchedRows: cp5.rowCount, ...step5GlobalAliceC },
+        clearGlobal: { matchedRows: cp6.rowCount, ...step6ClearGlobal },
+      },
+      parityCheckpoints,
+    }
+  } finally {
+    if (cdp) {
+      await cdp.detach().catch(() => {})
+    }
+  }
+}
+
+function aggregateFilter1mRuns(runs) {
+  const first = runs[0]
+  const medField = (getter) => round2(median(runs.map(getter)))
+  const aggStep = (getter) => ({
+    matchedRows: getter(first).matchedRows,
+    commitMs: medField((r) => getter(r).commitMs),
+    clickToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    inputToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    tableCoreMs: medField((r) => getter(r).tableCoreMs),
+    filterModelMs: medField((r) => getter(r).centerRowsMs),
+    actionMs: medField((r) => getter(r).actionMs),
+    reactVirtualMs: medField((r) => getter(r).reactVirtualMs),
+    browserPaintMs: medField((r) => getter(r).browserPaintMs),
+  })
+  return {
+    rows: first.rows,
+    rowHeightPx: first.rowHeightPx,
+    mount: summarize(runs.map((r) => r.mount)),
+    heap: {
+      dataOnlyHeapMb: medField((r) => r.heap.dataOnlyHeapMb),
+      afterMountHeapMb: medField((r) => r.heap.afterMountHeapMb),
+      mountHeapDeltaMb: medField((r) => r.heap.mountHeapDeltaMb),
+      afterColDeptHeapMb: medField((r) => r.heap.afterColDeptHeapMb),
+      colDeptHeapDeltaMb: medField((r) => r.heap.colDeptHeapDeltaMb),
+      afterClearColHeapMb: medField((r) => r.heap.afterClearColHeapMb),
+      clearColRetainedDeltaMb: medField((r) => r.heap.clearColRetainedDeltaMb),
+      afterGlobalAliHeapMb: medField((r) => r.heap.afterGlobalAliHeapMb),
+      globalAliHeapDeltaMb: medField((r) => r.heap.globalAliHeapDeltaMb),
+      afterClearGlobalHeapMb: medField((r) => r.heap.afterClearGlobalHeapMb),
+      clearGlobalRetainedDeltaMb: medField(
+        (r) => r.heap.clearGlobalRetainedDeltaMb,
+      ),
+      totalRetainedVsDataMb: medField((r) => r.heap.totalRetainedVsDataMb),
+      peakHeapBeforeGcMb: medField((r) => r.heap.peakHeapBeforeGcMb),
+    },
+    steps: {
+      colDeptEng: aggStep((r) => r.steps.colDeptEng),
+      colDeptSalary: aggStep((r) => r.steps.colDeptSalary),
+      clearCol: aggStep((r) => r.steps.clearCol),
+      globalAli: aggStep((r) => r.steps.globalAli),
+      globalAliceC: aggStep((r) => r.steps.globalAliceC),
+      clearGlobal: aggStep((r) => r.steps.clearGlobal),
+    },
+    parityCheckpoints: first.parityCheckpoints,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Aggregation & Reporting
 // ---------------------------------------------------------------------------
 
@@ -3731,6 +4029,77 @@ function printMarkdownReport(report) {
     }
   }
 
+  if (report.scenarios.filter1m) {
+    const f1m = report.scenarios.filter1m
+    const h = f1m.heap
+    const m = f1m.mount
+    const st = f1m.steps
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Filtering & Global Search Benchmark (${f1m.rows.toLocaleString('en-US')} rows, seed=${report.seed}, rowHeight=${f1m.rowHeightPx}px)`,
+    )
+    lines.push('')
+    lines.push('### Live Chromium JS Heap Trajectory (CDP `JSHeapUsedSize` after GC)')
+    lines.push('')
+    lines.push('| Checkpoint | Live Heap (MB) | Delta vs Data / Mount |')
+    lines.push('| --- | ---: | ---: |')
+    lines.push(
+      `| Data Only (pre-mount) | ${h.dataOnlyHeapMb.toFixed(2)} MB | baseline |`,
+    )
+    lines.push(
+      `| After 1M Table Mount | ${h.afterMountHeapMb.toFixed(2)} MB | **+${h.mountHeapDeltaMb.toFixed(2)} MB vs data** |`,
+    )
+    lines.push(
+      `| After Step 1 (Col Filter: Dept \`eng\`) | ${h.afterColDeptHeapMb.toFixed(2)} MB | ${h.colDeptHeapDeltaMb >= 0 ? '+' : ''}${h.colDeptHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 3 (Clear Col Filters) | ${h.afterClearColHeapMb.toFixed(2)} MB | ${h.clearColRetainedDeltaMb >= 0 ? '+' : ''}${h.clearColRetainedDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 4 (Global Search: \`ali\`) | ${h.afterGlobalAliHeapMb.toFixed(2)} MB | ${h.globalAliHeapDeltaMb >= 0 ? '+' : ''}${h.globalAliHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 6 (Clear Global Search) | ${h.afterClearGlobalHeapMb.toFixed(2)} MB | **${h.clearGlobalRetainedDeltaMb >= 0 ? '+' : ''}${h.clearGlobalRetainedDeltaMb.toFixed(2)} MB vs mount (+${h.totalRetainedVsDataMb.toFixed(2)} MB vs data)** |`,
+    )
+    lines.push(
+      `| Peak Pre-GC Heap | ${h.peakHeapBeforeGcMb.toFixed(2)} MB | peak before GC |`,
+    )
+    lines.push('')
+    lines.push('### Filtering Click-to-Paint Latency & Attribution')
+    lines.push('')
+    lines.push(
+      '| Step | Matched | Click-to-Paint (ms) | TableCore (ms) | FilterModel (ms) | Action (ms) | React+Virt (ms) | BrowserPaint (ms) |',
+    )
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+    lines.push(
+      `| Mount (1M rows) | ${f1m.rows.toLocaleString('en-US')} | ${m.medianPaintMs.toFixed(2)} | ${m.medianTableCoreMs.toFixed(2)} | - | - | ${m.medianReactVirtualMs.toFixed(2)} | ${m.medianBrowserPaintMs.toFixed(2)} |`,
+    )
+    const addFilterRow = (label, s) => {
+      lines.push(
+        `| ${label} | ${s.matchedRows.toLocaleString('en-US')} | ${s.clickToPaintMs.toFixed(2)} | ${s.tableCoreMs.toFixed(2)} | ${s.filterModelMs.toFixed(2)} | ${s.actionMs.toFixed(2)} | ${s.reactVirtualMs.toFixed(2)} | ${s.browserPaintMs.toFixed(2)} |`,
+      )
+    }
+    addFilterRow('Step 1: Col Filter (`dept: "eng"`)', st.colDeptEng)
+    addFilterRow('Step 2: Multi-Col (`dept` + `salary 120k..180k`)', st.colDeptSalary)
+    addFilterRow('Step 3: Clear Col Filters (`resetColumnFilters`)', st.clearCol)
+    addFilterRow('Step 4: Global Search Cold (`"ali"`, 15 cols)', st.globalAli)
+    addFilterRow('Step 5: Global Narrowing (`"alice c"`)', st.globalAliceC)
+    addFilterRow('Step 6: Clear Global Search (`""`)', st.clearGlobal)
+    lines.push('')
+    lines.push('### DOM Parity & Lazy Core Checkpoints')
+    lines.push('')
+    lines.push(
+      '| Checkpoint | Rows | `core.flatRows` Lazy | `filtered.flatRows` Lazy | First / Last Visible ID |',
+    )
+    lines.push('| --- | ---: | --- | --- | --- |')
+    for (const cp of f1m.parityCheckpoints) {
+      lines.push(
+        `| \`${cp.name}\` | ${cp.rowCount.toLocaleString('en-US')} | ${cp.flatRowsLazy} | ${cp.filteredFlatRowsLazy} | \`${cp.firstVisibleRowId}\` .. \`${cp.lastVisibleRowId}\` |`,
+      )
+    }
+  }
+
   console.log(lines.join('\n'))
 }
 
@@ -4243,6 +4612,75 @@ function printComparisonReport(baseReport, headReport) {
     addSortCmp('Step 7 (Clear Sort)', 'Click-to-Paint', bs.steps.clearSort.clickToPaintMs, hs.steps.clearSort.clickToPaintMs, 'ms', 'speedup')
   }
 
+  if (bS.filter1m && hS.filter1m) {
+    const bf = bS.filter1m
+    const hf = hS.filter1m
+    let filterParity = 'OK'
+    const bCps = bf.parityCheckpoints ?? []
+    const hCps = hf.parityCheckpoints ?? []
+    if (bCps.length !== hCps.length) {
+      filterParity = `MISMATCH: checkpoint count ${bCps.length} vs ${hCps.length}`
+      parityErrors.push(`filter1m: ${filterParity}`)
+    } else {
+      for (let i = 0; i < bCps.length; i++) {
+        const bCp = bCps[i]
+        const hCp = hCps[i]
+        if (
+          bCp.name !== hCp.name ||
+          bCp.rowCount !== hCp.rowCount ||
+          bCp.firstVisibleRowId !== hCp.firstVisibleRowId ||
+          bCp.lastVisibleRowId !== hCp.lastVisibleRowId ||
+          bCp.cellChecksum !== hCp.cellChecksum
+        ) {
+          const detail = `${bCp.name}: rows=${bCp.rowCount}vs${hCp.rowCount} first=${bCp.firstVisibleRowId}vs${hCp.firstVisibleRowId} last=${bCp.lastVisibleRowId}vs${hCp.lastVisibleRowId}`
+          filterParity = `MISMATCH: ${detail}`
+          parityErrors.push(`filter1m: ${detail}`)
+          break
+        }
+      }
+    }
+
+    const fmtDelta = (bv, hv, unit) => {
+      const diff = hv - bv
+      const sign = diff > 0 ? '+' : ''
+      return `${sign}${diff.toFixed(2)} ${unit}`
+    }
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Filtering & Search Comparison (${hf.rows.toLocaleString('en-US')} rows, DOM Parity across ${hCps.length} checkpoints: **${filterParity}**)`,
+    )
+    lines.push('')
+    lines.push('| Category | Metric | Base | Head | Delta / Ratio |')
+    lines.push('| --- | --- | ---: | ---: | ---: |')
+
+    const addFilterCmp = (cat, metric, bVal, hVal, unit, ratioMode = 'speedup') => {
+      let comp = fmtDelta(bVal, hVal, unit)
+      if (ratioMode === 'speedup') {
+        comp = `${formatSpeedup(bVal, hVal)} (${fmtDelta(bVal, hVal, unit)})`
+      } else if (ratioMode === 'reduction') {
+        const pct =
+          bVal > 0 ? `${(((bVal - hVal) / bVal) * 100).toFixed(1)}% less` : 'n/a'
+        comp = `${fmtDelta(bVal, hVal, unit)} (${pct})`
+      }
+      lines.push(
+        `| ${cat} | ${metric} | ${bVal.toFixed(2)} ${unit} | ${hVal.toFixed(2)} ${unit} | ${comp} |`,
+      )
+    }
+
+    addFilterCmp('1M Mount', 'Mount-to-Paint', bf.mount.medianPaintMs, hf.mount.medianPaintMs, 'ms', 'speedup')
+    addFilterCmp('Heap (CDP)', 'Mount Heap Overhead (vs data)', bf.heap.mountHeapDeltaMb, hf.heap.mountHeapDeltaMb, 'MB', 'reduction')
+    addFilterCmp('Heap (CDP)', 'After Global Search Heap (vs data)', bf.heap.afterGlobalAliHeapMb - bf.heap.dataOnlyHeapMb, hf.heap.afterGlobalAliHeapMb - hf.heap.dataOnlyHeapMb, 'MB', 'reduction')
+    addFilterCmp('Heap (CDP)', 'After All Clear Retained (vs data)', bf.heap.totalRetainedVsDataMb, hf.heap.totalRetainedVsDataMb, 'MB', 'reduction')
+    addFilterCmp('Heap (CDP)', 'Peak Pre-GC Heap', bf.heap.peakHeapBeforeGcMb, hf.heap.peakHeapBeforeGcMb, 'MB', 'reduction')
+    addFilterCmp('Step 1 (Col Dept)', 'Click-to-Paint', bf.steps.colDeptEng.clickToPaintMs, hf.steps.colDeptEng.clickToPaintMs, 'ms', 'speedup')
+    addFilterCmp('Step 2 (Multi-Col)', 'Click-to-Paint', bf.steps.colDeptSalary.clickToPaintMs, hf.steps.colDeptSalary.clickToPaintMs, 'ms', 'speedup')
+    addFilterCmp('Step 3 (Clear Col)', 'Click-to-Paint', bf.steps.clearCol.clickToPaintMs, hf.steps.clearCol.clickToPaintMs, 'ms', 'speedup')
+    addFilterCmp('Step 4 (Global Cold)', 'Click-to-Paint', bf.steps.globalAli.clickToPaintMs, hf.steps.globalAli.clickToPaintMs, 'ms', 'speedup')
+    addFilterCmp('Step 5 (Global Narrow)', 'Click-to-Paint', bf.steps.globalAliceC.clickToPaintMs, hf.steps.globalAliceC.clickToPaintMs, 'ms', 'speedup')
+    addFilterCmp('Step 6 (Clear Global)', 'Click-to-Paint', bf.steps.clearGlobal.clickToPaintMs, hf.steps.clearGlobal.clickToPaintMs, 'ms', 'speedup')
+  }
+
   console.log(lines.join('\n'))
 
   if (parityErrors.length > 0) {
@@ -4338,6 +4776,7 @@ async function main() {
     const pin1mRuns = []
     const select1mRuns = []
     const sort1mRuns = []
+    const filter1mRuns = []
 
     const has = (name) => opts.onlyScenarios.has(name)
 
@@ -4403,6 +4842,16 @@ async function main() {
         assertNoPageErrors('sort1m')
         if (!isWarmup) sort1mRuns.push(sort1mRes)
       }
+
+      if (has('filter1m')) {
+        const filter1mRes = await runFilter1mScenario(
+          page,
+          started.baseUrl,
+          opts,
+        )
+        assertNoPageErrors('filter1m')
+        if (!isWarmup) filter1mRuns.push(filter1mRes)
+      }
     }
 
     const scenarios = {}
@@ -4457,6 +4906,9 @@ async function main() {
     }
     if (has('sort1m')) {
       scenarios.sort1m = aggregateSort1mRuns(sort1mRuns)
+    }
+    if (has('filter1m')) {
+      scenarios.filter1m = aggregateFilter1mRuns(filter1mRuns)
     }
 
     const report = {
