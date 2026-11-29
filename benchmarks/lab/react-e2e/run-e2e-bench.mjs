@@ -77,7 +77,13 @@ const DEFAULT_SCENARIOS = [
   'colFilterFacet',
 ]
 
-const ALL_SCENARIOS = [...DEFAULT_SCENARIOS, 'scroll1m', 'pin1m', 'select1m']
+const ALL_SCENARIOS = [
+  ...DEFAULT_SCENARIOS,
+  'scroll1m',
+  'pin1m',
+  'select1m',
+  'sort1m',
+]
 
 const SCENARIO_ALIASES = {
   searchauto: ['searchAuto'],
@@ -117,6 +123,10 @@ const SCENARIO_ALIASES = {
   select_1m: ['select1m'],
   'select-1m': ['select1m'],
   rowselect1m: ['select1m'],
+  sort1m: ['sort1m'],
+  sort_1m: ['sort1m'],
+  'sort-1m': ['sort1m'],
+  rowsort1m: ['sort1m'],
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +261,7 @@ function parseArgs(argv) {
     }
   }
 
-  // When running ONLY scroll1m, pin1m, or select1m without explicit --rows/--runs/--warmup,
+  // When running ONLY scroll1m, pin1m, select1m, or sort1m without explicit --rows/--runs/--warmup,
   // default to 1,000,000 rows and 1 full run (0 warmup) for brisk runtime.
   const onlyScroll1m =
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('scroll1m')
@@ -259,12 +269,14 @@ function parseArgs(argv) {
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('pin1m')
   const onlySelect1m =
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('select1m')
-  if (onlyScroll1m || onlyPin1m || onlySelect1m) {
+  const onlySort1m =
+    opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('sort1m')
+  if (onlyScroll1m || onlyPin1m || onlySelect1m || onlySort1m) {
     if (!opts.rowsExplicit) opts.rows = 1_000_000
     if (!opts.runsExplicit) opts.runs = 1
     if (!opts.warmupExplicit) opts.warmup = 0
   }
-  if ((onlyPin1m || onlySelect1m) && !opts.seedExplicit) {
+  if ((onlyPin1m || onlySelect1m || onlySort1m) && !opts.seedExplicit) {
     opts.seed = 42
   }
 
@@ -2843,6 +2855,297 @@ function aggregateSelect1mRuns(runs) {
 }
 
 // ---------------------------------------------------------------------------
+// 1,000,000-Row Sorting Scenario (?mode=sort1m / --only=sort1m)
+// ---------------------------------------------------------------------------
+
+async function readSort1mParitySnapshot(page, name) {
+  return page.evaluate((cpName) => {
+    const inspect = window.__sort1mInspect?.() ?? {
+      flatRowsLazy: false,
+      rowsByIdLazy: false,
+      sortedFlatRowsLazy: false,
+      sortedRowsByIdLazy: false,
+      sortingJson: '[]',
+    }
+    return {
+      name: cpName,
+      rowCount: Number(
+        document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+      ),
+      sortingJson: inspect.sortingJson,
+      flatRowsLazy: inspect.flatRowsLazy,
+      rowsByIdLazy: inspect.rowsByIdLazy,
+      sortedFlatRowsLazy: inspect.sortedFlatRowsLazy,
+      sortedRowsByIdLazy: inspect.sortedRowsByIdLazy,
+      firstVisibleRowId:
+        document.querySelector('[data-testid="first-visible-row-id"]')
+          ?.textContent ?? '',
+      lastVisibleRowId:
+        document.querySelector('[data-testid="last-visible-row-id"]')
+          ?.textContent ?? '',
+      cellChecksum:
+        document.querySelector('[data-testid="cell-checksum"]')?.textContent ??
+        '',
+    }
+  }, name)
+}
+
+async function runSort1mScenario(page, baseUrl, opts) {
+  const sortRows = opts.rowsExplicit ? opts.rows : 1_000_000
+  const sortUrl = `${baseUrl}/?mode=sort1m&rows=${sortRows}&seed=${opts.seed}&deferMount=1`
+
+  let cdp = null
+  try {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+    await cdp.send('HeapProfiler.enable')
+
+    await page.goto(sortUrl, { waitUntil: 'domcontentloaded' })
+    await page
+      .getByTestId('data-ready')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+
+    const dataOnlyHeap = await sampleCdpHeap(cdp)
+
+    await page.getByTestId('mount-table-btn').click()
+    await page
+      .getByTestId('scroll-container')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+    await page.waitForFunction(
+      (expectedRows) => {
+        const rc = Number(
+          document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+        )
+        const vis = Number(
+          document.querySelector('[data-testid="visible-row-count"]')
+            ?.textContent ?? 0,
+        )
+        const p = window.__scrollPerf
+        return (
+          rc === expectedRows &&
+          vis > 0 &&
+          vis < 60 &&
+          p &&
+          p.mountStart > 0 &&
+          p.mountCommitEnd >= p.mountStart &&
+          p.mountPaintEnd >= p.mountCommitEnd &&
+          p.paintSeq === p.commitSeq
+        )
+      },
+      sortRows,
+      { timeout: 120_000 },
+    )
+
+    const mountMarks = await page.evaluate(() => {
+      const p = window.__scrollPerf
+      const commitMs = Math.max(0, p.mountCommitEnd - p.mountStart)
+      const paintMs = Math.max(0, p.mountPaintEnd - p.mountStart)
+      const tableCoreMs = p.mountTableCoreMs
+      const r2 = (n) => Math.round(n * 100) / 100
+      return {
+        commitMs: r2(commitMs),
+        inputToPaintMs: r2(paintMs),
+        tableCoreMs: r2(tableCoreMs),
+        reactVirtualMs: r2(Math.max(0, commitMs - tableCoreMs)),
+        browserPaintMs: r2(Math.max(0, paintMs - commitMs)),
+      }
+    })
+
+    const parityCheckpoints = []
+    parityCheckpoints.push(await readSort1mParitySnapshot(page, 'mount'))
+    const afterMountHeap = await sampleCdpHeap(cdp)
+
+    const clickSortAndWait = async (btnTestId, colId, prevStateJson) => {
+      return measurePinClick(page, btnTestId, async () => {
+        await page.waitForFunction(
+          ({ cid, prev }) => {
+            const st =
+              document.querySelector('[data-testid="sort1m-state"]')
+                ?.textContent ?? '[]'
+            if (st === prev) return false
+            try {
+              const arr = JSON.parse(st)
+              if (cid === null) return arr.length === 0
+              return arr.length === 1 && arr[0]?.id === cid
+            } catch {
+              return false
+            }
+          },
+          { cid: colId, prev: prevStateJson },
+          { timeout: 120_000 },
+        )
+      })
+    }
+
+    // Step 1 — Cold Numeric Sort (salary, stock default alphanumeric)
+    const step1SalaryCold = await clickSortAndWait(
+      'sort1m-btn-salary',
+      'salary',
+      '[]',
+    )
+    const cp1 = await readSort1mParitySnapshot(page, 'salary_cold')
+    parityCheckpoints.push(cp1)
+    const afterSalaryColdHeap = await sampleCdpHeap(cdp)
+
+    // Step 2 — Warm Numeric Flip (salary opposite dir)
+    const step2SalaryFlip = await clickSortAndWait(
+      'sort1m-btn-salary',
+      'salary',
+      cp1.sortingJson,
+    )
+    const cp2 = await readSort1mParitySnapshot(page, 'salary_flip')
+    parityCheckpoints.push(cp2)
+
+    // Step 3 — Cold String Sort (dept, low-cardinality stock alphanumeric)
+    const step3DeptCold = await clickSortAndWait(
+      'sort1m-btn-dept',
+      'dept',
+      cp2.sortingJson,
+    )
+    const cp3 = await readSort1mParitySnapshot(page, 'dept_cold')
+    parityCheckpoints.push(cp3)
+    const afterDeptColdHeap = await sampleCdpHeap(cdp)
+
+    // Step 4 — Warm String Flip (dept opposite dir)
+    const step4DeptFlip = await clickSortAndWait(
+      'sort1m-btn-dept',
+      'dept',
+      cp3.sortingJson,
+    )
+    const cp4 = await readSort1mParitySnapshot(page, 'dept_flip')
+    parityCheckpoints.push(cp4)
+
+    // Step 5 — Cold Numeric Sort (score, sortFn: 'basic')
+    const step5ScoreCold = await clickSortAndWait(
+      'sort1m-btn-score',
+      'score',
+      cp4.sortingJson,
+    )
+    const cp5 = await readSort1mParitySnapshot(page, 'score_basic_cold')
+    parityCheckpoints.push(cp5)
+    const afterScoreBasicHeap = await sampleCdpHeap(cdp)
+
+    // Step 6 — Warm Numeric Flip (score, sortFn: 'basic')
+    const step6ScoreFlip = await clickSortAndWait(
+      'sort1m-btn-score',
+      'score',
+      cp5.sortingJson,
+    )
+    const cp6 = await readSort1mParitySnapshot(page, 'score_basic_flip')
+    parityCheckpoints.push(cp6)
+
+    // Step 7 — Clear Sort (checks permanent retained heap from sortKeysCache)
+    const step7ClearSort = await clickSortAndWait(
+      'reset-sort-btn',
+      null,
+      cp6.sortingJson,
+    )
+    const cp7 = await readSort1mParitySnapshot(page, 'after_clear_sort')
+    parityCheckpoints.push(cp7)
+    const afterClearSortHeap = await sampleCdpHeap(cdp)
+
+    const allHeapSamples = [
+      dataOnlyHeap,
+      afterMountHeap,
+      afterSalaryColdHeap,
+      afterDeptColdHeap,
+      afterScoreBasicHeap,
+      afterClearSortHeap,
+    ]
+    const peakHeapBeforeGcMb = round2(
+      Math.max(...allHeapSamples.map((h) => h.beforeGcMB)),
+    )
+
+    return {
+      rows: sortRows,
+      rowHeightPx: SCROLL1M_ROW_HEIGHT,
+      mount: mountMarks,
+      heap: {
+        dataOnlyHeapMb: dataOnlyHeap.usedMB,
+        afterMountHeapMb: afterMountHeap.usedMB,
+        mountHeapDeltaMb: round2(afterMountHeap.usedMB - dataOnlyHeap.usedMB),
+        afterSalaryColdHeapMb: afterSalaryColdHeap.usedMB,
+        salaryColdHeapDeltaMb: round2(
+          afterSalaryColdHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterDeptColdHeapMb: afterDeptColdHeap.usedMB,
+        deptColdHeapDeltaMb: round2(
+          afterDeptColdHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterScoreBasicHeapMb: afterScoreBasicHeap.usedMB,
+        scoreBasicHeapDeltaMb: round2(
+          afterScoreBasicHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterClearSortHeapMb: afterClearSortHeap.usedMB,
+        clearSortRetainedDeltaMb: round2(
+          afterClearSortHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        peakHeapBeforeGcMb,
+      },
+      steps: {
+        salaryCold: { colId: 'salary', ...step1SalaryCold },
+        salaryFlip: { colId: 'salary', ...step2SalaryFlip },
+        deptCold: { colId: 'dept', ...step3DeptCold },
+        deptFlip: { colId: 'dept', ...step4DeptFlip },
+        scoreBasicCold: { colId: 'score', ...step5ScoreCold },
+        scoreBasicFlip: { colId: 'score', ...step6ScoreFlip },
+        clearSort: { colId: 'none', ...step7ClearSort },
+      },
+      parityCheckpoints,
+    }
+  } finally {
+    if (cdp) {
+      await cdp.detach().catch(() => {})
+    }
+  }
+}
+
+function aggregateSort1mRuns(runs) {
+  const first = runs[0]
+  const medField = (getter) => round2(median(runs.map(getter)))
+  const aggStep = (getter) => ({
+    colId: getter(first).colId,
+    commitMs: medField((r) => getter(r).commitMs),
+    clickToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    inputToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    tableCoreMs: medField((r) => getter(r).tableCoreMs),
+    sortModelMs: medField((r) => getter(r).centerRowsMs),
+    actionMs: medField((r) => getter(r).actionMs),
+    reactVirtualMs: medField((r) => getter(r).reactVirtualMs),
+    browserPaintMs: medField((r) => getter(r).browserPaintMs),
+  })
+  return {
+    rows: first.rows,
+    rowHeightPx: first.rowHeightPx,
+    mount: summarize(runs.map((r) => r.mount)),
+    heap: {
+      dataOnlyHeapMb: medField((r) => r.heap.dataOnlyHeapMb),
+      afterMountHeapMb: medField((r) => r.heap.afterMountHeapMb),
+      mountHeapDeltaMb: medField((r) => r.heap.mountHeapDeltaMb),
+      afterSalaryColdHeapMb: medField((r) => r.heap.afterSalaryColdHeapMb),
+      salaryColdHeapDeltaMb: medField((r) => r.heap.salaryColdHeapDeltaMb),
+      afterDeptColdHeapMb: medField((r) => r.heap.afterDeptColdHeapMb),
+      deptColdHeapDeltaMb: medField((r) => r.heap.deptColdHeapDeltaMb),
+      afterScoreBasicHeapMb: medField((r) => r.heap.afterScoreBasicHeapMb),
+      scoreBasicHeapDeltaMb: medField((r) => r.heap.scoreBasicHeapDeltaMb),
+      afterClearSortHeapMb: medField((r) => r.heap.afterClearSortHeapMb),
+      clearSortRetainedDeltaMb: medField((r) => r.heap.clearSortRetainedDeltaMb),
+      peakHeapBeforeGcMb: medField((r) => r.heap.peakHeapBeforeGcMb),
+    },
+    steps: {
+      salaryCold: aggStep((r) => r.steps.salaryCold),
+      salaryFlip: aggStep((r) => r.steps.salaryFlip),
+      deptCold: aggStep((r) => r.steps.deptCold),
+      deptFlip: aggStep((r) => r.steps.deptFlip),
+      scoreBasicCold: aggStep((r) => r.steps.scoreBasicCold),
+      scoreBasicFlip: aggStep((r) => r.steps.scoreBasicFlip),
+      clearSort: aggStep((r) => r.steps.clearSort),
+    },
+    parityCheckpoints: first.parityCheckpoints,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Aggregation & Reporting
 // ---------------------------------------------------------------------------
 
@@ -3356,6 +3659,78 @@ function printMarkdownReport(report) {
     }
   }
 
+  if (report.scenarios.sort1m) {
+    const s1m = report.scenarios.sort1m
+    const h = s1m.heap
+    const m = s1m.mount
+    const st = s1m.steps
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Sorting Benchmark (${s1m.rows.toLocaleString('en-US')} rows, seed=${report.seed}, rowHeight=${s1m.rowHeightPx}px)`,
+    )
+    lines.push('')
+    lines.push('### Live Chromium JS Heap Trajectory (CDP `JSHeapUsedSize` after GC)')
+    lines.push('')
+    lines.push('| Checkpoint | Live Heap (MB) | Delta vs Data / Mount |')
+    lines.push('| --- | ---: | ---: |')
+    lines.push(
+      `| Data Only (pre-mount) | ${h.dataOnlyHeapMb.toFixed(2)} MB | baseline |`,
+    )
+    lines.push(
+      `| After 1M Table Mount | ${h.afterMountHeapMb.toFixed(2)} MB | +${h.mountHeapDeltaMb.toFixed(2)} MB vs data |`,
+    )
+    lines.push(
+      `| After Step 1 (Salary Cold Sort) | ${h.afterSalaryColdHeapMb.toFixed(2)} MB | +${h.salaryColdHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 3 (Dept Cold Sort) | ${h.afterDeptColdHeapMb.toFixed(2)} MB | +${h.deptColdHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 5 (Score Basic Sort) | ${h.afterScoreBasicHeapMb.toFixed(2)} MB | +${h.scoreBasicHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 7 (Clear Sort) | ${h.afterClearSortHeapMb.toFixed(2)} MB | **${h.clearSortRetainedDeltaMb >= 0 ? '+' : ''}${h.clearSortRetainedDeltaMb.toFixed(2)} MB retained** |`,
+    )
+    lines.push(
+      `| Peak Pre-GC Heap | ${h.peakHeapBeforeGcMb.toFixed(2)} MB | peak before GC |`,
+    )
+    lines.push('')
+    lines.push('### Sorting Click-to-Paint Latency & Attribution')
+    lines.push('')
+    lines.push(
+      '| Step | Click-to-Paint (ms) | TableCore (ms) | SortModel (ms) | Action (ms) | React+Virt (ms) | BrowserPaint (ms) |',
+    )
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
+    lines.push(
+      `| Mount (1M rows) | ${m.medianPaintMs.toFixed(2)} | ${m.medianTableCoreMs.toFixed(2)} | - | - | ${m.medianReactVirtualMs.toFixed(2)} | ${m.medianBrowserPaintMs.toFixed(2)} |`,
+    )
+    const addSortRow = (label, s) => {
+      lines.push(
+        `| ${label} | ${s.clickToPaintMs.toFixed(2)} | ${s.tableCoreMs.toFixed(2)} | ${s.sortModelMs.toFixed(2)} | ${s.actionMs.toFixed(2)} | ${s.reactVirtualMs.toFixed(2)} | ${s.browserPaintMs.toFixed(2)} |`,
+      )
+    }
+    addSortRow('Step 1: Cold Numeric (`salary`, default alphanumeric)', st.salaryCold)
+    addSortRow('Step 2: Warm Flip (`salary`, opposite dir)', st.salaryFlip)
+    addSortRow('Step 3: Cold String (`dept`, default alphanumeric)', st.deptCold)
+    addSortRow('Step 4: Warm Flip (`dept`, opposite dir)', st.deptFlip)
+    addSortRow('Step 5: Cold Numeric (`score`, `sortFn: basic`)', st.scoreBasicCold)
+    addSortRow('Step 6: Warm Flip (`score`, `sortFn: basic`)', st.scoreBasicFlip)
+    addSortRow('Step 7: Clear Sort (`resetSorting`)', st.clearSort)
+    lines.push('')
+    lines.push('### DOM Parity & Lazy Core Checkpoints')
+    lines.push('')
+    lines.push(
+      '| Checkpoint | Sorting | `core.flatRows` Lazy | `sorted.flatRows` Lazy | First / Last Visible ID |',
+    )
+    lines.push('| --- | --- | --- | --- | --- |')
+    for (const cp of s1m.parityCheckpoints) {
+      lines.push(
+        `| \`${cp.name}\` | \`${cp.sortingJson}\` | ${cp.flatRowsLazy} | ${cp.sortedFlatRowsLazy} | \`${cp.firstVisibleRowId}\` .. \`${cp.lastVisibleRowId}\` |`,
+      )
+    }
+  }
+
   console.log(lines.join('\n'))
 }
 
@@ -3800,6 +4175,74 @@ function printComparisonReport(baseReport, headReport) {
     addSelCmp('Step 5 (Clear All)', 'TableCore', bs.steps.clearAllAfterPartial.tableCoreMs, hs.steps.clearAllAfterPartial.tableCoreMs, 'ms', 'speedup')
   }
 
+  if (bS.sort1m && hS.sort1m) {
+    const bs = bS.sort1m
+    const hs = hS.sort1m
+    const bCps = bs.parityCheckpoints ?? []
+    const hCps = hs.parityCheckpoints ?? []
+    let sortParity = 'OK'
+    if (bCps.length !== hCps.length) {
+      sortParity = `MISMATCH: checkpoint count ${bCps.length} vs ${hCps.length}`
+      parityErrors.push(`sort1m: ${sortParity}`)
+    } else {
+      for (let i = 0; i < bCps.length; i++) {
+        const bc = bCps[i]
+        const hc = hCps[i]
+        if (
+          bc.name !== hc.name ||
+          bc.rowCount !== hc.rowCount ||
+          bc.sortingJson !== hc.sortingJson ||
+          bc.firstVisibleRowId !== hc.firstVisibleRowId ||
+          bc.lastVisibleRowId !== hc.lastVisibleRowId ||
+          bc.cellChecksum !== hc.cellChecksum
+        ) {
+          const detail = `checkpoint ${bc.name} mismatch (first=${bc.firstVisibleRowId}/${hc.firstVisibleRowId}, last=${bc.lastVisibleRowId}/${hc.lastVisibleRowId})`
+          sortParity = `MISMATCH: ${detail}`
+          parityErrors.push(`sort1m: ${detail}`)
+          break
+        }
+      }
+    }
+
+    const fmtDelta = (bv, hv, unit) => {
+      const diff = hv - bv
+      const sign = diff > 0 ? '+' : ''
+      return `${sign}${diff.toFixed(2)} ${unit}`
+    }
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Sorting Comparison (${hs.rows.toLocaleString('en-US')} rows, DOM Parity across ${hCps.length} checkpoints: **${sortParity}**)`,
+    )
+    lines.push('')
+    lines.push('| Category | Metric | Base | Head | Delta / Ratio |')
+    lines.push('| --- | --- | ---: | ---: | ---: |')
+
+    const addSortCmp = (cat, metric, bVal, hVal, unit, ratioMode = 'speedup') => {
+      let comp = fmtDelta(bVal, hVal, unit)
+      if (ratioMode === 'speedup') {
+        comp = `${formatSpeedup(bVal, hVal)} (${fmtDelta(bVal, hVal, unit)})`
+      } else if (ratioMode === 'reduction') {
+        const pct =
+          bVal > 0 ? `${(((bVal - hVal) / bVal) * 100).toFixed(1)}% less` : 'n/a'
+        comp = `${fmtDelta(bVal, hVal, unit)} (${pct})`
+      }
+      lines.push(
+        `| ${cat} | ${metric} | ${bVal.toFixed(2)} ${unit} | ${hVal.toFixed(2)} ${unit} | ${comp} |`,
+      )
+    }
+
+    addSortCmp('Heap (CDP)', 'After 3-Col Clear Retained Delta', bs.heap.clearSortRetainedDeltaMb, hs.heap.clearSortRetainedDeltaMb, 'MB', 'reduction')
+    addSortCmp('Heap (CDP)', 'Peak Pre-GC Heap', bs.heap.peakHeapBeforeGcMb, hs.heap.peakHeapBeforeGcMb, 'MB', 'reduction')
+    addSortCmp('Step 1 (Salary Cold)', 'Click-to-Paint', bs.steps.salaryCold.clickToPaintMs, hs.steps.salaryCold.clickToPaintMs, 'ms', 'speedup')
+    addSortCmp('Step 2 (Salary Flip)', 'Click-to-Paint', bs.steps.salaryFlip.clickToPaintMs, hs.steps.salaryFlip.clickToPaintMs, 'ms', 'speedup')
+    addSortCmp('Step 3 (Dept Cold)', 'Click-to-Paint', bs.steps.deptCold.clickToPaintMs, hs.steps.deptCold.clickToPaintMs, 'ms', 'speedup')
+    addSortCmp('Step 4 (Dept Flip)', 'Click-to-Paint', bs.steps.deptFlip.clickToPaintMs, hs.steps.deptFlip.clickToPaintMs, 'ms', 'speedup')
+    addSortCmp('Step 5 (Score Basic Cold)', 'Click-to-Paint', bs.steps.scoreBasicCold.clickToPaintMs, hs.steps.scoreBasicCold.clickToPaintMs, 'ms', 'speedup')
+    addSortCmp('Step 6 (Score Basic Flip)', 'Click-to-Paint', bs.steps.scoreBasicFlip.clickToPaintMs, hs.steps.scoreBasicFlip.clickToPaintMs, 'ms', 'speedup')
+    addSortCmp('Step 7 (Clear Sort)', 'Click-to-Paint', bs.steps.clearSort.clickToPaintMs, hs.steps.clearSort.clickToPaintMs, 'ms', 'speedup')
+  }
+
   console.log(lines.join('\n'))
 
   if (parityErrors.length > 0) {
@@ -3894,6 +4337,7 @@ async function main() {
     const scroll1mRuns = []
     const pin1mRuns = []
     const select1mRuns = []
+    const sort1mRuns = []
 
     const has = (name) => opts.onlyScenarios.has(name)
 
@@ -3953,6 +4397,12 @@ async function main() {
         assertNoPageErrors('select1m')
         if (!isWarmup) select1mRuns.push(sel1mRes)
       }
+
+      if (has('sort1m')) {
+        const sort1mRes = await runSort1mScenario(page, started.baseUrl, opts)
+        assertNoPageErrors('sort1m')
+        if (!isWarmup) sort1mRuns.push(sort1mRes)
+      }
     }
 
     const scenarios = {}
@@ -4004,6 +4454,9 @@ async function main() {
     }
     if (has('select1m')) {
       scenarios.select1m = aggregateSelect1mRuns(select1mRuns)
+    }
+    if (has('sort1m')) {
+      scenarios.sort1m = aggregateSort1mRuns(sort1mRuns)
     }
 
     const report = {

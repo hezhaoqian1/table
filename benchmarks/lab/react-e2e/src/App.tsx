@@ -184,7 +184,7 @@ function getPaintChannel(): MessageChannel {
 }
 
 function parseQueryConfig(): {
-  mode: 'default' | 'scroll1m' | 'pin1m' | 'select1m'
+  mode: 'default' | 'scroll1m' | 'pin1m' | 'select1m' | 'sort1m'
   rowCount: number
   seed: number
   deferMount: boolean
@@ -198,16 +198,19 @@ function parseQueryConfig(): {
         ? 'pin1m'
         : rawMode === 'select1m'
           ? 'select1m'
-          : 'default'
+          : rawMode === 'sort1m'
+            ? 'sort1m'
+            : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
   const defaultRows = mode === 'default' ? 100_000 : 1_000_000
-  const defaultSeed = mode === 'pin1m' || mode === 'select1m' ? 42 : 20260401
+  const defaultSeed =
+    mode === 'pin1m' || mode === 'select1m' || mode === 'sort1m' ? 42 : 20260401
   const deferParam = params.get('deferMount')
   const deferMount =
     deferParam !== null
       ? deferParam === '1'
-      : mode === 'pin1m' || mode === 'select1m'
+      : mode === 'pin1m' || mode === 'select1m' || mode === 'sort1m'
   return {
     mode,
     rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : defaultRows,
@@ -847,8 +850,15 @@ const scroll1mFeatures = {
   columnPinningFeature,
   rowSelectionFeature,
   rowPinningFeature,
+  rowSortingFeature,
   columnSizingFeature,
   coreRowModel: createCoreRowModel(),
+  sortedRowModel: createSortedRowModel(),
+  sortFns: {
+    alphanumeric: sortFn_alphanumeric,
+    basic: sortFn_basic,
+    text: sortFn_text,
+  },
 }
 
 const scroll1mColumnHelper = createColumnHelper<
@@ -927,10 +937,12 @@ function Scroll1mTable({
   data,
   enableRowPinningControls = false,
   enableRowSelectionControls = false,
+  enableRowSortingControls = false,
 }: {
   data: ReadonlyArray<Scroll1mRow>
   enableRowPinningControls?: boolean
   enableRowSelectionControls?: boolean
+  enableRowSortingControls?: boolean
 }) {
   const columns = useMemo(() => {
     const baseCols = [
@@ -990,6 +1002,7 @@ function Scroll1mTable({
         id: 'score',
         header: 'Score',
         size: 62,
+        sortFn: 'basic',
         cell: (info) => (info.getValue() / 100).toFixed(2),
       }),
       scroll1mColumnHelper.accessor('rating', {
@@ -1144,7 +1157,9 @@ function Scroll1mTable({
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const hasInteractiveControls =
-    enableRowPinningControls || enableRowSelectionControls
+    enableRowPinningControls ||
+    enableRowSelectionControls ||
+    enableRowSortingControls
 
   useEffect(() => {
     if (!hasInteractiveControls) return
@@ -1225,6 +1240,41 @@ function Scroll1mTable({
     }
   }, [enableRowSelectionControls, table])
 
+  useEffect(() => {
+    if (!enableRowSortingControls) return
+    const w = window as unknown as {
+      __sort1mInspect?: () => {
+        flatRowsLazy: boolean
+        rowsByIdLazy: boolean
+        sortedFlatRowsLazy: boolean
+        sortedRowsByIdLazy: boolean
+        sortingJson: string
+      }
+    }
+    w.__sort1mInspect = () => {
+      const core = table.getCoreRowModel()
+      const sorted = table.getSortedRowModel()
+      return {
+        flatRowsLazy:
+          typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get ===
+          'function',
+        rowsByIdLazy:
+          typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get ===
+          'function',
+        sortedFlatRowsLazy:
+          typeof Object.getOwnPropertyDescriptor(sorted, 'flatRows')?.get ===
+          'function',
+        sortedRowsByIdLazy:
+          typeof Object.getOwnPropertyDescriptor(sorted, 'rowsById')?.get ===
+          'function',
+        sortingJson: JSON.stringify(table.state.sorting ?? []),
+      }
+    }
+    return () => {
+      delete w.__sort1mInspect
+    }
+  }, [enableRowSortingControls, table])
+
   let topRows: ReturnType<typeof table.getTopRows> = []
   let bottomRows: ReturnType<typeof table.getBottomRows> = []
   let rows: ReturnType<typeof table.getCenterRows>
@@ -1251,7 +1301,9 @@ function Scroll1mTable({
   } else {
     const tRows0 = performance.now()
     rows = table.getCenterRows()
-    frameCoreMs += performance.now() - tRows0
+    const rowsElapsed = performance.now() - tRows0
+    perf.centerRowsMs += rowsElapsed
+    frameCoreMs += rowsElapsed
   }
 
   const rowVirtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
@@ -1371,12 +1423,24 @@ function Scroll1mTable({
     p.tableCoreMs += dt
   }, [table])
 
+  const handleResetSorting = useCallback(() => {
+    const p = ensureScrollPerf()
+    const t0 = performance.now()
+    table.resetSorting(true)
+    const dt = performance.now() - t0
+    p.actionMs += dt
+    p.tableCoreMs += dt
+  }, [table])
+
   const pinnedTopIds = enableRowPinningControls
     ? topRows.map((r) => r.id).join(',')
     : ''
   const pinnedBottomIds = enableRowPinningControls
     ? bottomRows.map((r) => r.id).join(',')
     : ''
+  const sort1mStateJson = enableRowSortingControls
+    ? JSON.stringify(table.state.sorting ?? [])
+    : '[]'
   let select1mAllState = 'none'
   if (enableRowSelectionControls) {
     const tSel0 = performance.now()
@@ -1402,7 +1466,9 @@ function Scroll1mTable({
           ? 'pin1m-ready'
           : enableRowSelectionControls
             ? 'select1m-ready'
-            : 'scroll1m-ready'
+            : enableRowSortingControls
+              ? 'sort1m-ready'
+              : 'scroll1m-ready'
       }
     >
       {enableRowPinningControls ? (
@@ -1442,6 +1508,21 @@ function Scroll1mTable({
             <strong data-testid="select1m-visible-selected">
               {visibleSelectedIds}
             </strong>
+          </span>
+        </div>
+      ) : null}
+      {enableRowSortingControls ? (
+        <div className="toolbar">
+          <button
+            type="button"
+            data-testid="reset-sort-btn"
+            onClick={handleResetSorting}
+          >
+            Reset Sort
+          </button>
+          <span>
+            Sort State:{' '}
+            <strong data-testid="sort1m-state">{sort1mStateJson}</strong>
           </span>
         </div>
       ) : null}
@@ -1549,6 +1630,9 @@ function Scroll1mTable({
               >
                 {headerGroup.headers.map((header) => {
                   const pinned = header.column.getIsPinned()
+                  const sortDir = enableRowSortingControls
+                    ? header.column.getIsSorted()
+                    : false
                   return (
                     <th
                       key={header.id}
@@ -1561,9 +1645,41 @@ function Scroll1mTable({
                         width: header.getSize(),
                       }}
                     >
-                      {flexRender(
-                        header.column.columnDef.header,
-                        header.getContext(),
+                      {enableRowSortingControls && header.column.getCanSort() ? (
+                        <button
+                          type="button"
+                          data-testid={`sort1m-btn-${header.id}`}
+                          style={{
+                            ...PIN_BTN_STYLE,
+                            border: 'none',
+                            background: 'transparent',
+                            fontWeight: 600,
+                            padding: 0,
+                          }}
+                          onClick={(e) => {
+                            const p = ensureScrollPerf()
+                            const t0 = performance.now()
+                            header.column.getToggleSortingHandler()?.(e)
+                            const dt = performance.now() - t0
+                            p.actionMs += dt
+                            p.tableCoreMs += dt
+                          }}
+                        >
+                          {flexRender(
+                            header.column.columnDef.header,
+                            header.getContext(),
+                          )}
+                          {sortDir === 'asc'
+                            ? ' ↑'
+                            : sortDir === 'desc'
+                              ? ' ↓'
+                              : ''}
+                        </button>
+                      ) : (
+                        flexRender(
+                          header.column.columnDef.header,
+                          header.getContext(),
+                        )
                       )}
                     </th>
                   )
@@ -1681,12 +1797,14 @@ function Scroll1mBenchmarkRoot({
   deferMount,
   enableRowPinningControls = false,
   enableRowSelectionControls = false,
+  enableRowSortingControls = false,
 }: {
   rowCount: number
   seed: number
   deferMount: boolean
   enableRowPinningControls?: boolean
   enableRowSelectionControls?: boolean
+  enableRowSortingControls?: boolean
 }) {
   const data = useMemo(
     () => generateScroll1mDataset(rowCount, seed),
@@ -1755,6 +1873,7 @@ function Scroll1mBenchmarkRoot({
       data={data}
       enableRowPinningControls={enableRowPinningControls}
       enableRowSelectionControls={enableRowSelectionControls}
+      enableRowSortingControls={enableRowSortingControls}
     />
   )
 }
@@ -1765,7 +1884,12 @@ export function App() {
     [],
   )
 
-  if (mode === 'scroll1m' || mode === 'pin1m' || mode === 'select1m') {
+  if (
+    mode === 'scroll1m' ||
+    mode === 'pin1m' ||
+    mode === 'select1m' ||
+    mode === 'sort1m'
+  ) {
     return (
       <Scroll1mBenchmarkRoot
         rowCount={rowCount}
@@ -1773,6 +1897,7 @@ export function App() {
         deferMount={deferMount}
         enableRowPinningControls={mode === 'pin1m'}
         enableRowSelectionControls={mode === 'select1m'}
+        enableRowSortingControls={mode === 'sort1m'}
       />
     )
   }
