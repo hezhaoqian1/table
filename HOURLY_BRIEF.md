@@ -1,11 +1,11 @@
-# Milestone Brief — 5× 1M-Row Chromium Scenarios (Scroll + Pinning + Selection + Sorting + Filtering/Search) + Audit Hardening (`2026-11-29 22:07 +08:00`)
+# Milestone Brief — 5× 1M-Row Chromium Scenarios + Custom `getRowId` Lazy Flat Overhaul + Audit Hardening (`2026-11-29 22:41 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.97 kB / 30 kB`**（`30 B` 余量）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量），全仓 **73/73 Vitest `1,599/1,599` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **五个 100 万行虚拟化场景全部跑通并校验等价**：**1M 滚动 `scroll1m` 8/8 `DOM Parity: OK`** + **1M 行固定 `pin1m` 6/6 `DOM Parity: OK`** + **1M 行选择 `select1m` 6/6 `DOM Parity: OK`** + **1M 排序 `sort1m` 8/8 `DOM Parity: OK`** + **1M 列筛选+全局搜索 `filter1m` 7/7 `DOM Parity: OK`（7/7 `core.flatRowsLazy: true` & `filtered.flatRowsLazy: true`）** + 100k 6 场景 21/21 `Parity: OK`。最新 1M 筛选/全局搜索 `filter1m` 实测（`before-36755d1c` → `86283b45` → `912decdd`）：挂载堆 **`+276.40 → +100.93 MB`（`-63.5%`, `-175.5 MB`）**、清空后相对挂载常驻堆 **`+601.27 → +0.77 MB`（`-99.9%`）**、峰值堆 **`1,071.10 → 193.40 MB`（`-81.9%`, `-877.7 MB`）**，15 列全局搜索冷搜 `"ali"` **`2,207.7 → 516.0 → 170.9 ms`（`12.92×`，Core `2,177.3 → 151.3 ms` `14.39×`）**、增量收窄 `"alice c"` **`335.8 → 134.3 → 69.2 ms`（`4.85×`，Core `6.22×`）**、清空列筛选/全局搜索 **`150.5 → 25.6 ms`（`5.88×`） / `148.8 → 34.0 ms`（`4.38×`）**；100k `searchAuto` 最慢单键 **`129.2 → 90.9 ms`（p95 `693.6 → 108.0 ms`，比 `main` `590.4 ms` 快 `6.49×`）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`30 kB / 30 kB`**（PASS）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量），全仓 **73/73 Vitest `1,601/1,601` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **五个 100 万行虚拟化场景 + 100k 自定义 `getRowId` 全套场景全部跑通并校验等价**。最新 `07f1867a` 为带自定义 `getRowId`（如 UUID/DB ID）的扁平表解锁 `Uint32Array` 懒位图、懒 `flatRows` 与选行快路径（并修复重复自定义 `getRowId` 反选清空误判）：真实 Chrome 100k `searchAuto` 10 键总延迟 **`403.1 → 275.7 ms`（Core `298.7 → 135.1 ms` `2.21×`，比 `main` `2,658.3 ms` 快 `9.64×`）**、首键 `"a"` **`90.9 → 53.0 ms`（Core `79.8 → 36.2 ms` `2.20×`）**、多列筛选+分面打字最慢键 **`51.0 → 38.8 ms`（Core `40.6 → 17.8 ms` `2.28×`，p95 `1,062.3 → 126.5 ms` 消除 GC 毛刺）**、`group_3level_enable` **`186.9 → 177.0 ms`（Core `177.3 → 163.8 ms`）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-5434`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 65 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 67 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -82,12 +82,14 @@
 63. `86283b45` — **1M-Row Filtering & Global Search Overhaul (`filter1m`, 9 files, `-26` net lines)**: Moved `row.columnFilters`/`row.columnFiltersMeta` off eager `initRowInstanceData` onto lazy prototype accessors (`defineLazyRowColumnFilters` in `internalCache.ts`, `-175.5 MB` mount heap); backed stock-flat row filter flags with a compact `Uint32Array` bitset (`tableFlatRowFilters`) giving O(1) filter clear (`117.5 → 0.1 ms`) & fast bitmask faceting (`filterRowsByFlags`); preserved lazy `coreRowModel.flatRows`/`rowsById` across `column_getAutoFilterFn`, `createFilteredRowModel`, and `allMatched`; unified global search onto an ephemeral zero-retained-heap streaming engine with bounded 2,048-cap per-column `Map<string, boolean>` match cache, `NUM_QUERY_RE` numeric-cell skip, and merged monotonic narrowing (`-877.6 MB` peak heap, `-99.9%` retained leak); added Tests 24–25 (**73/73 Vitest `1,598/1,598`**, **`29.93 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 64. `ae6d55d6` — `docs(lab)`: Recorded real Chromium `filter1m` results for `86283b45` in `HOURLY_BRIEF.md`.
 65. `912decdd` — **1M-Row Monomorphic Unrolled Global Search & Null-Proto Match Dicts (`filter1m` #2, 2 files, `APPROVE`)**: Replaced megamorphic `readRowPlainOrCachedValue` loop and `Map<string, boolean>` lookups in `createFilteredRowModel.ts` with CSP-safe 16-slot distinct-PC monomorphic `o[k0..k15]` reads + `>16` tail loop, split out cold-miss `recordStrMatch` so V8 TurboFan inlines all 16 fast-hit slots, unified `Object.create(null)` per-column match dicts (`2048`-cap global / `256`-cap column filter), dropped redundant `CompiledColumnFilter` fields & `resolvedGlobalFilters` wrapper objects, and added 20-column + prototype-key + short-circuit test in `global-filtering-equivalence.test.ts` (**73/73 Vitest `1,599/1,599`**, **`29.97 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+66. `b97df700` — `docs(lab)`: Recorded real Chromium `filter1m` and `searchAuto` results for `912decdd` in `HOURLY_BRIEF.md`.
+67. `07f1867a` — **Custom `getRowId` Lazy Flat Overhaul + Duplicate-ID Selection Fix (5 files, `APPROVE`)**: Upgraded `stockFlatRowModels` in `internalCache.ts` to two-tier `WeakMap<object, number>` (`1` = flat `!getSubRows`, `2` = flat + `fastDefaultId`), kept `rowPinningFeature.utils.ts` index fast path strictly on `defaultIds = true`, unlocked lazy `Uint32Array` bitset filtering & lazy `flatRows` for all flat tables with custom `getRowId`, simplified `table_toggleAllRowsSelected` post-fill `extraKeys` scan (preserving foreign keys and registering `allSelectedRowModelMap` after single-row selection on custom IDs), fixed duplicate-`getRowId` empty-selection tagging via O(1) `modelRows.some((r) => rowSelection[r.id])` (zero `for..in` `EnumCache`), and added Tests 26–27 (**73/73 Vitest `1,601/1,601`**, **`30 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,599/1,599` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 25 red-team audit & 1M-row selection/sorting/filtering regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **`size-limit` (minified + brotli-11, `HEAD` `912decdd`)**:
-  - `@tanstack/table-core (everything)`: **`29.97 kB / 30 kB`** (`30 B` headroom, `PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,601/1,601` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 27 red-team audit & 1M/custom-`getRowId` regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `07f1867a`)**:
+  - `@tanstack/table-core (everything)`: **`30 kB / 30 kB`** (`PASS`)
   - `constructTable (core features only)`: **`5.92 kB / 6 kB`** (`80 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
@@ -215,7 +217,12 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `
 | **Step 5 (`Global "alice c"`)** | **Click-to-Paint** (`FilterModel`) | `335.80 ms` (`322.60`) | `134.30 ms` (`115.50`) | **`69.20 ms`** (`51.90`) | **`4.85×`** (`-266.6 ms`, **`1.94×`** vs `86283b45`) |
 | **Step 6 (`Clear Global`)** | **Click-to-Paint** (`FilterModel`) | `148.80 ms` (`106.20`) | `35.20 ms` (`0.00`) | **`34.00 ms`** (`0.20`) | **`4.38×`** (Core **`O(1)`**) |
 
-_Bonus 100k `searchAuto` re-verification (`912decdd`, 1 warmup + 3 runs, `Parity: OK`): `search_auto_worst_key` dropped **`129.20 → 90.90 ms`** (`1.42×`, p95 **`693.6 → 108.0 ms`**, `6.49×` vs `main`'s `590.4 ms`); `search_auto_10char_total` dropped **`403.10 → 378.00 ms`** (p95 **`922.3 → 408.3 ms`**, Core `298.7 → 231.1 ms` `1.29×`, `7.03×` vs `main`'s `2,658.3 ms`)._
+_Latest 100k custom-`getRowId` (`VirtualEmployeeTable`) real Chromium re-verification (`07f1867a`, 1 warmup + 3 runs, all `Parity: OK`):_
+- `search_auto_10char_total`: **`403.10 → 275.70 ms`** Paint (**Core `298.70 → 135.10 ms` `2.21×`**, **`9.64×` Paint / `19.11×` Core vs `main`**); Key #1 `"a"` dropped **`90.90 → 53.00 ms`** (`Core 79.80 → 36.20 ms` `2.20×`);
+- `search_auto_worst_key`: **`129.20 → 86.40 ms`** Paint (**Core `112.50 → 45.10 ms` `2.49×`**, **`6.83×` Paint / `12.95×` Core vs `main`**);
+- `col_filter_facet_enable`: **`43.30 → 34.50 ms`** Paint (**Core `31.80 → 14.10 ms` `2.26×`**, **`8.47×` Paint / `18.94×` Core vs `main`**);
+- `col_filter_self_edit_typing_total` / `worst_key`: **`136.00 → 92.80 ms`** (**Core `114.70 → 56.60 ms` `2.03×`**, p95 **`1,303.7 → 178.6 ms`**, GC cliff eliminated!) / **`51.00 → 38.80 ms`** (**Core `40.60 → 17.80 ms` `2.28×`**, p95 **`1,062.3 → 126.5 ms`**);
+- `group_3level_enable` / `expand_level0`: **`186.90 → 177.00 ms`** (`Core 177.30 → 163.80 ms` `1.08×`) / **`17.30 → 14.70 ms`** (`Core 6.60 → 4.70 ms` `1.40×`).
 
 ---
 
