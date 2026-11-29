@@ -19,9 +19,9 @@ export function getInitialTableState<TFeatures extends TableFeatures>(
   features: TFeatures,
   initialState: Partial<TableState<TFeatures>> | undefined = {},
 ): TableState<TFeatures> {
-  Object.values(features).forEach((feature) => {
+  for (const feature of Object.values(features)) {
     initialState = feature.getInitialState?.(initialState) ?? initialState
-  })
+  }
   return cloneState(initialState) as TableState<TFeatures>
 }
 
@@ -75,11 +75,11 @@ export function constructTable<
 
   const featuresList: Array<TableFeature> = Object.values(table._features)
 
-  const defaultOptions = featuresList.reduce((obj, feature) => {
-    return Object.assign(obj, feature.getDefaultTableOptions?.(table))
-  }, {}) as TableOptions<TFeatures, TData>
-
-  const mergedOptions = { ...defaultOptions, ...tableOptions }
+  const mergedOptions = {} as TableOptions<TFeatures, TData>
+  for (const feature of featuresList) {
+    Object.assign(mergedOptions, feature.getDefaultTableOptions?.(table))
+  }
+  Object.assign(mergedOptions, tableOptions)
 
   if (_reactivity.wrapExternalAtoms && mergedOptions.atoms) {
     for (const [atomKey, _atom] of Object.entries(mergedOptions.atoms)) {
@@ -90,17 +90,21 @@ export function constructTable<
       ;(mergedOptions.atoms as any)[atomKey] = wrappedAtom
       // Two-way syncing between the original atom and the wrapped one.
       let syncExternal = false
-      const syncAtomToWrappedSub = atom.subscribe((value) => {
-        if (syncExternal) return
-        wrappedAtom.set(value)
-      })
-      const syncWrappedToAtomSub = wrappedAtom.subscribe((value) => {
-        syncExternal = true
-        atom.set(value)
-        syncExternal = false
-      })
-      _reactivity.addSubscription(syncAtomToWrappedSub)
-      _reactivity.addSubscription(syncWrappedToAtomSub)
+      _reactivity.addSubscription(
+        atom.subscribe((value) => {
+          if (!syncExternal) wrappedAtom.set(value)
+        }),
+      )
+      _reactivity.addSubscription(
+        wrappedAtom.subscribe((value) => {
+          syncExternal = true
+          try {
+            atom.set(value)
+          } finally {
+            syncExternal = false
+          }
+        }),
+      )
     }
   }
 
@@ -132,8 +136,7 @@ export function constructTable<
     string & keyof TableState_All
   >
 
-  for (let i = 0; i < stateKeys.length; i++) {
-    const key = stateKeys[i]!
+  for (const key of stateKeys) {
     table.baseAtoms[key] = _reactivity.createWritableAtom(
       table.initialState[key],
       {
@@ -143,21 +146,18 @@ export function constructTable<
     ;(table.atoms as any)[key] = _reactivity.createReadonlyAtom(
       () => {
         const options = table.options
-        const externalAtoms = options.atoms
-        const externalAtom = externalAtoms?.[key]
+        const externalAtom = options.atoms?.[key]
         // Always touch the reactive owner so controlled state still has an
         // invalidation source when it is published after a framework commit.
-        const reactiveState = externalAtom
-          ? externalAtom.get()
-          : // @ts-ignore - looping through stateKeys so we know the key is defined
-            table.baseAtoms[key].get()
-
         if (externalAtom) {
-          return reactiveState
+          return externalAtom.get()
         }
+        // @ts-ignore - looping through stateKeys so we know the key is defined
+        const reactiveState = table.baseAtoms[key].get()
 
         const controlledState = options.state as
-          Record<string, unknown> | undefined
+          | Record<string, unknown>
+          | undefined
 
         if (controlledState && hasOwn(controlledState, key)) {
           // An explicitly `undefined` controlled slice falls back to the
@@ -179,8 +179,7 @@ export function constructTable<
     _reactivity.createReadonlyAtom(
       () => {
         const snapshot = {} as TableState<TFeatures> & TableState_All
-        for (let i = 0; i < stateKeys.length; i++) {
-          const key = stateKeys[i]!
+        for (const key of stateKeys) {
           // @ts-ignore - looping through stateKeys so we know the key is defined
           ;(snapshot as Record<string, unknown>)[key] = table.atoms[key].get()
         }
@@ -193,8 +192,7 @@ export function constructTable<
     ),
   )
 
-  for (let i = 0; i < featuresList.length; i++) {
-    const feature = featuresList[i]!
+  for (const feature of featuresList) {
     feature.initTableInstanceData?.(table)
     if (feature.initCellInstanceData) {
       table._cellInstanceInitFns.push(

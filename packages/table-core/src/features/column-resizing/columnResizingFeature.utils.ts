@@ -76,6 +76,41 @@ export function column_getIsResizing<
   )
 }
 
+function computeResizeDelta(
+  clientXPos: number,
+  startOffset: number,
+  startSize: number,
+  isRtl: boolean,
+): [number, number] {
+  const deltaOffset = (clientXPos - startOffset) * (isRtl ? -1 : 1)
+  return [
+    deltaOffset,
+    Math.max(startSize > 0 ? deltaOffset / startSize : 0, -0.999999),
+  ]
+}
+
+function computeColumnSizing(
+  columnSizingStart: ReadonlyArray<[string, number]>,
+  deltaOffset: number,
+  deltaPercentage: number,
+): ColumnSizingState {
+  const next: ColumnSizingState = makeObjectMap()
+  for (let i = 0; i < columnSizingStart.length; i++) {
+    const entry = columnSizingStart[i]!
+    const headerSize = entry[1]
+    next[entry[0]] =
+      Math.round(
+        Math.max(
+          headerSize > 0
+            ? headerSize + headerSize * deltaPercentage
+            : deltaOffset / columnSizingStart.length,
+          0,
+        ) * 100,
+      ) / 100
+  }
+  return next
+}
+
 /**
  * Creates the pointer/touch start handler for resizing a header.
  *
@@ -121,8 +156,6 @@ export function header_getResizeHandler<
       ? Math.round(event.touches[0]!.clientX)
       : (event as MouseEvent).clientX
 
-    const newColumnSizing: ColumnSizingState = makeObjectMap()
-
     const updateOffset = (isEnd: boolean, clientXPos?: number) => {
       if (typeof clientXPos !== 'number') {
         return
@@ -130,37 +163,29 @@ export function header_getResizeHandler<
 
       const table = column.table
       const isCommit = table.options.columnResizeMode === 'onChange' || isEnd
+      const isRtl = table.options.columnResizeDirection === 'rtl'
 
       // one notification flush per tick instead of two
       table._reactivity.batch(() => {
+        let committedSizing: ColumnSizingState | undefined
+        let isSync = true
+
         table_setColumnResizing(table, (old) => {
-          const deltaDirection =
-            table.options.columnResizeDirection === 'rtl' ? -1 : 1
-          const deltaOffset =
-            (clientXPos - (old.startOffset ?? 0)) * deltaDirection
-          const startSize = old.startSize ?? 0
-          const deltaPercentage = Math.max(
-            startSize > 0 ? deltaOffset / startSize : 0,
-            -0.999999,
+          const [deltaOffset, deltaPercentage] = computeResizeDelta(
+            clientXPos,
+            old.startOffset ?? 0,
+            old.startSize ?? 0,
+            isRtl,
           )
 
           // new sizes are only read at commit and are recomputed from
           // absolute positions each time, so skip them on onEnd-mode moves
-          if (isCommit) {
-            const columnSizingStart = old.columnSizingStart
-            for (let i = 0; i < columnSizingStart.length; i++) {
-              const entry = columnSizingStart[i]!
-              const headerSize = entry[1]
-              newColumnSizing[entry[0]] =
-                Math.round(
-                  Math.max(
-                    headerSize > 0
-                      ? headerSize + headerSize * deltaPercentage
-                      : deltaOffset / columnSizingStart.length,
-                    0,
-                  ) * 100,
-                ) / 100
-            }
+          if (isCommit && isSync) {
+            committedSizing = computeColumnSizing(
+              old.columnSizingStart,
+              deltaOffset,
+              deltaPercentage,
+            )
           }
 
           return {
@@ -169,11 +194,34 @@ export function header_getResizeHandler<
             deltaPercentage,
           }
         })
+        isSync = false
 
         if (isCommit) {
-          table_setColumnSizing(table, (old) =>
-            Object.assign(makeObjectMap<number>(), old, newColumnSizing),
-          )
+          const snapshotSizing = committedSizing
+          table_setColumnSizing(table, (old) => {
+            if (snapshotSizing) {
+              return Object.assign(makeObjectMap<number>(), old, snapshotSizing)
+            }
+            const currentResizing = table.atoms.columnResizing?.get()
+            const activeStart = currentResizing?.columnSizingStart.length
+              ? currentResizing
+              : undefined
+            const [deltaOffset, deltaPercentage] = computeResizeDelta(
+              clientXPos,
+              activeStart?.startOffset ?? clientX,
+              activeStart?.startSize ?? startSize,
+              isRtl,
+            )
+            return Object.assign(
+              makeObjectMap<number>(),
+              old,
+              computeColumnSizing(
+                activeStart?.columnSizingStart ?? columnSizingStart,
+                deltaOffset,
+                deltaPercentage,
+              ),
+            )
+          })
         }
       })
     }

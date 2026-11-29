@@ -1225,3 +1225,111 @@ describe('auto filter fn for date columns', () => {
     ).toEqual(['in range'])
   })
 })
+
+describe('PR-8b filterFns boundary hardening', () => {
+  const makeAnyRow = (value: unknown) => ({ getValue: () => value }) as any
+
+  it('treats null endpoints as open-ended in between and betweenInclusive', () => {
+    const row = mockRows[0]! // age 30
+    const negRow = makeAnyRow(-5)
+
+    // between (exclusive)
+    expect(filterFns.between(row, 'age', [null, 31])).toBe(true)
+    expect(filterFns.between(row, 'age', [null, 30])).toBe(false)
+    expect(filterFns.between(row, 'age', [null, -1])).toBe(false)
+    expect(filterFns.between(row, 'age', [29, null])).toBe(true)
+    expect(filterFns.between(row, 'age', [31, null])).toBe(false)
+    expect(filterFns.between(negRow, 'age', [-10, null])).toBe(true)
+    expect(filterFns.between(row, 'age', [null, null])).toBe(true)
+
+    // betweenInclusive
+    expect(filterFns.betweenInclusive(row, 'age', [null, 30])).toBe(true)
+    expect(filterFns.betweenInclusive(row, 'age', [null, -1])).toBe(false)
+    expect(filterFns.betweenInclusive(row, 'age', [30, null])).toBe(true)
+    expect(filterFns.betweenInclusive(row, 'age', [31, null])).toBe(false)
+    expect(filterFns.betweenInclusive(negRow, 'age', [-10, null])).toBe(true)
+    expect(filterFns.betweenInclusive(row, 'age', [null, null])).toBe(true)
+  })
+
+  it('safely returns false on non-array or nullish filter values across range filters without throwing', () => {
+    const row = mockRows[0]! // age 30
+    const dateRow = makeAnyRow(new Date('2026-01-10'))
+
+    for (const bad of [null, undefined, 99, '99', { min: 0, max: 100 }]) {
+      expect(filterFns.between(row, 'age', bad as any)).toBe(false)
+      expect(filterFns.betweenInclusive(row, 'age', bad as any)).toBe(false)
+
+      const resolvedNum = filterFn_inNumberRange.resolveFilterValue!(bad)
+      expect(resolvedNum).toEqual([Infinity, -Infinity])
+      expect(filterFn_inNumberRange(row, 'age', resolvedNum)).toBe(false)
+      expect(filterFn_inNumberRange(row, 'age', bad as any)).toBe(false)
+
+      const resolvedDate = filterFn_inDateRange.resolveFilterValue!(bad)
+      expect(resolvedDate).toEqual([Infinity, -Infinity])
+      expect(filterFn_inDateRange(dateRow, 'when', resolvedDate)).toBe(false)
+      expect(filterFn_inDateRange(dateRow, 'when', bad as any)).toBe(false)
+    }
+
+    // End-to-end table filtering with scalar 99 on inNumberRange (autoRemove keeps 99 per #6353)
+    const numFeatures = testFeatures({
+      columnFilteringFeature,
+      filteredRowModel: createFilteredRowModel(),
+      filterFns,
+    })
+    const numTable = constructTable<typeof numFeatures, { age: number }>({
+      features: numFeatures,
+      data: [{ age: 10 }, { age: 99 }],
+      columns: [{ accessorKey: 'age', id: 'age', filterFn: 'inNumberRange' }],
+      initialState: {
+        columnFilters: [{ id: 'age', value: 99 }],
+      },
+    })
+    expect(numTable.getFilteredRowModel().rows).toEqual([])
+  })
+
+  it('handles Symbol data and filter values without throwing TypeError', () => {
+    const symA = Symbol('a')
+    const symB = Symbol('b')
+    const symZ = Symbol('z')
+    const symRow = makeAnyRow(symB)
+    const numRow = mockRows[0]! // age 30
+
+    expect(filterFn_greaterThan(symRow, 'v', symA)).toBe(true)
+    expect(filterFn_greaterThan(numRow, 'age', symA)).toBe(false)
+    expect(filterFn_greaterThan(symRow, 'v', 30)).toBe(true)
+    expect(filterFn_greaterThanOrEqualTo(symRow, 'v', symB)).toBe(true)
+    expect(filterFn_lessThan(symRow, 'v', symZ)).toBe(true)
+    expect(filterFn_lessThanOrEqualTo(symRow, 'v', symB)).toBe(true)
+
+    expect(filterFns.between(symRow, 'v', [symA, symZ])).toBe(true)
+    expect(filterFns.betweenInclusive(symRow, 'v', [symB, symZ])).toBe(true)
+    expect(filterFns.between(numRow, 'age', [symA, symZ])).toBe(false)
+
+    expect(filterFn_inNumberRange.resolveFilterValue!([symA, 40])).toEqual([
+      -Infinity,
+      40,
+    ])
+    expect(filterFn_inNumberRange.resolveFilterValue!([10, symZ])).toEqual([
+      10,
+      Infinity,
+    ])
+    expect(filterFn_inNumberRange(symRow, 'v', [0, 100])).toBe(false)
+
+    const d = new Date('2026-01-15')
+    expect(filterFn_inDateRange.resolveFilterValue!([symA, d])).toEqual([
+      -Infinity,
+      d.getTime(),
+    ])
+    expect(filterFn_inDateRange.resolveFilterValue!([d, symZ])).toEqual([
+      d.getTime(),
+      Infinity,
+    ])
+    expect(
+      filterFn_inDateRange(
+        symRow,
+        'v',
+        filterFn_inDateRange.resolveFilterValue!([null, null]),
+      ),
+    ).toBe(false)
+  })
+})

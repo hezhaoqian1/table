@@ -1,6 +1,8 @@
+import { createAtom } from '@tanstack/store'
 import { describe, expect, it, vi } from 'vitest'
 import { constructTable } from '../../../../src'
 import { table_mergeOptions } from '../../../../src/static-functions'
+import { storeReactivityBindings } from '../../../../src/store-reactivity-bindings'
 import { testFeatures } from '../../../fixtures/features'
 import type { TableFeature } from '../../../../src'
 
@@ -276,6 +278,55 @@ describe('constructTable', () => {
     expect(table.options.features).toBe(features)
     expect(table.options.atoms).toBe(atoms)
     expect(table.options.initialState).toBe(initialState)
+  })
+
+  it('resets syncExternal guard in finally if an external atom set throws during wrapped sync', () => {
+    const subscriptions: Array<{ unsubscribe: () => void }> = []
+    const reactivity = {
+      ...storeReactivityBindings(),
+      wrapExternalAtoms: true,
+      addSubscription: (sub: { unsubscribe: () => void }) => {
+        subscriptions.push(sub)
+      },
+      unmount: () => {
+        for (const sub of subscriptions) {
+          sub.unsubscribe()
+        }
+      },
+    }
+
+    const externalAtom = createAtom(0)
+    vi.spyOn(externalAtom, 'set').mockImplementationOnce(() => {
+      throw new Error('external subscriber error')
+    })
+
+    const countFeature: TableFeature = {
+      getInitialState: (initialState) => ({ count: 0, ...initialState }) as any,
+    }
+    const features = {
+      ...testFeatures({}),
+      coreReactivityFeature: reactivity,
+      countFeature,
+    } as any
+
+    const table = constructTable({
+      features,
+      atoms: { count: externalAtom },
+      columns: [],
+      data: [],
+    } as any) as any
+
+    const wrappedAtom = table.options.atoms.count
+    expect(wrappedAtom).not.toBe(externalAtom)
+
+    expect(() => wrappedAtom.set(1)).toThrow('external subscriber error')
+
+    // syncExternal must have been reset by finally so external updates still propagate
+    externalAtom.set(2)
+    expect(wrappedAtom.get()).toBe(2)
+    expect(table.atoms.count.get()).toBe(2)
+
+    reactivity.unmount()
   })
 })
 

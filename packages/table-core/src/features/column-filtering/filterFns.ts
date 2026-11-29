@@ -324,33 +324,17 @@ export const filterFn_inNumberRange = /* @__PURE__ */ tagFilterFn(
       // Guard against non-numeric values: JavaScript's loose relational
       // coercion would otherwise let values such as `null`, `''` and booleans
       // slip into a numeric range (`null >= 0 && null <= 20` is true)
-      if (typeof dataValue !== 'number' || Number.isNaN(dataValue)) {
+      if (
+        typeof dataValue !== 'number' ||
+        Number.isNaN(dataValue) ||
+        !Array.isArray(filterValue)
+      ) {
         return false
       }
       const [min, max] = filterValue
       return dataValue >= min && dataValue <= max
     },
-    resolveFilterValue: (val: [any, any]) => {
-      const [unsafeMin, unsafeMax] = val
-
-      const parsedMin =
-        typeof unsafeMin !== 'number' ? parseFloat(unsafeMin) : unsafeMin
-      const parsedMax =
-        typeof unsafeMax !== 'number' ? parseFloat(unsafeMax) : unsafeMax
-
-      let min =
-        unsafeMin === null || Number.isNaN(parsedMin) ? -Infinity : parsedMin
-      let max =
-        unsafeMax === null || Number.isNaN(parsedMax) ? Infinity : parsedMax
-
-      if (min > max) {
-        const temp = min
-        min = max
-        max = temp
-      }
-
-      return [min, max] as const
-    },
+    resolveFilterValue: (val: unknown) => resolveRange(val, parseNumberEndpoint),
     autoRemove: (val: any) =>
       testFalsy(val) ||
       (Array.isArray(val) && testFalsy(val[0]) && testFalsy(val[1])),
@@ -369,26 +353,13 @@ export const filterFn_inNumberRange = /* @__PURE__ */ tagFilterFn(
  */
 export const filterFn_inDateRange = /* @__PURE__ */ constructFilterFn({
   filter: (dataValue: number, filterValue: [number, number]) => {
+    if (!Array.isArray(filterValue)) {
+      return false
+    }
     const [min, max] = filterValue
     return dataValue >= min && dataValue <= max
   },
-  resolveFilterValue: (val: [any, any]) => {
-    const [unsafeMin, unsafeMax] = val
-
-    const parsedMin = toDateTimestamp(unsafeMin)
-    const parsedMax = toDateTimestamp(unsafeMax)
-
-    let min = Number.isNaN(parsedMin) ? -Infinity : parsedMin
-    let max = Number.isNaN(parsedMax) ? Infinity : parsedMax
-
-    if (min > max) {
-      const temp = min
-      min = max
-      max = temp
-    }
-
-    return [min, max] as const
-  },
+  resolveFilterValue: (val: unknown) => resolveRange(val, toDateTimestamp),
   resolveDataValue: (val: any) => toDateTimestamp(val),
   autoRemove: (val: any) =>
     testFalsy(val) ||
@@ -517,6 +488,35 @@ function testValueEmpty(dataValue: any) {
   return dataValue == null || String(dataValue).trim() === ''
 }
 
+function toNumberSafe(val: unknown): number {
+  return typeof val === 'symbol' ? NaN : Number(val)
+}
+
+function parseNumberEndpoint(val: unknown): number {
+  if (typeof val === 'number') return val
+  if (val == null || typeof val === 'symbol') return NaN
+  return parseFloat(String(val))
+}
+
+function resolveRange(
+  val: unknown,
+  parse: (v: unknown) => number,
+): readonly [number, number] {
+  if (!Array.isArray(val)) {
+    return [Infinity, -Infinity] as const
+  }
+  const parsedMin = parse(val[0])
+  const parsedMax = parse(val[1])
+  let min = Number.isNaN(parsedMin) ? -Infinity : parsedMin
+  let max = Number.isNaN(parsedMax) ? Infinity : parsedMax
+  if (min > max) {
+    const temp = min
+    min = max
+    max = temp
+  }
+  return [min, max] as const
+}
+
 function toDateTimestamp(value: any): number {
   if (value instanceof Date) {
     return value.getTime()
@@ -524,17 +524,17 @@ function toDateTimestamp(value: any): number {
   if (typeof value === 'number') {
     return value
   }
-  // Guard nullish and blank values explicitly: `new Date(null)` is the epoch,
-  // not an invalid date.
-  if (value == null || value === '') {
+  // Guard nullish, blank, and symbol values explicitly: `new Date(null)` is
+  // the epoch, not an invalid date, and `new Date(Symbol())` throws.
+  if (value == null || value === '' || typeof value === 'symbol') {
     return NaN
   }
   return new Date(value).getTime()
 }
 
 function compareGreaterThan(dataValue: any, filterValue: any): boolean {
-  const numericDataValue = dataValue == null ? 0 : +dataValue
-  const numericFilterValue = Number(filterValue)
+  const numericDataValue = dataValue == null ? 0 : toNumberSafe(dataValue)
+  const numericFilterValue = toNumberSafe(filterValue)
 
   if (!isNaN(numericFilterValue) && !isNaN(numericDataValue)) {
     return numericDataValue > numericFilterValue
@@ -556,8 +556,11 @@ function compareBetween(
   filterValues: [unknown, unknown],
   inclusive: boolean,
 ): boolean {
+  if (!Array.isArray(filterValues)) {
+    return false
+  }
   const min = filterValues[0]
-  const hasMin = min !== '' && min !== undefined
+  const hasMin = !testFalsy(min)
   if (hasMin) {
     const passesMin = inclusive
       ? compareGreaterThanOrEqualTo(dataValue, min)
@@ -568,13 +571,13 @@ function compareBetween(
   }
 
   const max = filterValues[1]
-  if (max === '' || max === undefined) {
+  if (testFalsy(max)) {
     return true
   }
 
   if (hasMin) {
-    const numericMin = Number(min)
-    const numericMax = Number(max)
+    const numericMin = toNumberSafe(min)
+    const numericMax = toNumberSafe(max)
     if (!isNaN(numericMin) && !isNaN(numericMax) && numericMin > numericMax) {
       return true
     }

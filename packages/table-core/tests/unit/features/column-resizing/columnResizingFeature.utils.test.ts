@@ -660,6 +660,98 @@ describe('header_getResizeHandler', () => {
 
     removeEventListenerSpy.mockRestore()
   })
+
+  it('isolates per-commit sizing snapshots when sizing updaters are deferred across multiple moves', () => {
+    const rafCallbacks: Array<FrameRequestCallback> = []
+    const rafSpy = vi
+      .spyOn(globalThis, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        rafCallbacks.push(cb)
+        return rafCallbacks.length
+      })
+    const cafSpy = vi
+      .spyOn(globalThis, 'cancelAnimationFrame')
+      .mockImplementation(() => {})
+
+    const table = makeTable(1, {
+      columnResizeMode: 'onChange',
+    })
+
+    // Queue sizing updaters without executing them until after a second move
+    const queuedSizingUpdaters: Array<
+      (old: Record<string, number>) => Record<string, number>
+    > = []
+    table.options.onColumnSizingChange = (updater) => {
+      if (typeof updater === 'function') {
+        queuedSizingUpdaters.push(updater)
+      }
+    }
+
+    const header = createTestResizeHeader(table)
+    const handler = header_getResizeHandler(header as any, document)
+    handler({ type: 'mousedown', clientX: 100 })
+
+    // Move 1: +20px -> 150 + 20 = 170
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 120 }))
+    // Move 2 queued for next frame, then flushed: +50px -> 150 + 50 = 200
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 150 }))
+    rafCallbacks.shift()!(0)
+
+    expect(queuedSizingUpdaters).toHaveLength(2)
+    // Flushing updater 1 AFTER move 2 must still commit 170 (not clobbered to 200)
+    expect(queuedSizingUpdaters[0]!({})['firstName']).toBe(170)
+    expect(queuedSizingUpdaters[1]!({})['firstName']).toBe(200)
+
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 150 }))
+    rafSpy.mockRestore()
+    cafSpy.mockRestore()
+  })
+
+  it('computes accurate column sizing when controlled resizing updaters are deferred or flushed out of order', () => {
+    const table = makeTable(1, {
+      columnResizeMode: 'onChange',
+    })
+
+    // Defer BOTH resizing and sizing updaters (React 18/19 batching)
+    const queuedResizingUpdaters: Array<
+      (
+        old: ReturnType<typeof getDefaultColumnResizingState>,
+      ) => ReturnType<typeof getDefaultColumnResizingState>
+    > = []
+    const queuedSizingUpdaters: Array<
+      (old: Record<string, number>) => Record<string, number>
+    > = []
+
+    table.options.onColumnResizingChange = (updater) => {
+      if (typeof updater === 'function') {
+        queuedResizingUpdaters.push(updater)
+      }
+    }
+    table.options.onColumnSizingChange = (updater) => {
+      if (typeof updater === 'function') {
+        queuedSizingUpdaters.push(updater)
+      }
+    }
+
+    const header = createTestResizeHeader(table)
+    const handler = header_getResizeHandler(header as any, document)
+    handler({ type: 'mousedown', clientX: 100 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 150 }))
+
+    // Even if sizing updater runs BEFORE any resizing updater has executed (and twice under StrictMode)
+    expect(queuedSizingUpdaters).toHaveLength(1)
+    expect(queuedSizingUpdaters[0]!({})['firstName']).toBe(200)
+    expect(queuedSizingUpdaters[0]!({})['firstName']).toBe(200)
+
+    // Mouseup commits 180 (+80 -> 230) and resets resizing; even after reset runs first, deferred sizing updater still commits 230
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 180 }))
+    let resizingState = getDefaultColumnResizingState()
+    for (const u of queuedResizingUpdaters) {
+      resizingState = u(resizingState)
+    }
+    expect(resizingState.columnSizingStart).toEqual([])
+    expect(queuedSizingUpdaters[1]!({})['firstName']).toBe(230)
+  })
 })
 
 describe('passiveEventSupported', () => {
