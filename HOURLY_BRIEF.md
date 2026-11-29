@@ -1,11 +1,11 @@
-# Milestone Brief — 1M-Row Scroll & Row-Pinning Overhaul + Red-Team Audit Hardening + Hot-Path & Inline-Columns Speedups (`2026-11-29 14:55 +08:00`)
+# Milestone Brief — 3× 1M-Row Chromium Scenarios (Scroll + Row-Pinning + Row-Selection) + Audit Hardening (`2026-11-29 17:08 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**、`constructTable` **`5.92 kB / 6 kB`**（-80 B 核心无损余量），全仓 **73/73 Vitest `1,590/1,590` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + **100 万行行固定 `pin1m` 6/6 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。最新热路径优化：`row.getValue`/`cell.getValue` **`3.47× / 3.33×`**，100k 内联 `columns` 重渲染排序/过滤/分组复用缓存 **`111.4 ms → 0.10 ms`（`> 1,000×`）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.97 kB / 30 kB`**、`constructTable` **`5.92 kB / 6 kB`**（-80 B 核心无损余量），全仓 **73/73 Vitest `1,593/1,593` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **三个 100 万行虚拟化场景全部跑通并校验等价**：**1M 滚动 `scroll1m` 8/8 `DOM Parity: OK`** + **1M 行固定 `pin1m` 6/6 `DOM Parity: OK`** + **1M 行选择 `select1m` 6/6 `DOM Parity: OK`（6/6 `flatRowsLazy: true` & `rowsByIdLazy: true`）** + 100k 6 场景 21/21 `Parity: OK`。最新 1M 行选择实测：全选 100 万行 **`152.5 → 33.9 ms`（`4.50×`）**、取消末行 **`344.6 → 25.4 ms`（`13.57×`）**、重选末行 **`281.8 → 21.6 ms`（`13.05×`）**、清空全部 **`296.5 → 13.8 ms`（`21.49×`，TableCore `289.3 → 0.3 ms` `964×`）**，单选堆增量 **`-92.3%`**、峰值堆 **`429.7 → 224.3 MB`（`-47.8%`）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
-**Workflow**: 15-min quiet heartbeat (`task-3755`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+**Workflow**: 15-min quiet heartbeat (`task-4672`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 50 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 54 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -67,12 +67,16 @@
 48. `a717dd16` — **P0 #4.1 + P1 #1.3 `row_getValue` / `cell_getValue` Hot Path & Soundness (5 files)**: Cached reusable `table._ro` untrack getter + `columnsVersion`-invalidated `table._cm[columnId]` lookup and restored `cell_getValue` to `cell.row.getValue(cell.column.id)` (fixes duplicate column IDs & custom `table.getColumn` overrides; Tests 13–14; 200k ops median `row.getValue(plainKey)` **`82.71 → 23.87 ms` `3.47×`**, `cell.getValue()` mixed **`91.44 → 27.45 ms` `3.33×`**, `row.getValue(accessorFn)` **`18.52 → 14.58 ms` `1.27×`**; `73/73 Vitest 1,587/1,587`, `29.95 kB / 30 kB`, `constructTable 5.92 kB / 6 kB`).
 49. `0131d1b1` — **Lossless Filter Entropy Trim (1 file)**: Shortened module-private keys in `createFilteredRowModel.ts`, dropping root bundle **`29.95 → 29.88 kB / 30 kB`**.
 50. `3858873b` — **P0 #4.2 Inline-`columns` O(C) `memoDeps` Fast Path (5 files)**: Replaced raw `table.options.columns`/`defaultColumn` deps in `createSortedRowModel`, `createFilteredRowModel`, and `createGroupedRowModel` with O(C) behavioral column signatures (`id`, `plainKey ?? accessorFn`, active sort/filter/group/aggregation options) and added `_aggregationValuesCacheVersion` + `_valuesCacheVersion` invalidation in grouped/aggregation lookups. Verified 100k inline-`columns` re-render median: `sort 70.65 → 0.052 ms`, `filt 22.58 → 0.024 ms`, `grp 18.19 → 0.025 ms` (combined **`111.4 → 0.10 ms`, `> 1,000×`**, identical `RowModel` ref); Tests 15–17 (**73/73 Vitest `1,590/1,590`**, **`29.99 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+51. `b0248bcd` — `docs(lab)`: Synced `HOURLY_BRIEF.md` with commits `7e367e0d..3858873b`.
+52. `ba587ba0` — **P1 #4.4 Tail: Lazy Collapsed Grouped Row Selection (2 files)**: Early-returned on `enableRowSelection === false` or empty `rowSelection` in `isSubRowSelected`; read lazy `getGroupedRowRawRows` across `isSubRowSelected`, `isSubRowSelectedImpl`, `mutateRowIsSelected` when no row-level predicate is configured (falling back to cloned `row.subRows` for function predicates); avoided `paginatedRowModel.flatRows` in `table_getIsSomePageRowsSelected` for boolean `enableRowSelection`; added Test 18 (**73/73 Vitest `1,591/1,591`**, **`29.95 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+53. `8fc76422` — **3rd 1M-Row Scenario Minimal Repro (`--only=select1m`, 2 files, `+0 B` bundle)**: Added `?mode=select1m` (1,000,000 rows × 15 cols, capture-phase Click-to-Paint `rAF -> MessageChannel`, `window.__select1mInspect` post-paint lazy `flatRows`/`rowsById` inspection, CDP post-GC heap, 6 DOM parity checkpoints) to `benchmarks/lab/react-e2e/src/App.tsx` and `benchmarks/lab/react-e2e/run-e2e-bench.mjs`.
+54. `ab49bdd0` — **1M-Row Selection Lifecycle Overhaul (`select1m`, 2 files)**: Preserved lazy `coreRowModel.flatRows`/`rowsById` via `getModelFlatRows` (`isStockFlatRowModel`) across `isAllModelRowsSelected` and `table_toggleAllRowsSelected`; tracked clean stock-flat excluded IDs (`d`) in `allSelectedRowModelMap` so single-row select→Select All, uncheck/re-check at 1M rows (post-loop deletion avoiding V8 `Object.assign` 1M-key `OwnPropertyKeys` & `Set.has` string hashing), O(1) header `getIsAllRowsSelected`/`getIsSomeRowsSelected` (avoiding V8 1M-key `for...in` materialization), and O(1) Clear All all stay fast without leaking foreign keys; added Tests 19–20 (**73/73 Vitest `1,593/1,593`**, **`29.97 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,590/1,590` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 17 red-team audit regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **`size-limit` (minified + brotli-11, `HEAD` `3858873b`)**:
-  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (`PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,593/1,593` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 20 red-team audit & 1M-row selection regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `ab49bdd0`)**:
+  - `@tanstack/table-core (everything)`: **`29.97 kB / 30 kB`** (`26 B` headroom, `PASS`)
   - `constructTable (core features only)`: **`5.92 kB / 6 kB`** (`80 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
@@ -142,6 +146,26 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `
 | **CDP Heap** | First Pin Delta (vs mount) | `+9.09 MB` | **`+4.11 MB`** | **`-54.8%`** |
 | **CDP Heap** | Unpin-All Permanent Retained Delta | `+9.97 MB` | **`+4.97 MB`** | **`-50.2%`** |
 | **CDP Heap** | Peak Pre-GC Heap | `236.35 MB` | **`208.54 MB`** | **`-27.81 MB`** |
+
+### 0c. 3rd 1,000,000-Row Scenario — Virtualized Row Selection (`--only=select1m`, `ba587ba0` Before vs `ab49bdd0` After, 2026-11-29 17:08 +08:00)
+
+_Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `15` cols, seed=42, `ROW_HEIGHT = 32px`, capture-phase Click-to-Paint `rAF -> MessageChannel`, CDP post-GC `JSHeapUsedSize`, **6/6 checkpoints `DOM Parity: OK`** & **6/6 `flatRowsLazy: true` & `rowsByIdLazy: true`**)._
+
+| Category | Metric (`1,000,000` rows × 15 cols) | Before (`ba587ba0`) | After (`ab49bdd0`) | Improvement |
+| --- | --- | ---: | ---: | ---: |
+| **CDP Heap** | Row 0 Select Heap Delta (vs mount) | `+4.13 MB` | **`+0.32 MB`** | **`-92.3%`** (`-3.81 MB`) |
+| **CDP Heap** | Select All 1M Heap Delta (vs mount) | `+9.22 MB` | **`+5.40 MB`** | **`-41.4%`** (`-3.82 MB`) |
+| **CDP Heap** | Clear All Retained Delta (vs mount) | `+9.55 MB` | **`+5.74 MB`** | **`-39.9%`** (`-3.81 MB`) |
+| **CDP Heap** | **Peak Pre-GC Heap** | `429.70 MB` | **`224.30 MB`** | **`-47.8%`** (`-205.40 MB`) |
+| **Lazy Core** | `coreRowModel.flatRows` Lazy (6/6 steps) | `1/6` _(materialized on Step 1)_ | **`6/6` (`true`)** | **Zero eager 1M array copy** |
+| **Step 1 (Row 0)** | TableCore / Click-to-Paint | `3.60` / `12.90 ms` | **`1.20` / `12.50 ms`** | **`3.00×` / `1.03×`** |
+| **Step 2 (All 1M)** | `HeaderCheck` (`isAll`/`isSome`) | `108.70 ms` | **`0.00 ms`** | **O(1) snapshot hit** |
+| **Step 2 (All 1M)** | **Click-to-Paint** (`TableCore`) | `152.50 ms` (`137.40`) | **`33.90 ms`** (`24.00`) | **`4.50×`** (`-118.60 ms`) |
+| **Step 3 (Uncheck `999,999`)** | `Action` / `HeaderCheck` | `231.20` / `95.30 ms` | **`19.90` / `0.00 ms`** | **`11.62×` / O(1)** |
+| **Step 3 (Uncheck `999,999`)** | **Click-to-Paint** (`TableCore`) | `344.60 ms` (`327.10`) | **`25.40 ms`** (`20.00`) | **`13.57×`** (`TableCore` **`16.36×`**) |
+| **Step 4 (Re-check `999,999`)** | `Action` / `HeaderCheck` | `203.10` / `72.90 ms` | **`17.70` / `0.00 ms`** | **`11.47×` / O(1)** |
+| **Step 4 (Re-check `999,999`)** | **Click-to-Paint** (`TableCore`) | `281.80 ms` (`276.10`) | **`21.60 ms`** (`17.80`) | **`13.05×`** (`TableCore` **`15.51×`**) |
+| **Step 5 (Clear All)** | **Click-to-Paint** (`TableCore`) | `296.50 ms` (`289.30`) | **`13.80 ms`** (`0.30`) | **`21.49×`** (`TableCore` **`964.33×`**) |
 
 ---
 
@@ -270,9 +294,11 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.97 kB / 30 kB`、`constructTable 5.95 kB / 6 kB`）
-- **路线图 & 两个百万行真实浏览器场景全部落地**：PR-0..PR-9 + **1M 滚动 (`3036e5e8`)** + **1M 行固定 (`c80c8d40`)** + **红队质量加固 (`c0f3abd7`, `042b2b80`)**（`73/73` Vitest `1,583/1,583` 全绿、`0 expected fail`、`0` `@ts-ignore`）。
-- **独立只读审计（`d7731c3a`）剩余待修高价值质量项（下一轮一轮一个、先补红测再修）**：
-  1. **无损包体余量释放 + 缓存精度加固**：去除 `src/features/` 与 `src/core/` 冗余原型包装与重复逻辑（预计为根包再释放 `~300–500 B` 无损余量），同步修 `sortKeysCache` 有状态 `resolveDataValue`（P1 #1.4）与 `rowSelection`/`globalFiltering`/`createGroupedRowModel` 提前物化 `flatRows`（P1 #4.4）。
-  2. **核心热路径反超原版 + `cell_getValue` 一致性（P0 #4.1 + P1 #1.3）**：消除 plain `accessorKey` 每次 `row.getValue()` 的 `untrack` 闭包与 `tableMemo` 分配（相对原版 `3×–15×` 退化），并修复 `cell_getValue` 重复列 ID / 自定义 `table.getColumn` 与 `_valuesCache` 物化前后跳变问题。
-  3. **内联 `columns` 重渲染（P0 #4.2）**：针对 React 每次渲染新建内联 `columns` 数组导致 100k 排序/筛选/分组重算（`77.8 ms` vs `main 0.01 ms`）补活跃列签名快路径，并在真实 Chromium 验证。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.97 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）
+- **路线图 & 独立审计 P0/P1 & 三个百万行真实浏览器场景全部落地**：
+  - PR-0..PR-9 + 红队质量加固 Passes 1–3 + 独立审计 P0 #4.1（`row_getValue`/`cell_getValue` `3.47×/3.33×`）+ P0 #4.2（100k 内联 `columns` `111.4 → 0.10 ms` `>1,000×`）+ P1 #4.4（懒分组行选择）全部合入；
+  - 三个 100 万行真实 Chromium 虚拟化场景全部落地并验证等价：**1M 滚动 (`3036e5e8`, 8/8 Parity)** + **1M 行固定 (`c80c8d40`, 6/6 Parity)** + **1M 行选择 (`ab49bdd0`, 6/6 Parity, 6/6 `flatRowsLazy/rowsByIdLazy: true`)**；
+  - 全仓 **73/73 Vitest `1,593/1,593` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全过（`29.97 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）。
+- **后续可选方向（按需小块推进）**：
+  1. 1M 行场景 #4（如百万行虚拟化列宽拖拽 `resize1m` 或百万行客户端筛选/排序内存与交互极限压测），同样先补最小复现再按小块优化。
+  2. 待本机刷新 GitHub token 后推送 `ai-lab/table-core-perf` 增量提交至个人 fork（严禁推送上游或触碰 `main`）。
