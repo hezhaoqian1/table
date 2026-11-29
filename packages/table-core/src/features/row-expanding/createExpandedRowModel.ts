@@ -1,6 +1,9 @@
-import { tableMemo } from '../../utils'
-import { defineLazyProp, getGroupedRowRawRows } from '../../core/internalCache'
-import { row_getIsExpanded } from './rowExpandingFeature.utils'
+import { hasOwn, tableMemo } from '../../utils'
+import {
+  defineLazyProp,
+  getGroupedRowRawRows,
+  hasOwnCacheKey,
+} from '../../core/internalCache'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Table, Table_Internal } from '../../types/Table'
@@ -27,6 +30,7 @@ export function createExpandedRowModel<
         table.getPreExpandedRowModel(),
         table.options.paginateExpandedRows,
         table.options.manualPagination,
+        table.options.getIsRowExpanded,
       ],
       fn: () => _createExpandedRowModel(table),
     })
@@ -42,7 +46,9 @@ function _createExpandedRowModel<
 
   if (
     !rowModel.rows.length ||
-    (expanded !== true && !Object.keys(expanded ?? {}).length)
+    (!table.options.getIsRowExpanded &&
+      expanded !== true &&
+      (!expanded || !hasOwnCacheKey(expanded)))
   ) {
     return rowModel
   }
@@ -64,6 +70,23 @@ export function expandRows<
   TFeatures extends TableFeatures,
   TData extends RowData = any,
 >(rowModel: RowModel<TFeatures, TData>): RowModel<TFeatures, TData> {
+  const rootRows = rowModel.rows
+  if (!rootRows.length) return rowModel
+
+  const table = rootRows[0]!.table
+  const expanded = table.atoms.expanded?.get()
+  const getIsRowExpanded = table.options.getIsRowExpanded
+  const isAllExpanded = expanded === true
+  const expandedMap = expanded && expanded !== true ? expanded : undefined
+
+  if (
+    !getIsRowExpanded &&
+    !isAllExpanded &&
+    (!expandedMap || !hasOwnCacheKey(expandedMap))
+  ) {
+    return rowModel
+  }
+
   const expandedRows: Array<Row<TFeatures, TData>> = []
 
   const handleRow = (row: Row<TFeatures, TData>) => {
@@ -71,12 +94,26 @@ export function expandRows<
 
     const raw = getGroupedRowRawRows(row)
     const hasSubRows = raw ? raw.length > 0 : row.subRows.length > 0
-    if (hasSubRows && row_getIsExpanded(row)) {
-      row.subRows.forEach(handleRow)
+    if (
+      hasSubRows &&
+      Boolean(
+        getIsRowExpanded?.(row) ??
+          (isAllExpanded ||
+            (expandedMap !== undefined &&
+              hasOwn(expandedMap, row.id) &&
+              expandedMap[row.id])),
+      )
+    ) {
+      const subRows = row.subRows
+      for (let i = 0; i < subRows.length; i++) {
+        handleRow(subRows[i]!)
+      }
     }
   }
 
-  rowModel.rows.forEach(handleRow)
+  for (let i = 0; i < rootRows.length; i++) {
+    handleRow(rootRows[i]!)
+  }
 
   const out = { rows: expandedRows } as RowModel<TFeatures, TData>
   defineLazyProp(out, 'flatRows', () => rowModel.flatRows)

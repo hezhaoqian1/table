@@ -188,6 +188,9 @@ export function table_getIsSomeRowsExpanded<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
+  if (table.options.getIsRowExpanded) {
+    return table.getRowModel().flatRows.some((row) => row_getIsExpanded(row))
+  }
   const expanded = table.atoms.expanded?.get() ?? {}
   return expanded === true || Object.values(expanded).some(Boolean)
 }
@@ -211,13 +214,15 @@ export function table_getIsAllRowsExpanded<
 >(table: Table_Internal<TFeatures, TData>) {
   const expanded = table.atoms.expanded?.get() ?? {}
 
-  // If expanded is true, save some cycles and return true
-  if (expanded === true) {
-    return true
-  }
+  if (!table.options.getIsRowExpanded) {
+    // If expanded is true, save some cycles and return true
+    if (expanded === true) {
+      return true
+    }
 
-  if (!Object.keys(expanded).length) {
-    return false
+    if (!Object.keys(expanded).length) {
+      return false
+    }
   }
 
   const expandableRows = table
@@ -238,10 +243,11 @@ export function table_getIsAllRowsExpanded<
 }
 
 /**
- * Computes the deepest expanded row id depth.
+ * Computes the deepest expanded row depth.
  *
- * Row ids are split on `.`; expanded-all state scans the current row model's
- * expandable rows, while explicit expanded state scans its expanded id keys.
+ * Prefers each expanded row's `depth + 1` from the current row model and falls
+ * back to `.`-delimited id segment count for stale or synthetic ids absent
+ * from `rowsById`.
  *
  * @example
  * ```ts
@@ -253,20 +259,35 @@ export function table_getExpandedDepth<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
   let maxDepth = 0
-
   const expanded = table.atoms.expanded?.get()
+  const getIsRowExpanded = table.options.getIsRowExpanded
 
-  const rowIds =
-    expanded === true
-      ? Object.values(table.getRowModel().rowsById)
-          .filter((row) => row_getCanExpand(row))
-          .map((row) => row.id)
-      : Object.keys(expanded ?? {})
+  if (expanded === true || getIsRowExpanded) {
+    const flatRows = table.getRowModel().flatRows
+    for (let i = 0; i < flatRows.length; i++) {
+      const row = flatRows[i]!
+      if (
+        row_getCanExpand(row) &&
+        (!getIsRowExpanded || row_getIsExpanded(row))
+      ) {
+        const d = row.depth + 1
+        if (d > maxDepth) maxDepth = d
+      }
+    }
+    return maxDepth
+  }
 
-  rowIds.forEach((id) => {
-    const splitId = id.split('.')
-    maxDepth = Math.max(maxDepth, splitId.length)
-  })
+  if (!expanded) return 0
+
+  let rowsById: Record<string, Row<TFeatures, TData>> | undefined
+  for (const id in expanded) {
+    if (hasOwn(expanded, id) && expanded[id]) {
+      rowsById ??= table.getRowModel().rowsById
+      const row = hasOwn(rowsById, id) ? rowsById[id] : undefined
+      const d = row ? row.depth + 1 : id.split('.').length
+      if (d > maxDepth) maxDepth = d
+    }
+  }
 
   return maxDepth
 }
@@ -409,9 +430,22 @@ export function row_getIsAllParentsExpanded<
 >(row: Row<TFeatures, TData>) {
   let isFullyExpanded = true
   let currentRow = row
+  let visited: Set<string> | undefined
 
-  while (isFullyExpanded && currentRow.parentId) {
-    currentRow = row.table.getRow(currentRow.parentId, true)
+  while (isFullyExpanded && currentRow.parentId !== undefined) {
+    const parentId = currentRow.parentId
+    if (
+      parentId === row.id ||
+      parentId === currentRow.id ||
+      visited?.has(parentId)
+    ) {
+      return false
+    }
+    if (currentRow !== row) {
+      visited ??= new Set<string>([row.id])
+      visited.add(currentRow.id)
+    }
+    currentRow = row.table.getRow(parentId, true)
     isFullyExpanded = row_getIsExpanded(currentRow)
   }
 

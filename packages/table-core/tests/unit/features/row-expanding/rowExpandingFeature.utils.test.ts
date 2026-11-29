@@ -543,3 +543,150 @@ describe('table_autoResetExpanded', () => {
     expect(onExpandedChange).not.toHaveBeenCalled()
   })
 })
+
+describe('PR-8a edge correctness & hardening', () => {
+  it('expands rows via options.getIsRowExpanded even when expanded state is empty and invalidates on option update', () => {
+    const table = makeTable({
+      getIsRowExpanded: (row) => row.id === '0',
+    })
+
+    // state.expanded is {}, yet getIsRowExpanded marks '0' expanded
+    expect(table.getExpandedRowModel().rows.map((r) => r.id)).toEqual([
+      '0',
+      '0.0',
+      '0.1',
+      '1',
+      '2',
+    ])
+    expect(table_getIsSomeRowsExpanded(table)).toBe(true)
+    expect(table_getIsAllRowsExpanded(table)).toBe(false)
+    expect(table_getExpandedDepth(table)).toBe(1)
+
+    // Updating getIsRowExpanded invalidates the expanded row model memo
+    table.setOptions((prev) => ({
+      ...prev,
+      getIsRowExpanded: () => true,
+    }))
+    expect(table.getExpandedRowModel().rows.map((r) => r.id)).toEqual([
+      '0',
+      '0.0',
+      '0.1',
+      '1',
+      '1.0',
+      '1.1',
+      '2',
+      '2.0',
+      '2.1',
+    ])
+    expect(table_getIsAllRowsExpanded(table)).toBe(true)
+    expect(table_getExpandedDepth(table)).toBe(1)
+
+    // Overriding to false wins even when expanded state is true or map-populated
+    table.setExpanded(true)
+    table.setOptions((prev) => ({
+      ...prev,
+      getIsRowExpanded: () => false,
+    }))
+    expect(table.getExpandedRowModel().rows.map((r) => r.id)).toEqual([
+      '0',
+      '1',
+      '2',
+    ])
+    expect(table_getIsSomeRowsExpanded(table)).toBe(false)
+    expect(table_getIsAllRowsExpanded(table)).toBe(false)
+    expect(table_getExpandedDepth(table)).toBe(0)
+
+    table.setExpanded({ '0': true })
+    expect(table_getExpandedDepth(table)).toBe(0)
+  })
+
+  it('computes table_getExpandedDepth from row.depth + 1 for custom dotted/UUID row IDs, ignores false entries, and falls back for stale IDs', () => {
+    interface Node {
+      key: string
+      subRows?: Array<Node>
+    }
+    const treeData: Array<Node> = [
+      {
+        key: 'alice@foo.com',
+        subRows: [
+          {
+            key: 'uuid-child-1',
+            subRows: [{ key: 'uuid-grandchild-1' }],
+          },
+        ],
+      },
+    ]
+    const treeTable = constructTable({
+      features,
+      data: treeData,
+      columns: [{ id: 'key', accessorKey: 'key' }],
+      getSubRows: (r) => r.subRows,
+      getRowId: (r) => r.key,
+    })
+
+    // Dotted email at depth 0 has expanded depth 1 (not 2)
+    treeTable.setExpanded({ 'alice@foo.com': true })
+    expect(table_getExpandedDepth(treeTable)).toBe(1)
+
+    // Dotless UUID at depth 1 has expanded depth 2 (not 1)
+    treeTable.setExpanded({ 'alice@foo.com': true, 'uuid-child-1': true })
+    expect(table_getExpandedDepth(treeTable)).toBe(2)
+
+    // Falsy entries are ignored
+    treeTable.setExpanded({ 'alice@foo.com': false })
+    expect(table_getExpandedDepth(treeTable)).toBe(0)
+
+    // Expanded-all state measures depth from row.depth + 1 on expandable rows
+    treeTable.setExpanded(true)
+    expect(table_getExpandedDepth(treeTable)).toBe(2)
+
+    // Stale/synthetic IDs absent from rowsById fall back to '.'-split length
+    treeTable.setExpanded({ 'stale.a.b': true })
+    expect(table_getExpandedDepth(treeTable)).toBe(3)
+  })
+
+  it('handles empty-string parentId and terminates safely on cyclic parentId chains in row_getIsAllParentsExpanded', () => {
+    interface Node {
+      key: string
+      subRows?: Array<Node>
+    }
+    const emptyParentData: Array<Node> = [
+      {
+        key: '',
+        subRows: [{ key: 'child-of-empty' }],
+      },
+    ]
+    const emptyParentTable = constructTable({
+      features,
+      data: emptyParentData,
+      columns: [{ id: 'key', accessorKey: 'key' }],
+      getSubRows: (r) => r.subRows,
+      getRowId: (r) => r.key,
+    })
+
+    const child = emptyParentTable.getRow('child-of-empty', true)
+    expect(child.parentId).toBe('')
+    expect(row_getIsAllParentsExpanded(child)).toBe(false)
+
+    emptyParentTable.setExpanded({ '': true })
+    expect(row_getIsAllParentsExpanded(child)).toBe(true)
+
+    // Cyclic parentId chains (self, 2-node, and 3-node) must not hang
+    const cycleTable = makeTable({ initialState: { expanded: true } }, [3])
+    const r0 = cycleTable.getRow('0')
+    const r1 = cycleTable.getRow('1')
+    const r2 = cycleTable.getRow('2')
+
+    r0.parentId = '0'
+    expect(row_getIsAllParentsExpanded(r0)).toBe(false)
+
+    r0.parentId = '1'
+    r1.parentId = '0'
+    expect(row_getIsAllParentsExpanded(r0)).toBe(false)
+
+    r0.parentId = '1'
+    r1.parentId = '2'
+    r2.parentId = '1'
+    expect(row_getIsAllParentsExpanded(r0)).toBe(false)
+  })
+})

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   constructTable,
+  createExpandedRowModel,
   createPaginatedRowModel,
+  rowExpandingFeature,
   rowPaginationFeature,
 } from '../../../../src'
 import {
@@ -623,5 +625,158 @@ describe('table_autoResetPageIndex', () => {
     table_autoResetPageIndex(table)
 
     expect(table.atoms.pagination.get().pageIndex).toBe(0)
+  })
+})
+
+describe('PR-8a pagination edge correctness & hardening', () => {
+  it('guards NaN and non-positive pageIndex/pageSize in setters, getPageCount, getPageOptions, and createPaginatedRowModel', () => {
+    const onPaginationChange = vi.fn()
+    const table = makeTable(25, {
+      onPaginationChange,
+      manualPagination: true,
+      pageCount: 3,
+    })
+
+    table_setPageIndex(table, Number.NaN)
+    expect(
+      getUpdaterResult(onPaginationChange, { pageIndex: 2, pageSize: 10 }),
+    ).toEqual({ pageIndex: 0, pageSize: 10 })
+
+    onPaginationChange.mockClear()
+    table_setPageIndex(table, Infinity)
+    expect(
+      getUpdaterResult(onPaginationChange, { pageIndex: 0, pageSize: 10 }),
+    ).toEqual({ pageIndex: 2, pageSize: 10 })
+
+    // NaN pageCount does not poison pageIndex
+    onPaginationChange.mockClear()
+    const nanCountTable = makeTable(25, {
+      onPaginationChange,
+      manualPagination: true,
+      pageCount: Number.NaN,
+    })
+    table_setPageIndex(nanCountTable, 4)
+    expect(
+      getUpdaterResult(onPaginationChange, { pageIndex: 0, pageSize: 10 }),
+    ).toEqual({ pageIndex: 4, pageSize: 10 })
+
+    // NaN pageSize preserves prior state identity even on invalid/infinite old state
+    onPaginationChange.mockClear()
+    table_setPageSize(table, Number.NaN)
+    const oldValid = { pageIndex: 2, pageSize: 10 }
+    expect(getUpdaterResult(onPaginationChange, oldValid)).toBe(oldValid)
+    const oldZeroSize = { pageIndex: 0, pageSize: 0 }
+    expect(getUpdaterResult(onPaginationChange, oldZeroSize)).toBe(oldZeroSize)
+    const oldInfSize = { pageIndex: 2, pageSize: Infinity }
+    expect(getUpdaterResult(onPaginationChange, oldInfSize)).toBe(oldInfSize)
+
+    // Non-finite old pageIndex or overflow resets pageIndex safely to 0
+    onPaginationChange.mockClear()
+    table_setPageSize(table, 20)
+    expect(
+      getUpdaterResult(onPaginationChange, { pageIndex: Infinity, pageSize: 10 }),
+    ).toEqual({ pageIndex: 0, pageSize: 20 })
+    expect(
+      getUpdaterResult(onPaginationChange, {
+        pageIndex: Number.MAX_VALUE,
+        pageSize: 10,
+      }),
+    ).toEqual({ pageIndex: 0, pageSize: 20 })
+
+    // Non-finite & fractional pageCount never throw RangeError in getPageOptions
+    expect(
+      table_getPageOptions(
+        makeTable(25, { manualPagination: true, pageCount: Infinity }),
+      ),
+    ).toEqual([])
+    expect(
+      table_getPageOptions(
+        makeTable(25, { manualPagination: true, pageCount: Number.NaN }),
+      ),
+    ).toEqual([])
+    expect(
+      table_getPageOptions(
+        makeTable(25, { manualPagination: true, pageCount: -1 }),
+      ),
+    ).toEqual([])
+    expect(
+      table_getPageOptions(
+        makeTable(25, { manualPagination: true, pageCount: 2.7 }),
+      ),
+    ).toEqual([0, 1])
+
+    // Invalid controlled pageSize / pageIndex return 0 pages and empty page rows (never rows.slice(0, -2))
+    for (const badState of [
+      { pageIndex: 0, pageSize: 0 },
+      { pageIndex: 0, pageSize: -2 },
+      { pageIndex: 0, pageSize: Number.NaN },
+      { pageIndex: -1, pageSize: 5 },
+      { pageIndex: Number.NaN, pageSize: 5 },
+    ]) {
+      const badTable = makeTable(10, { state: { pagination: badState } })
+      expect(badTable.getPaginatedRowModel().rows).toEqual([])
+      expect(badTable.getPaginatedRowModel().flatRows).toEqual([])
+      if (!(badState.pageSize > 0)) {
+        expect(table_getPageCount(badTable)).toBe(0)
+        expect(table_getPageOptions(badTable)).toEqual([])
+      }
+    }
+  })
+
+  it('invalidates createPaginatedRowModel when getIsRowExpanded changes with paginateExpandedRows: false and handles flat flatRows fast path', () => {
+    interface Node {
+      id: string
+      subRows?: Array<Node>
+    }
+    const expPagFeatures = testFeatures({
+      rowExpandingFeature,
+      rowPaginationFeature,
+      expandedRowModel: createExpandedRowModel(),
+      paginatedRowModel: createPaginatedRowModel(),
+    })
+
+    const treeTable = constructTable({
+      features: expPagFeatures,
+      data: [
+        { id: 'p0', subRows: [{ id: 'c0' }] },
+        { id: 'p1', subRows: [{ id: 'c1' }] },
+      ] as Array<Node>,
+      columns: [{ id: 'id', accessorKey: 'id' }],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      paginateExpandedRows: false,
+      getIsRowExpanded: (row) => row.id === 'p0',
+      initialState: { pagination: { pageIndex: 0, pageSize: 1 } },
+    })
+
+    // state.expanded is {}, yet getIsRowExpanded expands p0 on page 0
+    expect(treeTable.getPaginatedRowModel().rows.map((r) => r.id)).toEqual([
+      'p0',
+      'c0',
+    ])
+
+    // Changing getIsRowExpanded invalidates createPaginatedRowModel
+    treeTable.setOptions((prev) => ({
+      ...prev,
+      getIsRowExpanded: () => false,
+    }))
+    expect(treeTable.getPaginatedRowModel().rows.map((r) => r.id)).toEqual([
+      'p0',
+    ])
+
+    // Flat table pageSize: Infinity reuses prePaginatedRowModel.flatRows; sliced page returns clean flatRows copy
+    const flatInf = makeTable(5, {
+      initialState: { pagination: { pageIndex: 0, pageSize: Infinity } },
+    })
+    expect(flatInf.getPaginatedRowModel().flatRows).toBe(
+      flatInf.getPrePaginatedRowModel().flatRows,
+    )
+
+    const flatSliced = makeTable(5, {
+      initialState: { pagination: { pageIndex: 1, pageSize: 2 } },
+    })
+    const slicedModel = flatSliced.getPaginatedRowModel()
+    expect(slicedModel.flatRows.map((r) => r.id)).toEqual(['2', '3'])
+    expect(slicedModel.flatRows).not.toBe(slicedModel.rows)
   })
 })

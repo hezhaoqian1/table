@@ -123,11 +123,14 @@ export function table_setPageIndex<
 
     const maxPageIndex =
       typeof table.options.pageCount === 'undefined' ||
-      table.options.pageCount === -1
+      table.options.pageCount === -1 ||
+      Number.isNaN(table.options.pageCount)
         ? Number.MAX_SAFE_INTEGER
         : table.options.pageCount - 1
 
-    pageIndex = Math.max(0, Math.min(pageIndex, maxPageIndex))
+    pageIndex = Number.isNaN(pageIndex)
+      ? 0
+      : Math.max(0, Math.min(pageIndex, maxPageIndex))
 
     return {
       ...old,
@@ -200,11 +203,22 @@ export function table_setPageSize<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, updater: Updater<number>) {
   table_setPagination(table, (old) => {
-    const pageSize = Math.max(1, functionalUpdate(updater, old.pageSize))
+    const rawSize = functionalUpdate(updater, old.pageSize)
+    if (Number.isNaN(rawSize)) {
+      return old
+    }
+    const pageSize = Math.max(1, rawSize)
     const topRowIndex =
-      old.pageSize === Infinity ? 0 : old.pageSize * old.pageIndex
+      !Number.isFinite(old.pageSize) ||
+      !(old.pageSize > 0) ||
+      !Number.isFinite(old.pageIndex) ||
+      !(old.pageIndex > 0)
+        ? 0
+        : old.pageSize * old.pageIndex
     const pageIndex =
-      pageSize === Infinity ? 0 : Math.floor(topRowIndex / pageSize)
+      pageSize === Infinity || !Number.isFinite(topRowIndex)
+        ? 0
+        : Math.floor(topRowIndex / pageSize)
 
     return {
       ...old,
@@ -230,9 +244,13 @@ export function table_getPageOptions<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
   const pageCount = table_getPageCount(table)
-  let pageOptions: Array<number> = []
-  if (pageCount && pageCount > 0) {
-    pageOptions = [...new Array(pageCount)].fill(null).map((_, i) => i)
+  if (!Number.isFinite(pageCount) || pageCount <= 0) {
+    return []
+  }
+  const count = Math.floor(pageCount)
+  const pageOptions = new Array<number>(count)
+  for (let i = 0; i < count; i++) {
+    pageOptions[i] = i
   }
   return pageOptions
 }
@@ -409,6 +427,10 @@ export function table_getPageCount<
 
   const rowCount = table_getRowCount(table)
   const pageSize = table.atoms.pagination?.get()?.pageSize ?? defaultPageSize
+
+  if (Number.isNaN(pageSize) || pageSize <= 0) {
+    return 0
+  }
 
   if (pageSize === Infinity && Number.isFinite(rowCount) && rowCount > 0) {
     return 1
