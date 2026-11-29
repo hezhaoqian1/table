@@ -2059,4 +2059,225 @@ describe('red-team audit regressions', () => {
     expect(filtered.rows.map((r) => r.id)).toEqual(['p0'])
     expect(filtered.rows[0]!.columnFilters).toEqual({ dept: true })
   })
+
+  it('32. multi-column LSD radix, lazy prefix-int splitMode, and nullable-Int32 sortUndefined parity', () => {
+    interface MultiRow {
+      id: number
+      dept: string
+      salary: number | null | undefined
+      name: string
+      allNullish: null | undefined
+      bailSalary: number | null
+      bailBigNum: string
+      bailInternalDigit: string
+    }
+
+    const depts = ['Eng', 'Sales', 'Ops', 'HR']
+    const edgeNames = [
+      'alice 0',
+      'alice 00',
+      'alice 01',
+      'alice 1',
+      'alice 10',
+      'Alice 1',
+      'alice ',
+      'alice',
+      'alice!',
+      '',
+      '0',
+      '2',
+      '10',
+      'Bob 0',
+      'bob 2',
+      'bob 10',
+    ]
+    const rows: Array<MultiRow> = []
+    // 2500 rows (> 2048 unique names) to deterministically trigger lazy splitMode
+    for (let i = 0; i < 2500; i++) {
+      const salary =
+        i % 17 === 0
+          ? null
+          : i % 23 === 0
+            ? undefined
+            : ((i * 7919) % 4000) - 2000
+      const name =
+        i < edgeNames.length * 4
+          ? edgeNames[i % edgeNames.length]!
+          : `${i % 3 === 0 ? 'Alice ' : i % 3 === 1 ? 'alice ' : 'Zed-'}${((i * 131) % 2400) + 1}`
+      rows.push({
+        id: i,
+        dept: depts[i % depts.length]!,
+        salary,
+        name,
+        allNullish: i % 2 === 0 ? null : undefined,
+        bailSalary:
+          i === 10
+            ? -2_147_483_648
+            : i === 20
+              ? 2_147_483_647
+              : i % 5 === 0
+                ? null
+                : (i % 9) - 4,
+        bailBigNum: i === 2400 ? 'user 2097152' : `user ${i}`,
+        bailInternalDigit: i === 2400 ? 'v1.2.3' : `item ${i}`,
+      })
+    }
+
+    const makeRowProxy = (r: MultiRow) =>
+      ({
+        getValue: (colId: string) => r[colId as keyof MultiRow],
+      }) as never
+
+    const compareOracle = (
+      specs: Array<{
+        id: keyof MultiRow
+        desc: boolean
+        fn: 'alphanumeric' | 'alphanumericCaseSensitive' | 'basic'
+        sortUndefined?: false | -1 | 1 | 'first' | 'last'
+      }>,
+    ) => {
+      const proxies = rows.map(makeRowProxy)
+      const idxs = rows.map((_, i) => i)
+      idxs.sort((ia, ib) => {
+        for (const s of specs) {
+          const dir = s.desc ? -1 : 1
+          const su = s.sortUndefined ?? 1
+          const uo = !su
+            ? 0
+            : su === 'first'
+              ? -1
+              : su === 'last'
+                ? 1
+                : su * dir
+          const va = rows[ia]![s.id]
+          const vb = rows[ib]![s.id]
+          if (uo !== 0 && (va === undefined || vb === undefined)) {
+            if (va === vb) continue
+            return va === undefined ? uo : -uo
+          }
+          const r = sortFns[s.fn](proxies[ia]!, proxies[ib]!, s.id) * dir
+          if (r !== 0) return r
+        }
+        return ia - ib
+      })
+      return idxs
+    }
+
+    // (a) Multi-column LSD radix (dept + nullable salary + splitMode name) across asc/desc + case sensitivity
+    const multiTable = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { id: 'dept', accessorKey: 'dept', sortFn: 'alphanumeric' },
+        { id: 'salary', accessorKey: 'salary', sortFn: 'basic' },
+        { id: 'name', accessorKey: 'name', sortFn: 'alphanumeric' },
+        {
+          id: 'nameCs',
+          accessorKey: 'name',
+          sortFn: 'alphanumericCaseSensitive',
+        },
+        { id: 'bailSalary', accessorKey: 'bailSalary', sortFn: 'basic' },
+        { id: 'bailBigNum', accessorKey: 'bailBigNum', sortFn: 'alphanumeric' },
+        {
+          id: 'bailInternalDigit',
+          accessorKey: 'bailInternalDigit',
+          sortFn: 'alphanumeric',
+        },
+      ],
+    })
+
+    for (const [d0, d1, d2] of [
+      [false, false, false],
+      [false, true, false],
+      [true, false, true],
+      [true, true, true],
+    ] as const) {
+      multiTable.setSorting([
+        { id: 'dept', desc: d0 },
+        { id: 'salary', desc: d1 },
+        { id: 'name', desc: d2 },
+      ])
+      expect(
+        multiTable.getSortedRowModel().rows.map((r) => r.original.id),
+      ).toEqual(
+        compareOracle([
+          { id: 'dept', desc: d0, fn: 'alphanumeric' },
+          { id: 'salary', desc: d1, fn: 'basic' },
+          { id: 'name', desc: d2, fn: 'alphanumeric' },
+        ]),
+      )
+    }
+
+    // Case-sensitive splitMode asc & desc
+    for (const desc of [false, true]) {
+      multiTable.setSorting([{ id: 'nameCs', desc }])
+      expect(
+        multiTable.getSortedRowModel().rows.map((r) => r.original.id),
+      ).toEqual(
+        compareOracle([{ id: 'name', desc, fn: 'alphanumericCaseSensitive' }]),
+      )
+    }
+
+    // Clean bailouts: Int32 bounds + null, num > 0x1fffff, internal digits
+    for (const col of ['bailSalary', 'bailBigNum', 'bailInternalDigit'] as const) {
+      const fn = col === 'bailSalary' ? 'basic' : 'alphanumeric'
+      for (const desc of [false, true]) {
+        multiTable.setSorting([{ id: col, desc }])
+        expect(
+          multiTable.getSortedRowModel().rows.map((r) => r.original.id),
+        ).toEqual(compareOracle([{ id: col, desc, fn }]))
+      }
+    }
+
+    // (b) All 5 sortUndefined modes on nullable Int32 AND all-nullish ([null, undefined] with 0 numbers)
+    for (const sortUndefined of [false, 1, -1, 'first', 'last'] as const) {
+      const suTable = constructTable({
+        features: fullFeatures,
+        data: rows.slice(0, 320),
+        columns: [
+          {
+            id: 'salary',
+            accessorKey: 'salary',
+            sortFn: 'basic',
+            sortUndefined,
+          },
+          {
+            id: 'allNullish',
+            accessorKey: 'allNullish',
+            sortFn: 'basic',
+            sortUndefined,
+          },
+        ],
+      })
+      const subRows = rows.slice(0, 320)
+      const subProxies = subRows.map(makeRowProxy)
+      for (const col of ['salary', 'allNullish'] as const) {
+        for (const desc of [false, true]) {
+          suTable.setSorting([{ id: col, desc }])
+          const got = suTable.getSortedRowModel().rows.map((r) => r.original.id)
+          const dir = desc ? -1 : 1
+          const uo = !sortUndefined
+            ? 0
+            : sortUndefined === 'first'
+              ? -1
+              : sortUndefined === 'last'
+                ? 1
+                : sortUndefined * dir
+          const expected = subRows
+            .map((_, i) => i)
+            .sort((ia, ib) => {
+              const va = subRows[ia]![col]
+              const vb = subRows[ib]![col]
+              if (uo !== 0 && (va === undefined || vb === undefined)) {
+                if (va === vb) return ia - ib
+                return va === undefined ? uo : -uo
+              }
+              const r = sortFns.basic(subProxies[ia]!, subProxies[ib]!, col) * dir
+              return r !== 0 ? r : ia - ib
+            })
+          expect(got).toEqual(expected)
+        }
+      }
+    }
+  })
 })

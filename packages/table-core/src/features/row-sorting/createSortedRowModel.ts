@@ -113,16 +113,15 @@ function resolveKeyValue<
   if (entry.lc && typeof raw === 'string') {
     let lCache = lowerBox[boxIdx]
     if (lCache === undefined) lCache = lowerBox[boxIdx] = new Map()
-    if (lCache) {
-      let lower = lCache.get(raw)
-      if (lower === undefined) {
-        lower = raw.toLowerCase()
+    let lower = lCache?.get(raw)
+    if (lower === undefined) {
+      lower = raw.toLowerCase()
+      if (lCache) {
         if (lCache.size < 256) lCache.set(raw, lower)
         else lowerBox[boxIdx] = null
       }
-      return lower
     }
-    return raw.toLowerCase()
+    return lower
   }
   return entry.r ? entry.r(raw) : raw
 }
@@ -132,108 +131,185 @@ function tryFastFlatSort<
   TData extends RowData,
 >(
   rows: Array<Row<TFeatures, TData>>,
-  col0: ResolvedSortEntry<TFeatures, TData>,
+  resolvedSorting: ReadonlyArray<ResolvedSortEntry<TFeatures, TData>>,
   columnsVersion: number,
   protoGetValue: unknown,
 ): Array<Row<TFeatures, TData>> | undefined {
-  const bk = col0.bk
-  if (!bk || bk === 'datetime') return undefined
+  const sortCount = resolvedSorting.length
+  if (resolvedSorting.some((e) => !e.bk || e.bk === 'datetime')) {
+    return undefined
+  }
 
   const len = rows.length
   const keys = new Uint32Array(len)
-  const xorMask = col0.dir > 0 ? 0x80000000 : 0x7fffffff
-  let minU = 0xffffffff
-  let maxU = 0
-  let prevIndex = -Infinity
-  let dict: Map<string, number> | undefined
-  const unique: Array<string> = []
-
-  for (let i = 0; i < len; i++) {
-    const row = rows[i]!
-    const idx = row.index
-    if (!(idx > prevIndex) || row.subRows.length) return undefined
-    prevIndex = idx
-    const raw = readRowPlainOrCachedValue(
-      row,
-      col0.id,
-      col0.pk,
-      columnsVersion,
-      protoGetValue,
-    )
-    if (i === 0 && typeof raw === 'string') dict = new Map()
-    if (dict) {
-      if (typeof raw !== 'string') return undefined
-      let id = dict.get(raw)
-      if (id === undefined) {
-        id = unique.length
-        if (id === 2048) return undefined
-        dict.set(raw, id)
-        unique.push(col0.lc ? raw.toLowerCase() : raw)
-      }
-      keys[i] = id
-    } else {
-      if (bk !== 'basic' || typeof raw !== 'number' || (raw | 0) !== raw) {
-        return undefined
-      }
-      const u = (raw ^ xorMask) >>> 0
-      keys[i] = u
-      if (u < minU) minU = u
-      if (u > maxU) maxU = u
-    }
-  }
-
-  if (dict) {
-    const k = unique.length
-    const order = new Array<number>(k)
-    for (let i = 0; i < k; i++) order[i] = i
-    const cmp = (a: number, b: number) =>
-      comparePreparedValues(col0, unique[a], unique[b], rows, 0, 0)
-    order.sort(cmp)
-    const rank = new Uint32Array(k)
-    let r = 0
-    for (let i = 0; i < k; i++) {
-      if (i > 0 && cmp(order[i - 1]!, order[i]!) !== 0) r++
-      rank[order[i]!] = r
-    }
-    minU = 0
-    maxU = r
-    if (r > 0) {
-      for (let i = 0; i < len; i++) keys[i] = rank[keys[i]!]!
-    }
-  }
-
-  if (minU === maxU) return rows.slice()
-
   const counts = new Uint32Array(256)
   let src: Uint32Array<ArrayBuffer> | undefined
-  let dst = new Uint32Array(len)
-  for (let shift = 0; shift < 32; shift += 8) {
-    counts.fill(0)
+  let dst: Uint32Array<ArrayBuffer> | undefined
+  let nKeys: Uint32Array<ArrayBuffer> | undefined
+
+  // LSD radix from least-significant sort column to primary so ties stay stable
+  for (let s = sortCount - 1; s >= 0; s--) {
+    const col = resolvedSorting[s]!
+    const bk = col.bk!
+    const dir = col.dir
+    const uo = col.uo
+    const xorMask = dir > 0 ? 0x80000000 : 0x7fffffff
+    let minU = 0xffffffff
+    let maxU = 0
+    let prevIndex = -Infinity
+    let dict: Map<string, number> | undefined
+    let plainDict: Map<string, number> | undefined
+    const unique: Array<string> = []
+    let splitMode = false
+    let maxN = 0
+    let hasNullish = false
+
     for (let i = 0; i < len; i++) {
-      const b = (keys[i]! >>> shift) & 255
-      counts[b] = counts[b]! + 1
+      const row = rows[i]!
+      if (s === sortCount - 1) {
+        const idx = row.index
+        if (!(idx > prevIndex) || row.subRows.length) return undefined
+        prevIndex = idx
+      }
+      const raw = readRowPlainOrCachedValue(
+        row,
+        col.id,
+        col.pk,
+        columnsVersion,
+        protoGetValue,
+      )
+      if (i === 0 && !dict && typeof raw === 'string') dict = new Map()
+      if (dict) {
+        if (typeof raw !== 'string') return undefined
+        let targetDict = dict
+        let pref = raw
+        let num = 0
+        if (splitMode) {
+          const rLen = raw.length
+          let p = rLen
+          while (p > 0) {
+            const c = raw.charCodeAt(p - 1)
+            if (c < 48 || c > 57) break
+            p--
+          }
+          if (p < rLen) {
+            for (let k = p; k < rLen; k++) {
+              num = num * 10 + (raw.charCodeAt(k) - 48)
+              if (num > 0x1fffff) return undefined
+            }
+            if (num > maxN) maxN = num
+            pref = raw.slice(0, p)
+          } else {
+            targetDict = plainDict ??= new Map()
+          }
+        }
+        let id = targetDict.get(pref)
+        if (id === undefined) {
+          id = unique.length
+          if (id === 2048) {
+            if (bk !== 'alphanumeric' || splitMode) return undefined
+            splitMode = true
+            nKeys ??= new Uint32Array(len)
+            dict.clear()
+            unique.length = 0
+            prevIndex = -Infinity
+            i = -1
+            continue
+          }
+          if (splitMode && /\d/.test(pref)) return undefined
+          targetDict.set(pref, id)
+          const norm = col.lc ? pref.toLowerCase() : pref
+          unique.push(splitMode && targetDict === dict ? norm + '0' : norm)
+        }
+        keys[i] = id
+        if (splitMode) nKeys![i] = num
+      } else {
+        if (bk !== 'basic') return undefined
+        let u: number
+        if (raw == null) {
+          hasNullish = true
+          u =
+            raw === null || uo === 0
+              ? dir > 0
+                ? 1
+                : 0xfffffffe
+              : uo < 0
+                ? 0
+                : 0xffffffff
+        } else if (typeof raw === 'number' && (raw | 0) === raw) {
+          u = (raw ^ xorMask) >>> 0
+          if (u < minU) minU = u
+          if (u > maxU) maxU = u
+        } else {
+          return undefined
+        }
+        keys[i] = u
+      }
     }
-    let sum = 0
-    for (let i = 0; i < 256; i++) {
-      const c = counts[i]!
-      counts[i] = sum
-      sum += c
+
+    if (dict) {
+      const k = unique.length
+      const order = new Array<number>(k)
+      for (let i = 0; i < k; i++) order[i] = i
+      const cmp = (a: number, b: number) =>
+        comparePreparedValues(col, unique[a], unique[b], rows, 0, 0)
+      order.sort(cmp)
+      const rank = new Uint32Array(k)
+      let r = 0
+      for (let i = 0; i < k; i++) {
+        if (i > 0 && cmp(order[i - 1]!, order[i]!) !== 0) r++
+        rank[order[i]!] = r
+      }
+      minU = 0
+      if (maxN > 0) {
+        const numBits = 32 - Math.clz32(maxN)
+        const numMask = (1 << numBits) - 1
+        for (let i = 0; i < len; i++) {
+          const n = nKeys![i]!
+          keys[i] =
+            ((rank[keys[i]!]! << numBits) | (dir > 0 ? n : numMask - n)) >>> 0
+        }
+        maxU = ((r << numBits) | numMask) >>> 0
+      } else {
+        maxU = r
+        if (r > 0) {
+          for (let i = 0; i < len; i++) keys[i] = rank[keys[i]!]!
+        }
+      }
+    } else if (hasNullish) {
+      if (minU <= maxU && (minU < 2 || maxU > 0xfffffffd)) return undefined
+      minU = 0
+      maxU = 0xffffffff
     }
-    for (let i = 0; i < len; i++) {
-      const idx = src ? src[i]! : i
-      const b = (keys[idx]! >>> shift) & 255
-      const p = counts[b]!
-      counts[b] = p + 1
-      dst[p] = idx
+
+    if (minU === maxU) continue
+
+    for (let shift = 0; shift < 32; shift += 8) {
+      dst ??= new Uint32Array(len)
+      counts.fill(0)
+      for (let i = 0; i < len; i++) {
+        counts[(keys[i]! >>> shift) & 255]!++
+      }
+      let sum = 0
+      for (let i = 0; i < 256; i++) {
+        const c = counts[i]!
+        counts[i] = sum
+        sum += c
+      }
+      for (let i = 0; i < len; i++) {
+        const idx = src ? src[i]! : i
+        dst[counts[(keys[idx]! >>> shift) & 255]!++] = idx
+      }
+      const tmp = src
+      src = dst
+      dst = tmp
+      if (shift === 24 || minU >>> (shift + 8) === maxU >>> (shift + 8)) break
     }
-    const tmp = src
-    src = dst
-    if (shift === 24 || minU >>> (shift + 8) === maxU >>> (shift + 8)) break
-    dst = tmp ?? new Uint32Array(len)
   }
 
+  if (!src) return rows.slice()
   const out = new Array<Row<TFeatures, TData>>(len)
-  for (let i = 0; i < len; i++) out[i] = rows[src![i]!]!
+  for (let i = 0; i < len; i++) out[i] = rows[src[i]!]!
   return out
 }
 
@@ -441,9 +517,6 @@ function _createSortedRowModel<
   ): [Array<Row<TFeatures, TData>>, boolean, boolean?] => {
     const len = rows.length
 
-    if (len === 0) {
-      return [[], false, isRoot]
-    }
     if (len === 1) {
       return finalizeSortedLevel(
         rows,
@@ -453,10 +526,10 @@ function _createSortedRowModel<
       )
     }
 
-    if (sortCount === 1 && isRoot && len >= 256) {
+    if (isRoot && len >= 256) {
       const fastSorted = tryFastFlatSort(
         rows,
-        col0,
+        resolvedSorting,
         columnsVersion,
         protoGetValue,
       )
@@ -534,7 +607,6 @@ function _createSortedRowModel<
         }
         if (val === UNDEFINED_KEY) {
           hasPrimaryUndefined = true
-          if (validCached) validCached.u = true
         }
       }
     }
@@ -597,26 +669,24 @@ function _createSortedRowModel<
         for (let k = 1; k < sortCount; k++) {
           const entry = resolvedSorting[k]!
           const undefOrder = entry.uo
+          let va: unknown
+          let vb: unknown
 
           if (entry.c || undefOrder !== 0) {
-            const va = getSecondaryKey(k, entry, ia)
-            const vb = getSecondaryKey(k, entry, ib)
+            va = getSecondaryKey(k, entry, ia)
+            vb = getSecondaryKey(k, entry, ib)
 
-            if (undefOrder !== 0) {
-              const aUndef = va === UNDEFINED_KEY
-              const bUndef = vb === UNDEFINED_KEY
-              if (aUndef && bUndef) continue
-              if (aUndef || bUndef) {
-                return aUndef ? undefOrder : -undefOrder
-              }
+            if (
+              undefOrder !== 0 &&
+              (va === UNDEFINED_KEY || vb === UNDEFINED_KEY)
+            ) {
+              if (va === vb) continue
+              return va === UNDEFINED_KEY ? undefOrder : -undefOrder
             }
-
-            const r = comparePreparedValues(entry, va, vb, rows, ia, ib)
-            if (r !== 0) return r
-          } else {
-            const r = entry.fn(rows[ia]!, rows[ib]!, entry.id)
-            if (r !== 0) return r * entry.dir
           }
+
+          const r = comparePreparedValues(entry, va, vb, rows, ia, ib)
+          if (r !== 0) return r
         }
 
         return tieBreak(ia, ib)
@@ -627,16 +697,15 @@ function _createSortedRowModel<
     indices.sort((ia, ib) => {
       const va = keys0?.[ia]
       const vb = keys0?.[ib]
-      if (hasPrimaryUndefined) {
-        const aUndef = va === UNDEFINED_KEY
-        const bUndef = vb === UNDEFINED_KEY
-        if (aUndef || bUndef) {
-          return aUndef && bUndef
-            ? onTie(ia, ib)
-            : aUndef
-              ? undefOrder0
-              : -undefOrder0
-        }
+      if (
+        hasPrimaryUndefined &&
+        (va === UNDEFINED_KEY || vb === UNDEFINED_KEY)
+      ) {
+        return va === vb
+          ? onTie(ia, ib)
+          : va === UNDEFINED_KEY
+            ? undefOrder0
+            : -undefOrder0
       }
       const r = comparePreparedValues(col0, va, vb, rows, ia, ib)
       return r !== 0 ? r : onTie(ia, ib)
