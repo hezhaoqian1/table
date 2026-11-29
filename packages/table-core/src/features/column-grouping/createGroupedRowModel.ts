@@ -15,6 +15,7 @@ import {
   getTableColumnsVersion,
   hasOwnCacheKey,
   isRowValuesCacheValid,
+  isStockFlatRowModel,
   markGroupedGetValue,
   readRowGroupingValue,
   setGroupedRowClonedResolver,
@@ -112,7 +113,9 @@ function _createGroupedRowModel<
   }
 
   const columnsVersion = getTableColumnsVersion(table)
-  const isFlatInput = rowModel.flatRows.length === rowModel.rows.length
+  const isFlatInput =
+    isStockFlatRowModel(rowModel) ||
+    rowModel.flatRows.length === rowModel.rows.length
   const protoGetValue = getRowProtoGetValue(table)
 
   // Single-pass N-level Trie grouping preserving exact JS Map insertion order

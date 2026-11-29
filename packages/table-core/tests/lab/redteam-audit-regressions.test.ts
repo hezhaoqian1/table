@@ -5,6 +5,7 @@ import {
   columnGroupingFeature,
   columnPinningFeature,
   columnVisibilityFeature,
+  constructSortFn,
   constructTable,
   createExpandedRowModel,
   createFilteredRowModel,
@@ -17,6 +18,7 @@ import {
   rowExpandingFeature,
   rowPaginationFeature,
   rowPinningFeature,
+  rowSelectionFeature,
   rowSortingFeature,
   sortFns,
 } from '../../src'
@@ -51,6 +53,7 @@ const fullFeatures = testFeatures({
   rowExpandingFeature,
   rowPaginationFeature,
   rowPinningFeature,
+  rowSelectionFeature,
   rowSortingFeature,
   sortFns,
   sortedRowModel: createSortedRowModel(),
@@ -616,5 +619,68 @@ describe('red-team audit regressions', () => {
       'colY',
     )
     expect(table.getCellSelectionColumnIndexes()).toEqual({ id: 0, colY: 1 })
+  })
+
+  it('11. createSortedRowModel does not serve stale sortKeysCache across re-sorts for stateful custom constructSortFn', () => {
+    let factor = 1
+    const statefulSort = constructSortFn({
+      resolveDataValue: (v) => (v as number) * factor,
+      sort: (a, b) => ((a as number) > (b as number) ? 1 : (a as number) < (b as number) ? -1 : 0),
+    })
+
+    const data: Array<AuditRow> = [
+      { id: 'a', groupA: 'X', groupB: 'P', score: 10, tag: 't1' },
+      { id: 'b', groupA: 'X', groupB: 'Q', score: 20, tag: 't2' },
+    ]
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'score', accessorKey: 'score', sortFn: statefulSort },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns,
+      initialState: { sorting: [{ id: 'score', desc: false }] },
+    })
+
+    // factor = 1: a=10, b=20 -> asc = ['a', 'b']
+    expect(table.getSortedRowModel().rows.map((r) => r.original.id)).toEqual([
+      'a',
+      'b',
+    ])
+
+    // Flip external factor = -1 -> resolved values become a=-10, b=-20, so desc MUST be ['a', 'b']
+    factor = -1
+    table.setSorting([{ id: 'score', desc: true }])
+    expect(table.getSortedRowModel().rows.map((r) => r.original.id)).toEqual([
+      'a',
+      'b',
+    ])
+  })
+
+  it('12. rowSelection empty-state checks, globalFiltering canFilter probe, and flat grouping keep coreRowModel.flatRows lazy', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(20),
+      columns,
+      manualPagination: true,
+      initialState: { grouping: ['groupA'] },
+    })
+
+    const core = table.getCoreRowModel()
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(table.getIsAllPageRowsSelected()).toBe(false)
+    expect(table.getIsSomePageRowsSelected()).toBe(false)
+    expect(table.getColumn('score')!.getCanGlobalFilter()).toBe(true)
+    expect(table.getGroupedRowModel().rows).toHaveLength(2)
+
+    expect(
+      typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get,
+    ).toBe('function')
   })
 })

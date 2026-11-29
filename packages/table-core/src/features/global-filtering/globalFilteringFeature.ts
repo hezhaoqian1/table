@@ -7,6 +7,7 @@ import {
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
+  isStockFlatRowModel,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
 import {
@@ -57,7 +58,9 @@ export const globalFilteringFeature: TableFeature = {
           return cached
         }
 
-        const flatRows = coreRowModel.flatRows
+        const flatRows = isStockFlatRowModel(coreRowModel)
+          ? coreRowModel.rows
+          : coreRowModel.flatRows
         const columnId = column.id
         const columnsVersion = getTableColumnsVersion(table)
         const plainKey = getPlainAccessorKey(column)

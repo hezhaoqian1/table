@@ -42,7 +42,7 @@ const allSelectedRowModelMap = /* @__PURE__ */ new WeakMap<
 
 function hasSelectedRow(
   rowSelection: RowSelectionState | undefined,
-): boolean {
+): rowSelection is RowSelectionState {
   if (!rowSelection) return false
   if (allSelectedRowModelMap.has(rowSelection)) return true
   const isNullProto = Object.getPrototypeOf(rowSelection) === null
@@ -499,16 +499,15 @@ export function table_getIsAllRowsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const filteredRowModel = table.getFilteredRowModel()
-  const preGroupedFlatRows = filteredRowModel.flatRows
   const rowSelection = table.atoms.rowSelection?.get()
-
-  if (!preGroupedFlatRows.length || !rowSelection) {
+  const enableRowSelection = table.options.enableRowSelection
+  if (!hasSelectedRow(rowSelection) || enableRowSelection === false) {
     return false
   }
 
-  const enableRowSelection = table.options.enableRowSelection
-  if (enableRowSelection === false) {
+  const filteredRowModel = table.getFilteredRowModel()
+  const preGroupedFlatRows = filteredRowModel.flatRows
+  if (!preGroupedFlatRows.length) {
     return false
   }
 
@@ -563,16 +562,15 @@ export function table_getIsAllPageRowsSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const paginatedRowModel = table.getPaginatedRowModel()
-  const paginationFlatRows = paginatedRowModel.flatRows
   const rowSelection = table.atoms.rowSelection?.get()
-
-  if (!paginationFlatRows.length || !rowSelection) {
+  const enableRowSelection = table.options.enableRowSelection
+  if (!hasSelectedRow(rowSelection) || enableRowSelection === false) {
     return false
   }
 
-  const enableRowSelection = table.options.enableRowSelection
-  if (enableRowSelection === false) {
+  const paginatedRowModel = table.getPaginatedRowModel()
+  const paginationFlatRows = paginatedRowModel.flatRows
+  if (!paginationFlatRows.length) {
     return false
   }
 
@@ -656,7 +654,7 @@ export function table_getIsSomePageRowsSelected<
     typeof enableRowSelection === 'function' ? enableRowSelection : undefined
   const rowSelection = table.atoms.rowSelection?.get()
 
-  if (!rowSelection && !enableRowSelectionFn) {
+  if (!hasSelectedRow(rowSelection) && !enableRowSelectionFn) {
     return false
   }
 

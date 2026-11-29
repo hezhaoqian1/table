@@ -333,7 +333,7 @@ function _createSortedRowModel<
     let hasPrimaryUndefined = false
 
     if (col0NeedsKeys) {
-      const cached = rowCache?.get(col0.column)
+      const cached = col0.builtInKind ? rowCache?.get(col0.column) : undefined
       const validCached =
         cached &&
         cached.columnsVersion === columnsVersion &&
@@ -428,7 +428,7 @@ function _createSortedRowModel<
         if (validCached) {
           validCached.hasUndefined = hasUndef
           validCached.complete = true
-        } else {
+        } else if (col0.builtInKind) {
           if (!rowCache) {
             rowCache = new WeakMap<object, CachedSortKeys>()
             sortKeysCache.set(rows, rowCache)
@@ -480,7 +480,7 @@ function _createSortedRowModel<
       if (rowCache) {
         for (let k = 1; k < sortCount; k++) {
           const entry = resolvedSorting[k]!
-          if (entry.isCreated || entry.undefOrder !== 0) {
+          if (entry.builtInKind && (entry.isCreated || entry.undefOrder !== 0)) {
             const cached = rowCache.get(entry.column)
             if (
               cached &&
@@ -515,11 +515,13 @@ function _createSortedRowModel<
             hasUndefined: false,
             complete: false,
           }
-          if (!rowCache) {
-            rowCache = new WeakMap<object, CachedSortKeys>()
-            sortKeysCache.set(rows, rowCache)
+          if (entry.builtInKind) {
+            if (!rowCache) {
+              rowCache = new WeakMap<object, CachedSortKeys>()
+              sortKeysCache.set(rows, rowCache)
+            }
+            rowCache.set(entry.column, cache)
           }
-          rowCache.set(entry.column, cache)
           secondaryCaches[k] = cache
         }
         let val = cache.keys[rowIdx]
