@@ -920,4 +920,120 @@ describe('red-team audit regressions', () => {
     expect(groupY.getIsAllSubRowsSelected()).toBe(false)
     expect(groupY.getIsSomeSelected()).toBe(false)
   })
+
+  it('19. flat row selection lifecycle keeps coreRowModel.flatRows & rowsById lazy and tracks excluded ids accurately', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'score', accessorKey: 'score' },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(5),
+      columns,
+    })
+
+    const core = table.getCoreRowModel()
+    const isFlatLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get ===
+      'function'
+    const isByIdLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get ===
+      'function'
+
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    // Step 1: Select row 0 -> getIsAllRowsSelected must NOT materialize flatRows
+    core.rows[0]!.toggleSelected(true)
+    expect(table.getIsSomeRowsSelected()).toBe(true)
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    // Step 2: Select All after row 0 already selected -> stays lazy & all selected
+    table.toggleAllRowsSelected(true)
+    expect(table.getIsAllRowsSelected()).toBe(true)
+    expect(table.getSelectedRowModel().rows).toHaveLength(5)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    // Step 3: Uncheck last row -> not all selected, 4 selected rows
+    core.rows[4]!.toggleSelected(false)
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(table.getIsSomeRowsSelected()).toBe(true)
+    expect(table.getSelectedRowModel().rows).toHaveLength(4)
+    expect(isFlatLazy()).toBe(true)
+
+    // Step 4: Re-check last row -> back to all selected
+    core.rows[4]!.toggleSelected(true)
+    expect(table.getIsAllRowsSelected()).toBe(true)
+    expect(table.getSelectedRowModel().rows).toHaveLength(5)
+
+    // Step 5: Uncheck last row then Clear All -> 0 selected, still lazy
+    core.rows[4]!.toggleSelected(false)
+    table.toggleAllRowsSelected(false)
+    expect(table.getIsSomeRowsSelected()).toBe(false)
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(Object.keys(table.atoms.rowSelection.get())).toHaveLength(0)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    // 1-row edge case: Select All then uncheck sole row -> not some, not all
+    const oneTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(1),
+      columns,
+    })
+    oneTable.toggleAllRowsSelected(true)
+    expect(oneTable.getIsAllRowsSelected()).toBe(true)
+    oneTable.getCoreRowModel().rows[0]!.toggleSelected(false)
+    expect(oneTable.getIsSomeRowsSelected()).toBe(false)
+    expect(oneTable.getIsAllRowsSelected()).toBe(false)
+  })
+
+  it('20. allSelectedRowModelMap preserves foreign keys, filtered subsets, and enableRowSelection predicates', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(4),
+      columns,
+      initialState: { rowSelection: { ghost: true } },
+    })
+
+    // Foreign key 'ghost' must survive Select All, single-row uncheck, and Clear All
+    table.toggleAllRowsSelected(true)
+    expect(table.getIsAllRowsSelected()).toBe(true)
+    expect(table.getSelectedRowModel().rows).toHaveLength(4)
+    expect(table.atoms.rowSelection.get().ghost).toBe(true)
+
+    table.getCoreRowModel().rows[3]!.toggleSelected(false)
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(table.atoms.rowSelection.get().ghost).toBe(true)
+
+    table.toggleAllRowsSelected(false)
+    expect(table.atoms.rowSelection.get()).toEqual({ ghost: true })
+
+    // Filtering out the unchecked row makes the filtered view all-selected
+    const filterTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(4),
+      columns,
+    })
+    filterTable.toggleAllRowsSelected(true)
+    // Row 3 has groupA: 'Y' (odd index), rows 0 & 2 have groupA: 'X'
+    filterTable.getCoreRowModel().rows[3]!.toggleSelected(false)
+    expect(filterTable.getIsAllRowsSelected()).toBe(false)
+    filterTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    expect(filterTable.getIsAllRowsSelected()).toBe(true)
+
+    // Unfiltered table with predicate marking the unchecked row non-selectable -> all selectable rows ARE selected
+    filterTable.setColumnFilters([])
+    filterTable.setOptions((prev) => ({
+      ...prev,
+      enableRowSelection: (r) => r.id !== '3',
+    }))
+    expect(filterTable.getIsAllRowsSelected()).toBe(true)
+  })
 })
