@@ -44,8 +44,8 @@ interface CachedSortKeys {
 
 /**
  * Module-private resolved sort spec: `id`, `col` column, `pk` plainKey,
- * `dir` direction, `uo` undefOrder, `fn` sortFn, `c` isCreated,
- * `bk` builtInKind, `lc` isLowerString, `s` sort, `r` resolveDataValue.
+ * `dir` direction, `uo` undefOrder, `fn` sortFn, `bk` builtInKind,
+ * `lc` isLowerString, `s` sort, `r` resolveDataValue.
  */
 interface ResolvedSortEntry<
   TFeatures extends TableFeatures,
@@ -57,7 +57,6 @@ interface ResolvedSortEntry<
   readonly dir: 1 | -1
   readonly uo: number
   readonly fn: SortFn<TFeatures, TData>
-  readonly c: boolean
   readonly bk: BuiltInSortFnKind | undefined
   readonly lc: boolean
   readonly s: SortFnDef<TFeatures, TData>['sort'] | undefined
@@ -71,23 +70,24 @@ const sortKeysCache = /* @__PURE__ */ new WeakMap<
 
 const SORT_KEYS_CACHE_MAX_ROWS = 200_000
 
-function isValidSortCache<
+function getValidSortCache<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
-  cached: CachedSortKeys | undefined,
+  rowCache: WeakMap<object, CachedSortKeys> | undefined,
   columnsVersion: number,
   len: number,
   entry: ResolvedSortEntry<TFeatures, TData>,
-): cached is CachedSortKeys {
-  return (
-    cached !== undefined &&
+): CachedSortKeys | undefined {
+  const cached = entry.bk ? rowCache?.get(entry.col) : undefined
+  return cached &&
     cached.v === columnsVersion &&
     cached.n === len &&
-    cached.c === entry.c &&
+    cached.c === Boolean(entry.s) &&
     cached.r === entry.r &&
     cached.t === (entry.uo !== 0)
-  )
+    ? cached
+    : undefined
 }
 
 function resolveKeyValue<
@@ -109,7 +109,7 @@ function resolveKeyValue<
     protoGetValue,
   )
   if (entry.uo !== 0 && raw === undefined) return UNDEFINED_KEY
-  if (!entry.c) return DEFINED_KEY
+  if (!entry.s) return DEFINED_KEY
   if (entry.lc && typeof raw === 'string') {
     let lCache = lowerBox[boxIdx]
     if (lCache === undefined) lCache = lowerBox[boxIdx] = new Map()
@@ -136,7 +136,7 @@ function tryFastFlatSort<
   protoGetValue: unknown,
 ): Array<Row<TFeatures, TData>> | undefined {
   const sortCount = resolvedSorting.length
-  if (resolvedSorting.some((e) => !e.bk || e.bk === 'datetime')) {
+  if (resolvedSorting.some((e) => !e.bk)) {
     return undefined
   }
 
@@ -151,6 +151,7 @@ function tryFastFlatSort<
   for (let s = sortCount - 1; s >= 0; s--) {
     const col = resolvedSorting[s]!
     const bk = col.bk!
+    const isDate = bk === 4
     const dir = col.dir
     const uo = col.uo
     const xorMask = dir > 0 ? 0x80000000 : 0x7fffffff
@@ -163,6 +164,7 @@ function tryFastFlatSort<
     let splitMode = false
     let maxN = 0
     let hasNullish = false
+    if (isDate) nKeys ??= new Uint32Array(len)
 
     for (let i = 0; i < len; i++) {
       const row = rows[i]!
@@ -178,7 +180,9 @@ function tryFastFlatSort<
         columnsVersion,
         protoGetValue,
       )
-      if (i === 0 && !dict && typeof raw === 'string') dict = new Map()
+      if (i === 0 && !dict && !isDate && typeof raw === 'string') {
+        dict = new Map()
+      }
       if (dict) {
         if (typeof raw !== 'string') return undefined
         let targetDict = dict
@@ -207,7 +211,7 @@ function tryFastFlatSort<
         if (id === undefined) {
           id = unique.length
           if (id === 2048) {
-            if (bk !== 'alphanumeric' || splitMode) return undefined
+            if (bk !== 1 || splitMode) return undefined
             splitMode = true
             nKeys ??= new Uint32Array(len)
             dict.clear()
@@ -224,24 +228,27 @@ function tryFastFlatSort<
         keys[i] = id
         if (splitMode) nKeys![i] = num
       } else {
-        if (bk !== 'basic') return undefined
+        if (bk < 3) return undefined
         let u: number
         if (raw == null) {
+          const asNull = raw === null || uo === 0
+          if (isDate && asNull) return undefined
           hasNullish = true
-          u =
-            raw === null || uo === 0
-              ? dir > 0
-                ? 1
-                : 0xfffffffe
-              : uo < 0
-                ? 0
-                : 0xffffffff
-        } else if (typeof raw === 'number' && (raw | 0) === raw) {
-          u = (raw ^ xorMask) >>> 0
+          u = asNull ? (dir > 0 ? 1 : 0xfffffffe) : uo < 0 ? 0 : 0xffffffff
+          if (isDate) nKeys![i] = 0
+        } else {
+          if (isDate) {
+            const t = raw instanceof Date ? raw.getTime() : NaN
+            if (Number.isNaN(t)) return undefined
+            nKeys![i] = (dir > 0 ? t : ~t) >>> 0
+            u = (Math.floor(t / 4294967296) ^ xorMask) >>> 0
+          } else if (typeof raw === 'number' && (raw | 0) === raw) {
+            u = (raw ^ xorMask) >>> 0
+          } else {
+            return undefined
+          }
           if (u < minU) minU = u
           if (u > maxU) maxU = u
-        } else {
-          return undefined
         }
         keys[i] = u
       }
@@ -282,28 +289,34 @@ function tryFastFlatSort<
       maxU = 0xffffffff
     }
 
-    if (minU === maxU) continue
-
-    for (let shift = 0; shift < 32; shift += 8) {
-      dst ??= new Uint32Array(len)
-      counts.fill(0)
-      for (let i = 0; i < len; i++) {
-        counts[(keys[i]! >>> shift) & 255]!++
+    for (let p = isDate ? 0 : 1; p < 2; p++) {
+      const arr = p ? keys : nKeys!
+      const loB = p ? minU : 0
+      const hiB = p ? maxU : 0xffffffff
+      if (loB >= hiB) continue
+      for (let shift = 0; shift < 32; shift += 8) {
+        counts.fill(0)
+        for (let i = 0; i < len; i++) {
+          counts[(arr[i]! >>> shift) & 255]!++
+        }
+        if (counts[(arr[0]! >>> shift) & 255] !== len) {
+          dst ??= new Uint32Array(len)
+          let sum = 0
+          for (let i = 0; i < 256; i++) {
+            const c = counts[i]!
+            counts[i] = sum
+            sum += c
+          }
+          for (let i = 0; i < len; i++) {
+            const idx = src ? src[i]! : i
+            dst[counts[(arr[idx]! >>> shift) & 255]!++] = idx
+          }
+          const tmp = src
+          src = dst
+          dst = tmp
+        }
+        if (shift === 24 || loB >>> (shift + 8) === hiB >>> (shift + 8)) break
       }
-      let sum = 0
-      for (let i = 0; i < 256; i++) {
-        const c = counts[i]!
-        counts[i] = sum
-        sum += c
-      }
-      for (let i = 0; i < len; i++) {
-        const idx = src ? src[i]! : i
-        dst[counts[(keys[idx]! >>> shift) & 255]!++] = idx
-      }
-      const tmp = src
-      src = dst
-      dst = tmp
-      if (shift === 24 || minU >>> (shift + 8) === maxU >>> (shift + 8)) break
     }
   }
 
@@ -324,12 +337,12 @@ function comparePreparedValues<
   ia: number,
   ib: number,
 ): number {
-  const r = entry.c
+  const r = entry.s
     ? entry.bk
       ? va === vb
         ? 0
         : (entry.s as (a: unknown, b: unknown) => number)(va, vb)
-      : entry.s!(va, vb, rows[ia]!, rows[ib]!, entry.id)
+      : entry.s(va, vb, rows[ia]!, rows[ib]!, entry.id)
     : entry.fn(rows[ia]!, rows[ib]!, entry.id)
   return r !== 0 ? r * entry.dir : 0
 }
@@ -433,30 +446,23 @@ function _createSortedRowModel<
       meta && typeof createdSortFn.sort === 'function'
         ? createdSortFn.sort
         : undefined
-    const isCreated = sort !== undefined
-    const resolveDataValue = isCreated
-      ? createdSortFn.resolveDataValue
-      : undefined
+    const resolveDataValue = sort ? createdSortFn.resolveDataValue : undefined
     const builtInKind: BuiltInSortFnKind | undefined =
-      meta &&
-      isCreated &&
-      meta.kind !== 'custom' &&
-      sort === meta.sort &&
-      resolveDataValue === meta.resolveDataValue
-        ? meta.kind
+      sort &&
+      meta!.kind &&
+      sort === meta!.sort &&
+      resolveDataValue === meta!.resolveDataValue
+        ? meta!.kind
         : undefined
-    const isLowerString = Boolean(builtInKind && meta?.lowerCase)
-
-    const plainKey = getPlainAccessorKey(column)
+    const isLowerString = Boolean(builtInKind && meta!.lowerCase)
 
     resolvedSorting.push({
       id: sortEntry.id,
       col: column,
-      pk: plainKey,
+      pk: getPlainAccessorKey(column),
       dir: direction,
       uo: undefOrder,
       fn: sortFn,
-      c: isCreated,
       bk: builtInKind,
       lc: isLowerString,
       s: sort,
@@ -472,10 +478,10 @@ function _createSortedRowModel<
   const protoGetValue = getRowProtoGetValue(table)
   const sortCount = resolvedSorting.length
   const col0 = resolvedSorting[0]!
-  const col0NeedsKeys = col0.c || col0.uo !== 0
+  const col0NeedsKeys = Boolean(col0.s || col0.uo !== 0)
 
   const sortedFlatRows: Array<Row<TFeatures, TData>> = []
-  let clonedOverrides: Map<string, Row<TFeatures, TData>> | undefined
+  let clonedOverrides: Record<string, Row<TFeatures, TData>> | undefined
 
   const finalizeSortedLevel = (
     rows: Array<Row<TFeatures, TData>>,
@@ -501,7 +507,7 @@ function _createSortedRowModel<
           >
           copyInstancePropertiesWithoutMemos(cloned, row)
           cloned.subRows = subRows
-          ;(clonedOverrides ??= new Map()).set(cloned.id, cloned)
+          ;(clonedOverrides ??= makeObjectMap())[cloned.id] = cloned
           sortedData[i] = cloned
           sortedFlatRows[flatIndex] = cloned
           changed = true
@@ -553,7 +559,7 @@ function _createSortedRowModel<
       const cache: CachedSortKeys = {
         v: columnsVersion,
         n: len,
-        c: entry.c,
+        c: Boolean(entry.s),
         r: entry.r,
         t: entry.uo !== 0,
         k,
@@ -567,14 +573,10 @@ function _createSortedRowModel<
       return cache
     }
 
-    const cached0 =
-      col0NeedsKeys && col0.bk ? rowCache?.get(col0.col) : undefined
-    const validCached = isValidSortCache(cached0, columnsVersion, len, col0)
-      ? cached0
+    const validCached = col0NeedsKeys
+      ? getValidSortCache(rowCache, columnsVersion, len, col0)
       : undefined
-    const lowerCaches = new Array<Map<string, string> | null | undefined>(
-      sortCount,
-    )
+    const lowerCaches: Array<Map<string, string> | null | undefined> = []
 
     const needResolve0 = col0NeedsKeys && !validCached?.d
     const keys0 = validCached
@@ -625,7 +627,7 @@ function _createSortedRowModel<
       : (ia: number, ib: number) => rows[ia]!.index - rows[ib]!.index
     let onTie = tieBreak
     if (sortCount > 1) {
-      const secondaryCaches = new Array<CachedSortKeys | undefined>(sortCount)
+      const secondaryCaches: Array<CachedSortKeys | undefined> = []
 
       const getSecondaryKey = (
         k: number,
@@ -634,20 +636,14 @@ function _createSortedRowModel<
       ): unknown => {
         let cache = secondaryCaches[k]
         if (!cache) {
-          const cached = entry.bk ? rowCache?.get(entry.col) : undefined
-          cache = secondaryCaches[k] = isValidSortCache(
-            cached,
-            columnsVersion,
-            len,
-            entry,
-          )
-            ? cached
-            : saveCache(
-                entry,
-                new Array<unknown>(len).fill(UNRESOLVED_KEY),
-                false,
-                false,
-              )
+          cache = secondaryCaches[k] =
+            getValidSortCache(rowCache, columnsVersion, len, entry) ??
+            saveCache(
+              entry,
+              new Array<unknown>(len).fill(UNRESOLVED_KEY),
+              false,
+              false,
+            )
         }
         let val = cache.k[rowIdx]
         if (val === UNRESOLVED_KEY) {
@@ -672,7 +668,7 @@ function _createSortedRowModel<
           let va: unknown
           let vb: unknown
 
-          if (entry.c || undefOrder !== 0) {
+          if (entry.s || undefOrder !== 0) {
             va = getSecondaryKey(k, entry, ia)
             vb = getSecondaryKey(k, entry, ib)
 
@@ -731,14 +727,9 @@ function _createSortedRowModel<
 
   defineLazyProp(out, 'rowsById', () => {
     const base = preSortedRowModel.rowsById
-    if (!clonedOverrides) {
-      return base
-    }
-    const map = Object.assign(makeObjectMap<Row<TFeatures, TData>>(), base)
-    for (const [id, row] of clonedOverrides) {
-      map[id] = row
-    }
-    return map
+    return clonedOverrides
+      ? Object.assign(makeObjectMap<Row<TFeatures, TData>>(), base, clonedOverrides)
+      : base
   })
 
   return out

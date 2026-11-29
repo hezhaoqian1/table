@@ -19,7 +19,7 @@ function createSortFn<
   TData extends RowData = any,
 >(
   def: SortFnDef<TFeatures, TData>,
-  kind: BuiltInSortFnKind | 'custom',
+  kind: BuiltInSortFnKind | 0,
   lowerCase?: boolean,
 ): CreatedSortFn<TFeatures, TData> {
   const sortFn: CreatedSortFn<TFeatures, TData> = Object.assign(
@@ -87,7 +87,7 @@ export function constructSortFn<
   TFeatures extends TableFeatures = any,
   TData extends RowData = any,
 >(def: SortFnDef<TFeatures, TData>): CreatedSortFn<TFeatures, TData> {
-  return createSortFn(def, 'custom')
+  return createSortFn(def, 0)
 }
 
 /**
@@ -100,7 +100,7 @@ export const sortFn_alphanumeric = /* @__PURE__ */ createSortFn(
     resolveDataValue: toLowerString,
     sort: compareAlphanumeric,
   },
-  'alphanumeric',
+  1,
   true,
 )
 
@@ -114,7 +114,7 @@ export const sortFn_alphanumericCaseSensitive = /* @__PURE__ */ createSortFn(
     resolveDataValue: toString,
     sort: compareAlphanumeric,
   },
-  'alphanumeric',
+  1,
 )
 
 // The text sort is more basic (less numeric support)
@@ -129,7 +129,7 @@ export const sortFn_text = /* @__PURE__ */ createSortFn(
     resolveDataValue: toLowerString,
     sort: compareText,
   },
-  'text',
+  2,
   true,
 )
 
@@ -145,7 +145,7 @@ export const sortFn_textCaseSensitive = /* @__PURE__ */ createSortFn(
     resolveDataValue: toString,
     sort: compareText,
   },
-  'text',
+  2,
 )
 
 /**
@@ -161,7 +161,7 @@ export const sortFn_datetime = /* @__PURE__ */ createSortFn(
     // Date objects (would require calling getTime()).
     sort: compareDatetime,
   },
-  'datetime',
+  4,
 )
 
 /**
@@ -173,7 +173,7 @@ export const sortFn_basic = /* @__PURE__ */ createSortFn(
   {
     sort: compareBasic,
   },
-  'basic',
+  3,
 )
 
 // Utils
@@ -275,12 +275,7 @@ function compareAlphanumeric(aStr: string, bStr: string) {
         // Preserve parseInt precision-collapse behavior for unusually large chunks.
         const an = parseInt(aStr.slice(ai, aEnd), 10)
         const bn = parseInt(bStr.slice(bi, bEnd), 10)
-        if (an > bn) {
-          return 1
-        }
-        if (bn > an) {
-          return -1
-        }
+        if (an !== bn) return an > bn ? 1 : -1
       }
     }
 

@@ -2359,4 +2359,175 @@ describe('red-team audit regressions', () => {
     expect(typeof siblingRow._valuesCache).toBe('object')
     expect(Object.hasOwn(siblingRow, '_valuesCache')).toBe(true)
   })
+
+  it('34. 54-bit Date LSD radix matches sortFn_datetime oracle across boundaries, ties, multi-col, sortUndefined, and bailouts', () => {
+    interface DateRow {
+      id: string
+      grp: string
+      num: number
+      dt: Date | null | undefined | number | string
+    }
+    const edgeMs = [
+      -8_640_000_000_000_000, // min valid JS Date
+      -1_700_000_000_000,
+      -4_294_967_297,
+      -4_294_967_296,
+      -4_294_967_295,
+      -1,
+      -0,
+      0,
+      1,
+      4_294_967_295,
+      4_294_967_296,
+      4_294_967_297,
+      1_700_000_000_000,
+      8_640_000_000_000_000, // max valid JS Date
+    ]
+    const makeRows = (
+      mode: 'pure' | 'undef' | 'allUndef' | 'nullMix' | 'invalidDate' | 'strMix',
+    ): Array<DateRow> => {
+      const out: Array<DateRow> = []
+      for (let i = 0; i < 300; i++) {
+        let dt: DateRow['dt']
+        if (mode === 'allUndef') {
+          dt = undefined
+        } else if (mode === 'undef' && i % 7 === 0) {
+          dt = undefined
+        } else if (mode === 'nullMix' && i % 11 === 0) {
+          dt = null
+        } else if (mode === 'invalidDate' && i === 150) {
+          dt = new Date(Number.NaN)
+        } else if (mode === 'strMix' && i === 0) {
+          dt = '2022-01-01'
+        } else if (i < edgeMs.length * 3) {
+          // Repeat every boundary timestamp 3x to verify tie stability
+          dt = new Date(edgeMs[i % edgeMs.length]!)
+        } else {
+          // Pseudo-random timestamps across pre- and post-1970 + exact duplicates
+          const bucket = ((i * 7919) % 193) - 96
+          dt = new Date(bucket * 1_000_000_000 + ((i * 37) % 13) * 1000)
+        }
+        out.push({
+          id: `d${i}`,
+          grp: `Item ${i % 5}`,
+          num: (i * 17) % 19,
+          dt,
+        })
+      }
+      return out
+    }
+
+    const oracleDatetime = constructSortFn({ ...sortFns.datetime })
+    const oracleBasic = constructSortFn({ ...sortFns.basic })
+    const oracleAlpha = constructSortFn({ ...sortFns.alphanumeric })
+
+    const checkParity = (
+      rows: Array<DateRow>,
+      sorting: Array<{ id: string; desc: boolean }>,
+      sortUndefined?: false | 1 | -1 | 'first' | 'last',
+    ) => {
+      const fastTable = constructTable({
+        features: fullFeatures,
+        data: rows,
+        columns: [
+          { id: 'grp', accessorKey: 'grp', sortFn: 'alphanumeric' },
+          { id: 'num', accessorKey: 'num', sortFn: 'basic' },
+          {
+            id: 'dt',
+            accessorKey: 'dt',
+            sortFn: 'datetime',
+            ...(sortUndefined !== undefined ? { sortUndefined } : {}),
+          },
+        ],
+        getRowId: (r) => r.id,
+        initialState: { sorting },
+      })
+      const oracleTable = constructTable({
+        features: fullFeatures,
+        data: rows,
+        columns: [
+          { id: 'grp', accessorKey: 'grp', sortFn: oracleAlpha },
+          { id: 'num', accessorKey: 'num', sortFn: oracleBasic },
+          {
+            id: 'dt',
+            accessorKey: 'dt',
+            sortFn: oracleDatetime,
+            ...(sortUndefined !== undefined ? { sortUndefined } : {}),
+          },
+        ],
+        getRowId: (r) => r.id,
+        initialState: { sorting },
+      })
+      const fastIds = fastTable.getSortedRowModel().rows.map((r) => r.id)
+      const oracleIds = oracleTable.getSortedRowModel().rows.map((r) => r.id)
+      expect(fastIds).toEqual(oracleIds)
+    }
+
+    // 1. Pure valid Dates across full [-8.64e15, +8.64e15] range + 2^32 boundaries + ties (asc/desc)
+    const pureRows = makeRows('pure')
+    checkParity(pureRows, [{ id: 'dt', desc: false }])
+    checkParity(pureRows, [{ id: 'dt', desc: true }])
+
+    // 2. Multi-column LSD combining datetime + alphanumeric + basic (both primary & secondary)
+    checkParity(pureRows, [
+      { id: 'grp', desc: false },
+      { id: 'dt', desc: true },
+    ])
+    checkParity(pureRows, [
+      { id: 'dt', desc: false },
+      { id: 'num', desc: true },
+    ])
+
+    // 3. All 5 sortUndefined modes with Date + undefined & all-undefined
+    const undefRows = makeRows('undef')
+    const allUndefRows = makeRows('allUndef')
+    for (const su of [false, 1, -1, 'first', 'last'] as const) {
+      for (const desc of [false, true]) {
+        checkParity(undefRows, [{ id: 'dt', desc }], su)
+        checkParity(allUndefRows, [{ id: 'dt', desc }], su)
+      }
+    }
+
+    // 4. Clean bailouts: null (compares as 0 in compareDatetime!), Invalid Date, leading string
+    for (const mode of ['nullMix', 'invalidDate', 'strMix'] as const) {
+      const bailRows = makeRows(mode)
+      checkParity(bailRows, [{ id: 'dt', desc: false }])
+      checkParity(bailRows, [{ id: 'dt', desc: true }])
+    }
+
+    // 5. compareBasic cleanup parity: bigint vs number vs boolean vs function vs Date vs NaN
+    const mixedBasic: Array<{ id: string; v: unknown }> = [
+      { id: 'fn', v: () => 1 },
+      { id: 'obj', v: { a: 1 } },
+      { id: 'd1', v: new Date(1000) },
+      { id: 'd2', v: new Date(500) },
+      { id: 'big', v: 10n },
+      { id: 'num', v: 5 },
+      { id: 'boolT', v: true },
+      { id: 'boolF', v: false },
+      { id: 'nan', v: Number.NaN },
+      { id: 'sym', v: Symbol('s') },
+      { id: 'nil', v: null },
+    ]
+    const tBasic = constructTable({
+      features: fullFeatures,
+      data: mixedBasic,
+      columns: [{ id: 'v', accessorKey: 'v', sortFn: 'basic' }],
+      getRowId: (r) => r.id,
+      initialState: { sorting: [{ id: 'v', desc: false }] },
+    })
+    expect(tBasic.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'nil',
+      'boolF',
+      'boolT',
+      'num',
+      'big',
+      'd2',
+      'd1',
+      'obj',
+      'fn',
+      'sym',
+      'nan',
+    ])
+  })
 })
