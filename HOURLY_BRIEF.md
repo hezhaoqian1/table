@@ -1,11 +1,11 @@
-# Milestone Brief — 1M-Row Scroll & Row-Pinning Overhaul + Red-Team Audit Hardening (`2026-11-29 13:02 +08:00`)
+# Milestone Brief — 1M-Row Scroll & Row-Pinning Overhaul + Red-Team Audit Hardening + Hot-Path & Inline-Columns Speedups (`2026-11-29 14:55 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.97 kB / 30 kB`**、`constructTable` **`5.95 kB / 6 kB`**（-50 B 核心无损余量），全仓 **73/73 Vitest `1,583/1,583` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + **100 万行行固定 `pin1m` 6/6 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**、`constructTable` **`5.92 kB / 6 kB`**（-80 B 核心无损余量），全仓 **73/73 Vitest `1,590/1,590` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + **100 万行行固定 `pin1m` 6/6 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。最新热路径优化：`row.getValue`/`cell.getValue` **`3.47× / 3.33×`**，100k 内联 `columns` 重渲染排序/过滤/分组复用缓存 **`111.4 ms → 0.10 ms`（`> 1,000×`）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-3755`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 43 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 50 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -60,13 +60,20 @@
 41. `c80c8d40` — **1M-Row Row-Pinning Optimization (2 files, `APPROVE`)**: `perf(table-core): avoid lazy rowsById materialization and accelerate 1M getCenterRows in row pinning` (`29.94 kB / 30 kB`, `constructTable 5.99 kB / 6 kB`, 6/6 Chromium `DOM Parity: OK`, first-pin `TopRows 24.0 → 0.1 ms` `240×`, `TableCore 39.7 → 4.0 ms` `9.93×`, `Unpin-All` retained heap `-50.2%`).
 42. `c0f3abd7` — **Red-Team Audit Hardening Pass 1 (8 files, `APPROVE`)**: `fix(table-core): harden row model revisions, aggPartialCache, cell caches, and row pinning fast paths` — built lazy-`subRows`-preserving `hasRowTreeChanged` into `createRevisionedRowModelMemo` (covering filtered/sorted/grouped), gated `aggPartialCache` on `uniqueRows` + `columnsVersion:maxDepth:columnId`, eliminated `_groupingValuesCache` aliasing, raised `ROW_CELL_CACHE_GEN_CAP` `512 → 2048` with non-rotating `prev` hits & `entry.v` guard, deferred `flatRows` past 0-filter early return, lowered `getCenterRows` splice cap `16 → 3`, added `tests/lab/redteam-audit-regressions.test.ts` (`73/73 Vitest 1,580/1,580`, `30 kB / 30 kB`, `constructTable 6 kB / 6 kB`).
 43. `042b2b80` — **Red-Team Audit Hardening Pass 2 + Core Lossless Headroom (8 files)**: `fix(table-core): harden flat-stock pinning, grouped cache depth isolation, defaultColumn memos, and trim core row-model boilerplate` — replaced spoofable `core.rows[0]?.id === '0'` with sound `WeakSet` (`markStockFlatRowModel`/`isStockFlatRowModel`), isolated non-grouped `_groupingValuesCache` across depth changes in `createGroupedRowModel`, added missing `defaultColumn` deps in `coreHeadersFeature` & `cellSelectionFeature`, factored private `resolveRowModel` in `coreRowModelsFeature.utils.ts` (**73/73 Vitest `1,583/1,583`**, **`29.97 kB / 30 kB`**, **`constructTable 5.95 kB / 6 kB`**).
+44. `ebac2450` — `docs(lab)`: Synced `HOURLY_BRIEF.md` with `pin1m` Chromium before/after table and commits `6c092857..042b2b80`.
+45. `7e367e0d` — **Core Lossless Headroom (6 files)**: Unified `getEntityPrototype` across `construct{Column,Header,Cell,Row}.ts` and simplified `table_mergeOptions` descriptors in `coreTablesFeature.utils.ts` (`constructTable` **`5.95 → 5.88 kB / 6 kB`**).
+46. `9499e133` — **Red-Team Audit Pass 3 (5 files)**: Restricted persistent `sortKeysCache` to trusted pure built-in `sortFn`s (fixes stateful custom `constructSortFn.resolveDataValue`), preserved lazy `coreRowModel.flatRows` on empty `rowSelection` checks, `globalFilteringFeature.ts`, and flat `createGroupedRowModel.ts` (Tests 11–12; `73/73 Vitest 1,585/1,585`, `29.99 kB / 30 kB`, `constructTable 5.88 kB / 6 kB`).
+47. `8496433e` — **Lossless Sort Entropy Trim (1 file)**: Shortened module-private keys in `createSortedRowModel.ts` (`CachedSortKeys`, `ResolvedSortEntry`), freeing `~100 B` Brotli-11 headroom.
+48. `a717dd16` — **P0 #4.1 + P1 #1.3 `row_getValue` / `cell_getValue` Hot Path & Soundness (5 files)**: Cached reusable `table._ro` untrack getter + `columnsVersion`-invalidated `table._cm[columnId]` lookup and restored `cell_getValue` to `cell.row.getValue(cell.column.id)` (fixes duplicate column IDs & custom `table.getColumn` overrides; Tests 13–14; 200k ops median `row.getValue(plainKey)` **`82.71 → 23.87 ms` `3.47×`**, `cell.getValue()` mixed **`91.44 → 27.45 ms` `3.33×`**, `row.getValue(accessorFn)` **`18.52 → 14.58 ms` `1.27×`**; `73/73 Vitest 1,587/1,587`, `29.95 kB / 30 kB`, `constructTable 5.92 kB / 6 kB`).
+49. `0131d1b1` — **Lossless Filter Entropy Trim (1 file)**: Shortened module-private keys in `createFilteredRowModel.ts`, dropping root bundle **`29.95 → 29.88 kB / 30 kB`**.
+50. `3858873b` — **P0 #4.2 Inline-`columns` O(C) `memoDeps` Fast Path (5 files)**: Replaced raw `table.options.columns`/`defaultColumn` deps in `createSortedRowModel`, `createFilteredRowModel`, and `createGroupedRowModel` with O(C) behavioral column signatures (`id`, `plainKey ?? accessorFn`, active sort/filter/group/aggregation options) and added `_aggregationValuesCacheVersion` + `_valuesCacheVersion` invalidation in grouped/aggregation lookups. Verified 100k inline-`columns` re-render median: `sort 70.65 → 0.052 ms`, `filt 22.58 → 0.024 ms`, `grp 18.19 → 0.025 ms` (combined **`111.4 → 0.10 ms`, `> 1,000×`**, identical `RowModel` ref); Tests 15–17 (**73/73 Vitest `1,590/1,590`**, **`29.99 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,583/1,583` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 10 red-team audit regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **`size-limit` (minified + brotli-11, `HEAD` `042b2b80`)**:
-  - `@tanstack/table-core (everything)`: **`29.97 kB / 30 kB`** (`PASS`)
-  - `constructTable (core features only)`: **`5.95 kB / 6 kB`** (`50 B` headroom, `PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,590/1,590` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 17 red-team audit regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `3858873b`)**:
+  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (`PASS`)
+  - `constructTable (core features only)`: **`5.92 kB / 6 kB`** (`80 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
   - `aggregationFn_sum`: **`206 B / 300 B`**
