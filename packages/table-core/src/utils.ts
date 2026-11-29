@@ -19,6 +19,15 @@ export function functionalUpdate<T>(updater: Updater<T>, input: T): T {
  *
  * Plain objects and arrays are copied recursively so state updates can avoid mutating existing references.
  */
+function defineDataProp(obj: object, key: string, value: unknown) {
+  Object.defineProperty(obj, key, {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value,
+  })
+}
+
 export function cloneState<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map(cloneState) as T
@@ -36,12 +45,7 @@ export function cloneState<T>(value: T): T {
 
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i]!
-      Object.defineProperty(copy, key, {
-        configurable: true,
-        enumerable: true,
-        value: cloneState((value as Record<string, unknown>)[key]),
-        writable: true,
-      })
+      defineDataProp(copy, key, cloneState((value as Record<string, unknown>)[key]))
     }
 
     return copy as T
@@ -77,27 +81,20 @@ export function copyInstancePropertiesWithoutMemos<
             enumerable: true,
             get(this: Record<string, unknown>) {
               const value = source[key]
-              Object.defineProperty(this, key, {
-                configurable: true,
-                enumerable: true,
-                writable: true,
-                value,
-              })
+              defineDataProp(this, key, value)
               return value
             },
             set(this: Record<string, unknown>, value: unknown) {
-              Object.defineProperty(this, key, {
-                configurable: true,
-                enumerable: true,
-                writable: true,
-                value,
-              })
+              defineDataProp(this, key, value)
             },
           })
           continue
         }
       }
-      targetRecord[key] = source[key]
+      targetRecord[key] =
+        key === '_groupingValuesCache'
+          ? Object.assign(makeObjectMap(), source[key])
+          : source[key]
     }
   }
 

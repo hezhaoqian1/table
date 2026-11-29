@@ -1,0 +1,515 @@
+import { describe, expect, it } from 'vitest'
+import {
+  aggregationFns,
+  columnFilteringFeature,
+  columnGroupingFeature,
+  columnPinningFeature,
+  columnVisibilityFeature,
+  constructTable,
+  createExpandedRowModel,
+  createFilteredRowModel,
+  createGroupedRowModel,
+  createPaginatedRowModel,
+  createSortedRowModel,
+  filterFns,
+  globalFilteringFeature,
+  rowAggregationFeature,
+  rowExpandingFeature,
+  rowPaginationFeature,
+  rowPinningFeature,
+  rowSortingFeature,
+  sortFns,
+} from '../../src'
+import { getRowModelRevision } from '../../src/core/internalCache'
+import { aggregateColumnValue } from '../../src/static-functions'
+import { testFeatures } from '../fixtures/features'
+import type { ColumnDef } from '../../src'
+
+interface AuditRow {
+  id: string
+  groupA: string
+  groupB: string
+  score: number
+  tag: string
+  subRows?: Array<AuditRow>
+}
+
+const fullFeatures = testFeatures({
+  aggregationFns,
+  columnFilteringFeature,
+  columnGroupingFeature,
+  columnPinningFeature,
+  columnVisibilityFeature,
+  expandedRowModel: createExpandedRowModel(),
+  filterFns,
+  filteredRowModel: createFilteredRowModel(),
+  globalFilteringFeature,
+  groupedRowModel: createGroupedRowModel(),
+  paginatedRowModel: createPaginatedRowModel(),
+  rowAggregationFeature,
+  rowExpandingFeature,
+  rowPaginationFeature,
+  rowPinningFeature,
+  rowSortingFeature,
+  sortFns,
+  sortedRowModel: createSortedRowModel(),
+})
+
+function makeAuditRows(count: number): Array<AuditRow> {
+  const rows = new Array<AuditRow>(count)
+  for (let i = 0; i < count; i++) {
+    rows[i] = {
+      id: `item-${i}`,
+      groupA: i % 2 === 0 ? 'X' : 'Y',
+      groupB: i % 3 === 0 ? 'P' : 'Q',
+      score: (i + 1) * 10,
+      tag: `tag-${i % 4}`,
+    }
+  }
+  return rows
+}
+
+const flushMicrotasks = () =>
+  new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+describe('red-team audit regressions', () => {
+  it('1. createSortedRowModel updates rowModelRevision and resets pageIndex when columns change sort order', async () => {
+    const data = makeAuditRows(6)
+    const makeCols = (
+      invertSorting: boolean,
+    ): Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> => [
+      { id: 'score', accessorKey: 'score', invertSorting },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: makeCols(false),
+      autoResetPageIndex: true,
+      initialState: {
+        sorting: [{ id: 'score', desc: false }],
+        pagination: { pageIndex: 1, pageSize: 2 },
+      },
+    })
+
+    const sorted1 = table.getSortedRowModel()
+    const rev1 = getRowModelRevision(sorted1)
+    expect(rev1).toBeDefined()
+    expect(sorted1.rows.map((r) => r.original.score)).toEqual([
+      10, 20, 30, 40, 50, 60,
+    ])
+    expect(table.store.state.pagination.pageIndex).toBe(1)
+
+    // Flipping invertSorting changes sort output -> revision bumps and pageIndex resets
+    table.setOptions((prev) => ({ ...prev, columns: makeCols(true) }))
+
+    const sorted2 = table.getSortedRowModel()
+    const rev2 = getRowModelRevision(sorted2)
+    expect(sorted2.rows.map((r) => r.original.score)).toEqual([
+      60, 50, 40, 30, 20, 10,
+    ])
+    expect(rev2).toBeDefined()
+    expect(rev2).not.toBe(rev1)
+    await flushMicrotasks()
+    expect(table.store.state.pagination.pageIndex).toBe(0)
+
+    // Re-passing equivalent columns keeps revision stable and avoids spurious reset
+    table.setPageIndex(1)
+    expect(table.store.state.pagination.pageIndex).toBe(1)
+    table.setOptions((prev) => ({ ...prev, columns: makeCols(true) }))
+
+    const sorted3 = table.getSortedRowModel()
+    expect(getRowModelRevision(sorted3)).toBe(rev2)
+    await flushMicrotasks()
+    expect(table.store.state.pagination.pageIndex).toBe(1)
+  })
+
+  it('2. createGroupedRowModel updates rowModelRevision and resets expanded + pageIndex when getGroupingValue changes', async () => {
+    const data: Array<AuditRow> = [
+      { id: 'a', groupA: 'X', groupB: 'P', score: 10, tag: 't1' },
+      { id: 'b', groupA: 'X', groupB: 'Q', score: 20, tag: 't2' },
+      { id: 'c', groupA: 'Y', groupB: 'P', score: 30, tag: 't3' },
+      { id: 'd', groupA: 'Y', groupB: 'Q', score: 40, tag: 't4' },
+    ]
+
+    const makeCols = (
+      byField: 'groupA' | 'groupB',
+    ): Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> => [
+      {
+        id: 'bucket',
+        accessorKey: 'groupA',
+        getGroupingValue: (row) => row[byField],
+      },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: makeCols('groupA'),
+      autoResetExpanded: true,
+      autoResetPageIndex: true,
+      initialState: {
+        grouping: ['bucket'],
+        pagination: { pageIndex: 1, pageSize: 1 },
+      },
+    })
+
+    table.setExpanded({ 'bucket:X': true })
+    const grouped1 = table.getGroupedRowModel()
+    const rev1 = getRowModelRevision(grouped1)
+    expect(rev1).toBeDefined()
+    expect(grouped1.rows.map((r) => r.id)).toEqual(['bucket:X', 'bucket:Y'])
+    expect(table.store.state.expanded).toEqual({ 'bucket:X': true })
+    expect(table.store.state.pagination.pageIndex).toBe(1)
+
+    // Swapping getGroupingValue alters group membership/ids -> revision bumps & state resets
+    table.setOptions((prev) => ({ ...prev, columns: makeCols('groupB') }))
+
+    const grouped2 = table.getGroupedRowModel()
+    const rev2 = getRowModelRevision(grouped2)
+    expect(grouped2.rows.map((r) => r.id)).toEqual(['bucket:P', 'bucket:Q'])
+    expect(rev2).toBeDefined()
+    expect(rev2).not.toBe(rev1)
+    await flushMicrotasks()
+    expect(table.store.state.expanded).toEqual({})
+    expect(table.store.state.pagination.pageIndex).toBe(0)
+
+    // Re-passing equivalent inline columns keeps revision stable, avoids spurious reset,
+    // AND preserves lazy subRows descriptors on collapsed group rows
+    table.setExpanded({ 'bucket:P': true })
+    table.setPageIndex(1)
+    table.setOptions((prev) => ({ ...prev, columns: makeCols('groupB') }))
+
+    const grouped3 = table.getGroupedRowModel()
+    expect(getRowModelRevision(grouped3)).toBe(rev2)
+    await flushMicrotasks()
+    expect(table.store.state.expanded).toEqual({ 'bucket:P': true })
+    expect(table.store.state.pagination.pageIndex).toBe(1)
+    expect(
+      typeof Object.getOwnPropertyDescriptor(grouped3.rows[0]!, 'subRows')?.get,
+    ).toBe('function')
+  })
+
+  it('3. aggregateColumnValue does not return stale aggPartialCache entries across direct calls with different rows or maxDepth', () => {
+    const data: Array<AuditRow> = [
+      {
+        id: 'r0',
+        groupA: 'G',
+        groupB: 'P',
+        score: 10,
+        tag: 'a',
+        subRows: [
+          {
+            id: 'r0-c0',
+            groupA: 'G',
+            groupB: 'P',
+            score: 500,
+            tag: 'b',
+            subRows: [
+              { id: 'r0-gc0', groupA: 'G', groupB: 'P', score: 100, tag: 'x' },
+              { id: 'r0-gc1', groupA: 'G', groupB: 'P', score: 200, tag: 'y' },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'r1',
+        groupA: 'G',
+        groupB: 'P',
+        score: 20,
+        tag: 'a',
+      },
+      {
+        id: 'r2',
+        groupA: 'G',
+        groupB: 'Q',
+        score: 50,
+        tag: 'z',
+        subRows: [
+          {
+            id: 'r2-c0',
+            groupA: 'G',
+            groupB: 'Q',
+            score: 999,
+            tag: 'w',
+            subRows: [
+              { id: 'r2-gc0', groupA: 'G', groupB: 'Q', score: 300, tag: 'm' },
+              { id: 'r2-gc1', groupA: 'G', groupB: 'Q', score: 500, tag: 'n' },
+            ],
+          },
+        ],
+      },
+    ]
+
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score', aggregationFn: 'mean' },
+      { id: 'tag', accessorKey: 'tag', aggregationFn: 'unique' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      initialState: { grouping: ['groupA'] },
+    })
+
+    const groupingRow = table.getGroupedRowModel().rows[0]!
+    const scoreCol = table.getColumn('score')!
+    const tagCol = table.getColumn('tag')!
+
+    // Prime internal aggPartialCache on groupingRow via grouped getValue
+    expect(groupingRow.getValue('score')).toBe((10 + 20 + 50) / 3)
+    expect(groupingRow.getValue('tag')).toEqual(['a', 'z'])
+
+    const coreRows = table.getCoreRowModel().rows
+    const rowsA = [coreRows[0]!, coreRows[1]!]
+    const rowsB = [coreRows[2]!]
+
+    // Direct call with (rowsA, maxDepth: 0) -> mean(10, 20) = 15, unique(['a'])
+    expect(
+      aggregateColumnValue({
+        column: scoreCol,
+        groupingRow,
+        rows: rowsA,
+        maxDepth: 0,
+      }),
+    ).toBe(15)
+    expect(
+      aggregateColumnValue({
+        column: tagCol,
+        groupingRow,
+        rows: rowsA,
+        maxDepth: 0,
+      }),
+    ).toEqual(['a'])
+
+    // Direct call on the same groupingRow with (rowsB, maxDepth: 2) -> mean(300, 500) = 400
+    expect(
+      aggregateColumnValue({
+        column: scoreCol,
+        groupingRow,
+        rows: rowsB,
+        maxDepth: 2,
+      }),
+    ).toBe(400)
+    expect(
+      aggregateColumnValue({
+        column: tagCol,
+        groupingRow,
+        rows: rowsB,
+        maxDepth: 2,
+      }),
+    ).toEqual(['m', 'n'])
+
+    // Direct call on the same groupingRow with (rowsA, maxDepth: 2) -> mean(100, 200, 20) = 320 / 3
+    expect(
+      aggregateColumnValue({
+        column: scoreCol,
+        groupingRow,
+        rows: rowsA,
+        maxDepth: 2,
+      }),
+    ).toBeCloseTo((100 + 200 + 20) / 3)
+  })
+
+  it('4. copyInstancePropertiesWithoutMemos does not alias _groupingValuesCache between core rows and cloned grouped leaves', () => {
+    const data: Array<AuditRow> = [
+      { id: 'r0', groupA: 'A', groupB: 'P', score: 10, tag: 'alpha' },
+      { id: 'r1', groupA: 'A', groupB: 'Q', score: 20, tag: 'beta' },
+    ]
+
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      {
+        id: 'tag',
+        accessorKey: 'tag',
+        getGroupingValue: (original, _index, row) =>
+          `${original.tag}:d${row.depth}`,
+      },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns,
+      initialState: { grouping: ['groupA'] },
+    })
+
+    const coreRow0 = table.getCoreRowModel().rows[0]!
+    expect(coreRow0.depth).toBe(0)
+
+    const groupRow = table.getGroupedRowModel().rows[0]!
+    const clonedLeaf0 = groupRow.subRows[0]!
+    expect(clonedLeaf0).not.toBe(coreRow0)
+    expect(clonedLeaf0.depth).toBe(1)
+
+    // Reading depth-dependent grouping value on cloned leaf first must NOT
+    // poison coreRow0's _groupingValuesCache (and vice versa)
+    expect(clonedLeaf0.getGroupingValue('tag')).toBe('alpha:d1')
+    expect(coreRow0.getGroupingValue('tag')).toBe('alpha:d0')
+    expect(clonedLeaf0.getGroupingValue('tag')).toBe('alpha:d1')
+    expect(
+      (clonedLeaf0 as unknown as Record<string, unknown>)._groupingValuesCache,
+    ).not.toBe(
+      (coreRow0 as unknown as Record<string, unknown>)._groupingValuesCache,
+    )
+  })
+
+  it('5. tableRowCellCaches avoids thrashing on 3,000-row sequential passes and preserves entry.s/entry.e when getVisibleCells runs after getStartVisibleCells', () => {
+    // 5a: 3,000-row table preserves Cell & getContext() identity across repeated full passes
+    const rowCount = 3000
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'id', accessorKey: 'id' },
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table3k = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(rowCount),
+      columns,
+    })
+
+    const rows = table3k.getCoreRowModel().rows
+    const firstCells = new Array<unknown>(rowCount)
+    const firstCell0 = new Array<unknown>(rowCount)
+    const firstCtx0 = new Array<unknown>(rowCount)
+
+    for (let i = 0; i < rowCount; i++) {
+      const cells = rows[i]!.getVisibleCells()
+      firstCells[i] = cells
+      firstCell0[i] = cells[0]!
+      firstCtx0[i] = cells[0]!.getContext()
+    }
+
+    // Second full pass must achieve 100% cache hit rate (no rotation thrashing)
+    for (let i = 0; i < rowCount; i++) {
+      const cells = rows[i]!.getVisibleCells()
+      expect(cells).toBe(firstCells[i])
+      expect(cells[0]).toBe(firstCell0[i])
+      expect(cells[0]!.getContext()).toBe(firstCtx0[i])
+    }
+
+    // Swapping columns invalidates entries even for rows still resident in prev generation
+    table3k.setOptions((prev) => ({ ...prev, columns: [...columns] }))
+    const prevGenCellsAfter = rows[1500]!.getVisibleCells()
+    expect(prevGenCellsAfter).not.toBe(firstCells[1500])
+    expect(rows[1500]!.getVisibleCells()).toBe(prevGenCellsAfter)
+
+    // 5b: calling getStartVisibleCells/getEndVisibleCells with no pinned cols before
+    // getVisibleCells must keep start/end arrays referentially stable
+    const pinTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(5),
+      columns,
+      initialState: {
+        columnPinning: { start: [], end: [] },
+      },
+    })
+
+    const row0 = pinTable.getCoreRowModel().rows[0]!
+    const startBefore = row0.getStartVisibleCells()
+    const endBefore = row0.getEndVisibleCells()
+    expect(startBefore).toEqual([])
+    expect(endBefore).toEqual([])
+
+    const visible = row0.getVisibleCells()
+    expect(visible).toHaveLength(3)
+
+    expect(row0.getStartVisibleCells()).toBe(startBefore)
+    expect(row0.getEndVisibleCells()).toBe(endBefore)
+  })
+
+  it('6. createFilteredRowModel keeps coreRowModel.flatRows lazy when 0 filters are active', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'id', accessorKey: 'id' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(50),
+      columns,
+    })
+
+    const filtered = table.getFilteredRowModel()
+    const core = table.getCoreRowModel()
+
+    expect(filtered).toBe(core)
+    expect(
+      typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get,
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get,
+    ).toBe('function')
+  })
+
+  it('7. rowPinning handles removing options.getRowId without rebuilding data and pinning 16 rows accurately', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'id', accessorKey: 'id' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    // 7a: removing options.getRowId without changing data must still resolve pinned row '0' at index 1
+    const data = makeAuditRows(10)
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns,
+      getRowId: (_row, index) => (index === 1 ? '0' : `custom-${index}`),
+      initialState: {
+        rowPinning: { top: ['0'], bottom: [] },
+      },
+    })
+
+    const coreBefore = table.getCoreRowModel()
+    expect(coreBefore.rows[0]!.id).toBe('custom-0')
+    expect(coreBefore.rows[1]!.id).toBe('0')
+
+    table.setOptions((prev) => ({ ...prev, getRowId: undefined }))
+
+    expect(table.getCoreRowModel()).toBe(coreBefore)
+    const topRows = table.getTopRows()
+    expect(topRows).toHaveLength(1)
+    expect(topRows[0]).toBe(coreBefore.rows[1])
+    expect(table.getCenterRows()).toHaveLength(9)
+    expect(table.getCenterRows().includes(coreBefore.rows[1]!)).toBe(false)
+
+    // 7b: pinning 16 rows '0'..'15' on >256 rows produces exact getCenterRows()
+    const largeCount = 320
+    const pin16 = Array.from({ length: 16 }, (_, i) => String(i))
+    const largeTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(largeCount),
+      columns,
+      manualPagination: true,
+      initialState: {
+        rowPinning: { top: pin16, bottom: [] },
+      },
+    })
+
+    const center16 = largeTable.getCenterRows()
+    expect(center16).toHaveLength(largeCount - 16)
+    expect(center16.map((r) => r.id)).toEqual(
+      Array.from({ length: largeCount - 16 }, (_, i) => String(i + 16)),
+    )
+
+    // Also verify <= 3 fast path boundary (3 pinned rows) and 4-row fallback boundary
+    largeTable.setRowPinning({ top: ['0', '160'], bottom: ['319'] })
+    const center3 = largeTable.getCenterRows()
+    expect(center3).toHaveLength(largeCount - 3)
+    expect(center3[0]!.id).toBe('1')
+    expect(center3[158]!.id).toBe('159')
+    expect(center3[159]!.id).toBe('161')
+    expect(center3[center3.length - 1]!.id).toBe('318')
+
+    largeTable.setRowPinning({ top: ['0', '1', '2', '3'], bottom: [] })
+    const center4 = largeTable.getCenterRows()
+    expect(center4).toHaveLength(largeCount - 4)
+    expect(center4[0]!.id).toBe('4')
+  })
+})

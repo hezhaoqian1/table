@@ -89,37 +89,6 @@ const globalSearchCaches = /* @__PURE__ */ new WeakMap<
   GlobalSearchCacheSlots
 >()
 
-function hasRowTreeChanged<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  prevRows: ReadonlyArray<Row<TFeatures, TData>>,
-  nextRows: ReadonlyArray<Row<TFeatures, TData>>,
-): boolean {
-  if (prevRows === nextRows) {
-    return false
-  }
-  const len = prevRows.length
-  if (len !== nextRows.length) {
-    return true
-  }
-  for (let i = 0; i < len; i++) {
-    const prevRow = prevRows[i]!
-    const nextRow = nextRows[i]!
-    if (prevRow === nextRow) {
-      continue
-    }
-    if (
-      prevRow.id !== nextRow.id ||
-      prevRow.original !== nextRow.original ||
-      hasRowTreeChanged(prevRow.subRows, nextRow.subRows)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
 function makeSequentialIndices(len: number): Array<number> {
   const indices = new Array<number>(len)
   for (let i = 0; i < len; i++) {
@@ -422,7 +391,6 @@ export function createFilteredRowModel<
       (deps) => [deps[1], deps[2], deps[5], deps[6], deps[8], deps[9]],
       () => _createFilteredRowModel(table, narrowingRef),
       () => autoResetPageIndex(table),
-      (prev, next) => hasRowTreeChanged(prev.rows, next.rows),
     )
   }
 }
@@ -443,13 +411,13 @@ function _createFilteredRowModel<
   const hasGlobalFilter =
     globalFilter !== undefined && globalFilter !== null && globalFilter !== ''
 
-  const flatRows = rowModel.flatRows as Array<
-    Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
-  >
   let flags = rowModelFilterFlags.get(rowModel)
 
   if (!rowModel.rows.length || (!columnFilters?.length && !hasGlobalFilter)) {
     if (flags && (flags.hadFilters || flags.hadMeta)) {
+      const flatRows = rowModel.flatRows as Array<
+        Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
+      >
       const resetMeta = flags.hadMeta
       for (let i = 0; i < flatRows.length; i++) {
         const row = flatRows[i]!
@@ -464,6 +432,10 @@ function _createFilteredRowModel<
     }
     return rowModel
   }
+
+  const flatRows = rowModel.flatRows as Array<
+    Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
+  >
 
   const resolvedColumnFilters: Array<CompiledColumnFilter<TFeatures, TData>> =
     []

@@ -13,10 +13,10 @@ export const coreCellsFeature: TableFeature = {
   assignCellPrototype: (prototype, table) => {
     assignPrototypeAPIs('coreCellsFeature', prototype, table, {
       cell_getValue: {
-        fn: (cell) => cell_getValue(cell),
+        fn: cell_getValue,
       },
       cell_renderValue: {
-        fn: (cell) => cell_renderValue(cell),
+        fn: cell_renderValue,
       },
       cell_getContext: {
         fn: (cell) => {

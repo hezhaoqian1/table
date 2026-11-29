@@ -180,6 +180,38 @@ export function createRowModelRevision(rowModel: object): number {
   return setRowModelRevision(rowModel, ++nextRowModelRevision)
 }
 
+function hasRowTreeChanged<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  prevRows: ReadonlyArray<Row<TFeatures, TData>>,
+  nextRows: ReadonlyArray<Row<TFeatures, TData>>,
+): boolean {
+  if (prevRows === nextRows) return false
+  const len = prevRows.length
+  if (len !== nextRows.length) return true
+  for (let i = 0; i < len; i++) {
+    const a = prevRows[i]!
+    const b = nextRows[i]!
+    if (
+      a !== b &&
+      (a.id !== b.id ||
+        a.original !== b.original ||
+        hasRowTreeChanged(
+          (getGroupedRowRawRows(a) as
+            | ReadonlyArray<Row<TFeatures, TData>>
+            | undefined) ?? a.subRows,
+          (getGroupedRowRawRows(b) as
+            | ReadonlyArray<Row<TFeatures, TData>>
+            | undefined) ?? b.subRows,
+        ))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 export function createRevisionedRowModelMemo<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -193,10 +225,6 @@ export function createRevisionedRowModelMemo<
   getCausalKeys: (deps: NoInfer<TDeps>) => ReadonlyArray<unknown>,
   compute: () => RowModel<TFeatures, TData>,
   onAutoReset: () => void,
-  hasOutputChanged?: (
-    prev: RowModel<TFeatures, TData>,
-    next: RowModel<TFeatures, TData>,
-  ) => boolean,
 ): () => RowModel<TFeatures, TData> {
   let pendingAutoReset = false
   let outputRevision = 0
@@ -238,15 +266,15 @@ export function createRevisionedRowModelMemo<
 
       if (
         !rowInputsChanged &&
-        prevResult !== undefined &&
-        hasOutputChanged?.(prevResult, rowModel)
+        prevResult &&
+        hasRowTreeChanged(prevResult.rows, rowModel.rows)
       ) {
         rowInputsChanged = true
       }
 
       prevUpstreamKey = upstreamKey
       prevCausal = causal
-      if (hasOutputChanged) prevResult = rowModel
+      prevResult = rowModel
 
       if (rowModel !== upstream) {
         if (!outputRevision || rowInputsChanged) {
@@ -310,7 +338,7 @@ export function isRowValuesCacheValid<
   return ver === columnsVersion || ver === undefined
 }
 
-export const ROW_CELL_CACHE_GEN_CAP = 512
+export const ROW_CELL_CACHE_GEN_CAP = 2048
 
 /**
  * Strictly internal per-row bounded cell cache entry. Short field names avoid
@@ -366,17 +394,25 @@ export function getRowCellCacheEntry(
   let entry = curr.get(row)
   if (!entry) {
     const prev = cache[1]
+    const full = curr.size >= ROW_CELL_CACHE_GEN_CAP
     entry = prev.get(row)
-    if (entry) prev.delete(row)
-    else entry = {}
-    if (curr.size >= ROW_CELL_CACHE_GEN_CAP) {
-      cache[1] = curr
-      cache[0] = curr = new Map()
+    if (entry && full) {
+      curr = prev
+    } else {
+      if (entry) prev.delete(row)
+      else {
+        entry = {}
+        if (full) {
+          cache[1] = curr
+          cache[0] = curr = new Map()
+        }
+      }
+      curr.set(row, entry)
     }
-    curr.set(row, entry)
   }
-  if (colsVer !== undefined && entry.v !== colsVer) {
-    curr.set(row, (entry = { v: colsVer }))
+  if (colsVer && entry.v !== colsVer) {
+    if (entry.v) curr.set(row, (entry = { v: colsVer }))
+    else entry.v = colsVer
   }
   return entry
 }

@@ -186,7 +186,8 @@ function table_getPinnedRows<
     const flatStock =
       prePaginated === core &&
       !table.options.getRowId &&
-      isStockFn(table.getRowId)
+      isStockFn(table.getRowId) &&
+      core.rows[0]?.id === '0'
     let preById: Record<string, Row<TFeatures, TData>> | undefined
     let coreById: Record<string, Row<TFeatures, TData>> | undefined
 
@@ -306,13 +307,13 @@ export function table_getCenterRows<
     allRows[0]!.id === '0'
   ) {
     const ids = Object.keys(pinnedMap)
-    if (ids.length <= 16) {
-      const excluded: Array<number> = []
-      for (let i = 0; i < ids.length; i++) {
-        const idx = stockRowIndex(allRows, ids[i]!)
-        if (idx >= 0) excluded.push(idx)
-      }
-      if (!excluded.length) return allRows
+    const excluded: Array<number> = []
+    for (let i = 0; i < ids.length; i++) {
+      const idx = stockRowIndex(allRows, ids[i]!)
+      if (idx >= 0) excluded.push(idx)
+    }
+    if (!excluded.length) return allRows
+    if (excluded.length <= 3) {
       excluded.sort((a, b) => b - a)
       const result = allRows.slice()
       for (let i = 0; i < excluded.length; i++) {

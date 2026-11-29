@@ -595,12 +595,14 @@ export function aggregateColumnValue<
     singleMeta?.kind === 1 || singleMeta?.kind === 2 || singleMeta?.kind === 4
       ? singleMeta.kind
       : 0
+  const cacheRow = uniqueRows ? groupingRow : undefined
+  const keyBase = `:${columnsVersion}:${maxDepth}:${columnId}`
   const singlePartialKey = singlePartialKind
-    ? `${singlePartialKind === 1 ? 'm' : 'u'}:${columnId}`
+    ? (singlePartialKind === 1 ? 'm' : 'u') + keyBase
     : ''
 
-  if (singlePartialKind && groupingRow) {
-    const cachedPart = aggPartialCache.get(groupingRow)?.get(singlePartialKey)
+  if (singlePartialKind && cacheRow) {
+    const cachedPart = aggPartialCache.get(cacheRow)?.get(singlePartialKey)
     if (cachedPart !== undefined) {
       return finishPartial(singlePartialKind, cachedPart)
     }
@@ -613,10 +615,9 @@ export function aggregateColumnValue<
     singleMeta &&
     canMerge &&
     subRows &&
-    groupingRow &&
-    uniqueRows &&
-    maxDepth === 0 &&
-    (singlePartialKind !== 0 || Boolean(singleDef.merge))
+    cacheRow &&
+    !maxDepth &&
+    (singlePartialKind || singleDef.merge)
   ) {
     const isMean = singlePartialKind === 1
     const mergeFn = singleDef.merge
@@ -752,7 +753,7 @@ export function aggregateColumnValue<
     if (!bailed) {
       if (singlePartialKind) {
         const part = mergePartials(isMean, topResults)
-        setRowPartial(groupingRow, singlePartialKey, part)
+        setRowPartial(cacheRow, singlePartialKey, part)
         return finishPartial(singlePartialKind, part)
       }
       ctx.subRowResults = topResults
@@ -793,11 +794,11 @@ export function aggregateColumnValue<
       return runHierarchicalPartial(
         aggMeta.kind,
         columnId,
-        `${aggMeta.kind === 1 ? 'm' : 'u'}:${columnId}`,
+        singlePartialKey || (aggMeta.kind === 1 ? 'm' : 'u') + keyBase,
         canMerge,
         subRows,
         getAggregationRows,
-        groupingRow,
+        cacheRow,
         getValue,
         useDirectOrig ? plainKey : undefined,
       )
