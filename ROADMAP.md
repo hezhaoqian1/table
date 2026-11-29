@@ -39,9 +39,9 @@
 - [x] **PR-7a (`row-selection` 100k perf & correctness — `1abd5321`)**:
   - Fixed `selectRowsRecursively` cloned-parent `rows`/`flatRows`/`rowsById` desync, stale-ID & `{ '0': false }` `getIsAllRowsSelected` false positives, direct `row` in `mutateRowIsSelected`; table-scoped `subRowSelectionCache` WeakMap, hoisted `isNullProto`, eliminated V8 100k `for..in` `EnumCache` triggers, `allSelectedRowModelMap` + lazy `flatRows`/`rowsById`.
   - Benchmarks (100k): `selection_wide_50col` **`259.58 ms / 61.04 MB -> 23.64 ms / 13.54 MB` (`10.98×`, `-77.8%` heap)**; Chromium E2E `selection_select_all_100k` **`123.2 -> 23.5 ms` (`p95 23.6 ms`, `5.24×`)**, `selection_deselect_all_100k` **`79.9 -> 13.6 ms` (`746×` core)**.
-- [ ] **PR-7b (`cell-selection` + `cell-spanning` in `@tanstack/table-core/spreadsheet` — `+0 B` root)**:
-  - `cellSelectionFeature.utils.ts`: Fix Page 2+ merged-cell arrow navigation (`fromRowIndex` instead of page-local `rowIndex`).
-  - `cellSpanningFeature.ts` & `.utils.ts`: Defensive `?.` on partial controlled `rowPinning`/`columnPinning`, add `expanded`/`getIsRowExpanded`/`defaultColumn` to `getCellSpanIndex` `memoDeps`, and `Math.floor(requested)` in `spanColumns`.
+- [x] **PR-7b (`cell-selection` + `cell-spanning` in `@tanstack/table-core/spreadsheet` — `+0 B` root)**:
+  - `cellSelectionFeature.utils.ts`: Fixed Page 2+ merged-cell arrow navigation (`fromRowIndex = rows[rowIndex]!.getDisplayIndex()` instead of page-local `rowIndex`).
+  - `cellSpanningFeature.ts` & `.utils.ts`: Guarded partial controlled `rowPinning`/`columnPinning`, added `defaultColumn` & gated `expanded`/`getIsRowExpanded` to `getCellSpanIndex.memoDeps`, and `Math.floor(requested)` in `spanColumns`.
 - [ ] **PR-8a (`row-expanding` & `row-pagination` edge hardening & perf)**:
   - `createExpandedRowModel.ts` & `rowExpandingFeature.utils.ts`: Respect `options.getIsRowExpanded` when `expanded: {}`, hoist `expanded` in `expandRows`, fix `getExpandedDepth` for custom IDs, add cycle guard / `parentId === ""` safety in parent walks, lazy `rowsById`.
   - `createPaginatedRowModel.ts` & `rowPaginationFeature.utils.ts`: Clamp negative `pageIndex`, guard `pageSize <= 0` / `NaN` / `Infinity` / float `pageCount` `RangeError`, avoid 100k `Set` allocation on unpaginated fast path.
