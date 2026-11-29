@@ -6,6 +6,7 @@ import {
 import { constructRow } from '../../core/rows/constructRow'
 import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
+  copyLazyRowFilters,
   createRevisionedRowModelMemo,
   defineLazyProp,
   getGroupedRowRawRows,
@@ -13,6 +14,7 @@ import {
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
+  getTableFlatRowFilters,
   isRowValuesCacheValid,
   isStockFlatRowModel,
   markGroupedGetValue,
@@ -203,6 +205,7 @@ function _createGroupedRowModel<
     parentId: string,
   ): Array<Row<TFeatures, TData>> => {
     const len = rows.length
+    const hasFlatFilters = Boolean(getTableFlatRowFilters(table)?.r)
     const clonedRows = new Array<Row<TFeatures, TData>>(len)
     for (let i = 0; i < len; i++) {
       const src = rows[i]!
@@ -211,6 +214,7 @@ function _createGroupedRowModel<
         TData
       >
       copyInstancePropertiesWithoutMemos(cloned, src)
+      if (hasFlatFilters) copyLazyRowFilters(cloned, src)
       if (depth !== src.depth) {
         const srcCache = (
           src as { _groupingValuesCache?: Record<string, unknown> }

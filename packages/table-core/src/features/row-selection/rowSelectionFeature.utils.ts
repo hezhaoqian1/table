@@ -29,7 +29,7 @@ type SubRowSelectionCacheEntry = readonly [
   RowSelectionState,
   unknown,
   boolean,
-  WeakMap<object, SubRowSelectedState>,
+  WeakMap<object, SubRowSelectedState> | null,
 ]
 
 /** Module-private selection snapshot: `r` rowModel, `f` isFlat, `d` excludedIds. */
@@ -1328,12 +1328,13 @@ export function isSubRowSelected<
   const enableRowSelection = table.options.enableRowSelection
   if (enableRowSelection === false) return false
 
-  const rowSelection = table.atoms.rowSelection?.get()
-  if (!hasSelectedRow(rowSelection)) return false
-
   const enableRowSelectionFn = isFunction(enableRowSelection)
     ? enableRowSelection
     : undefined
+  if (!getSelectionSubRows(row, enableRowSelectionFn).length) return false
+
+  const rowSelection = table.atoms.rowSelection?.get()
+  if (!rowSelection) return false
 
   let entry = subRowSelectionCache.get(table)
   if (!entry || entry[0] !== rowSelection || entry[1] !== enableRowSelection) {
@@ -1341,10 +1342,13 @@ export function isSubRowSelected<
       rowSelection,
       enableRowSelection,
       isNullProto(rowSelection),
-      new WeakMap<object, SubRowSelectedState>(),
+      hasSelectedRow(rowSelection)
+        ? new WeakMap<object, SubRowSelectedState>()
+        : null,
     ]
     subRowSelectionCache.set(table, entry)
   }
+  if (!entry[3]) return false
 
   return isSubRowSelectedImpl(
     row,

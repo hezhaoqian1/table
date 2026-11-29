@@ -1844,4 +1844,219 @@ describe('red-team audit regressions', () => {
     tOverride.setGrouping(['g'])
     expect(tOverride.getGroupedRowModel().rows[0]!.getValue('v')).toBe(120)
   })
+
+  it('30. prevents O(N*K) rowSelection enumeration in isSubRowSelected and enforces duplicate-id / custom getColumn parity', () => {
+    // (a) isSubRowSelected must enumerate rowSelection at most once per selection ref (not per row)
+    interface TreeNode {
+      id: string
+      subRows?: Array<TreeNode>
+    }
+    const treeData: Array<TreeNode> = Array.from({ length: 20 }, (_, p) => ({
+      id: `p-${p}`,
+      subRows: [
+        { id: `p-${p}-0` },
+        { id: `p-${p}-1` },
+        { id: `p-${p}-2` },
+      ],
+    }))
+    const treeTable = constructTable({
+      features: fullFeatures,
+      data: treeData,
+      columns: [{ id: 'id', accessorKey: 'id' }],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      initialState: { expanded: true },
+    })
+    const expandedRows = treeTable.getExpandedRowModel().rows
+
+    const rawPartial: Record<string, true> = Object.create(null)
+    for (let p = 0; p < 20; p++) {
+      rawPartial[`p-${p}-0`] = true
+      if (p % 2 === 0) {
+        rawPartial[`p-${p}-1`] = true
+        rawPartial[`p-${p}-2`] = true
+      }
+    }
+    let ownKeysCalls = 0
+    const trackedSelection = new Proxy(rawPartial, {
+      ownKeys(target) {
+        ownKeysCalls++
+        return Reflect.ownKeys(target)
+      },
+    })
+    treeTable.setRowSelection(trackedSelection)
+
+    let someCount = 0
+    let allSubCount = 0
+    for (const row of expandedRows) {
+      if (row.getIsSomeSelected()) someCount++
+      if (row.getIsAllSubRowsSelected()) allSubCount++
+    }
+    expect(someCount).toBe(10)
+    expect(allSubCount).toBe(10)
+    expect(ownKeysCalls).toBeLessThanOrEqual(1)
+
+    // Empty / falsy-only selection also enumerates at most once and returns false
+    let emptyOwnKeys = 0
+    const trackedFalsy = new Proxy(
+      Object.assign(Object.create(null), {
+        'p-0-0': false as unknown as true,
+      }) as Record<string, true>,
+      {
+        ownKeys(target) {
+          emptyOwnKeys++
+          return Reflect.ownKeys(target)
+        },
+      },
+    )
+    treeTable.setRowSelection(trackedFalsy)
+    for (const row of expandedRows) {
+      expect(row.getIsSomeSelected()).toBe(false)
+      expect(row.getIsAllSubRowsSelected()).toBe(false)
+    }
+    expect(emptyOwnKeys).toBeLessThanOrEqual(1)
+
+    // (b) Duplicate column IDs in global search follow last-wins semantics (matching row.getValue)
+    const dupTable = constructTable({
+      features: fullFeatures,
+      data: [{ a: 'needle', b: 'haystack' }],
+      columns: [
+        { id: 'dup', accessorKey: 'a' },
+        { id: 'dup', accessorKey: 'b' },
+      ],
+      globalFilterFn: 'includesString',
+    })
+    dupTable.setGlobalFilter('needle')
+    expect(dupTable.getFilteredRowModel().rows.length).toBe(0)
+    dupTable.setGlobalFilter('haystack')
+    expect(dupTable.getFilteredRowModel().rows.length).toBe(1)
+
+    // defaultCanGlobalFilter also follows last-wins semantics for duplicate IDs
+    const dupAutoTable = constructTable({
+      features: fullFeatures,
+      data: [{ a: 'searchable', b: { nested: 1 } as unknown as string }],
+      columns: [
+        { id: 'dup', accessorKey: 'a' },
+        { id: 'dup', accessorKey: 'b' },
+      ],
+    })
+    expect(dupAutoTable.getAllLeafColumns()[0]!.getCanGlobalFilter()).toBe(
+      false,
+    )
+
+    // (c) Custom table.getColumn override must not be bypassed by plain-key fast paths
+    const customColTable = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'r0', a: 'needle', b: 'haystack' },
+        { id: 'r1', a: 'haystack', b: 'needle' },
+      ],
+      columns: [
+        { id: 'a', accessorKey: 'a', filterFn: 'includesString', sortFn: 'text' },
+        { id: 'b', accessorKey: 'b', filterFn: 'includesString', sortFn: 'text' },
+      ],
+      getRowId: (r) => r.id,
+    })
+    const origGetColumn = customColTable.getColumn.bind(customColTable)
+    const colB = origGetColumn('b')!
+    customColTable.getColumn = (id: string) =>
+      id === 'a' ? colB : origGetColumn(id)
+
+    customColTable.setColumnFilters([{ id: 'a', value: 'needle' }])
+    expect(customColTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r1',
+    ])
+    customColTable.setColumnFilters([])
+    customColTable.setSorting([{ id: 'a', desc: false }])
+    expect(customColTable.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'r0',
+      'r1',
+    ])
+  })
+
+  it('31. preserves lazy bitset row.columnFilters across grouped clones, custom filterFns, and subRow bailout clones', () => {
+    // (a) Grouped leaf rows must preserve row.columnFilters from lazy flat bitset
+    const grpTable = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'r0', dept: 'eng', name: 'Alice' },
+        { id: 'r1', dept: 'sales', name: 'Bob' },
+      ],
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'name', accessorKey: 'name', filterFn: 'includesString' },
+      ],
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+    grpTable.setColumnFilters([{ id: 'name', value: 'al' }])
+    grpTable.setGrouping(['dept'])
+    expect(
+      grpTable.getGroupedRowModel().rows[0]!.subRows[0]!.columnFilters,
+    ).toEqual({ name: true })
+
+    grpTable.setColumnFilters([])
+    grpTable.setGlobalFilter('al')
+    expect(
+      grpTable.getGroupedRowModel().rows[0]!.subRows[0]!.columnFilters,
+    ).toEqual({ __global__: true })
+
+    // (b) Custom filterFn at j > 0 must observe earlier filter's row.columnFilters synchronously
+    const depFilterTable = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'r0', a: 'match', b: 10 },
+        { id: 'r1', a: 'other', b: 10 },
+      ],
+      columns: [
+        { id: 'a', accessorKey: 'a', filterFn: 'includesString' },
+        {
+          id: 'b',
+          accessorKey: 'b',
+          filterFn: (row, colId, val) =>
+            row.columnFilters.a === true && row.getValue(colId) === val,
+        },
+      ],
+      getRowId: (r) => r.id,
+    })
+    depFilterTable.setColumnFilters([
+      { id: 'a', value: 'match' },
+      { id: 'b', value: 10 },
+    ])
+    expect(depFilterTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r0',
+    ])
+
+    // (c) cloneRowWithSubRows must preserve lazy bitset row.columnFilters on canFuseFlat bailout
+    const subBailTable = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'p0', dept: 'Engineering' },
+        { id: 'p1', dept: 'Sales' },
+      ],
+      columns: [{ id: 'dept', accessorKey: 'dept', filterFn: 'includesString' }],
+      getRowId: (r) => r.id,
+    })
+    const core = subBailTable.getCoreRowModel()
+    const failingChild = Object.create(Object.getPrototypeOf(core.rows[1]))
+    Object.assign(failingChild, {
+      id: 'p0.0',
+      index: 0,
+      depth: 1,
+      parentId: 'p0',
+      original: { id: 'p0.0', dept: 'Sales' },
+      subRows: [],
+    })
+    Object.defineProperty(failingChild, 'columnFilters', {
+      value: { dept: false },
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    })
+    core.rows[0]!.subRows = [failingChild]
+    subBailTable.setColumnFilters([{ id: 'dept', value: 'eng' }])
+    const filtered = subBailTable.getFilteredRowModel()
+    expect(filtered.rows.map((r) => r.id)).toEqual(['p0'])
+    expect(filtered.rows[0]!.columnFilters).toEqual({ dept: true })
+  })
 })

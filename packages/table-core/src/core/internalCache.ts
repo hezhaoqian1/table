@@ -474,6 +474,8 @@ export function peekRowCellCacheEntry(
 
 export function getPlainAccessorKey(
   column: {
+    id?: string
+    table?: { getColumn?: (id: string) => unknown }
     accessorFn?: unknown
     columnDef?: unknown
   },
@@ -482,12 +484,26 @@ export function getPlainAccessorKey(
   const fn = column.accessorFn
   if (typeof fn !== 'function') return undefined
   const info = plainAccessorKeys.get(fn)
-  return info &&
-    (columnsVersion === undefined || info[1] === columnsVersion) &&
-    (column.columnDef as { accessorKey?: unknown } | undefined)?.accessorKey ===
+  if (
+    !info ||
+    (columnsVersion !== undefined && info[1] !== columnsVersion) ||
+    (column.columnDef as { accessorKey?: unknown } | undefined)?.accessorKey !==
       info[0]
-    ? info[0]
-    : undefined
+  ) {
+    return undefined
+  }
+  const table = column.table
+  if (columnsVersion === undefined && table && column.id !== undefined) {
+    const getCol = table.getColumn
+    if (
+      typeof getCol !== 'function' ||
+      !stockFns.has(getCol) ||
+      getCol.call(table, column.id) !== column
+    ) {
+      return undefined
+    }
+  }
+  return info[0]
 }
 
 export function getRowProtoGetValue<
@@ -546,6 +562,16 @@ const rowFilterMapCache = /* @__PURE__ */ new WeakMap<
   object,
   readonly [number, Record<string, boolean>]
 >()
+const clonedRowFilterSource = /* @__PURE__ */ new WeakMap<object, object>()
+
+export function copyLazyRowFilters(target: object, source: object): void {
+  if (!hasOwn(source, 'columnFilters')) {
+    clonedRowFilterSource.set(
+      target,
+      clonedRowFilterSource.get(source) ?? source,
+    )
+  }
+}
 
 export function getTableFlatRowFilters(
   table: object,
@@ -579,8 +605,12 @@ export function defineLazyRowColumnFilters<
       const cached = rowFilterMapCache.get(this)
       if (cached && cached[0] === g) return cached[1]
       const map = makeObjectMap<boolean>()
-      if (rf?.r && rf.r[this.index] === this) {
-        const bits = rf.b![this.index]!
+      const src = (clonedRowFilterSource.get(this) ?? this) as Row<
+        TFeatures,
+        TData
+      >
+      if (rf?.r && rf.r[src.index] === src) {
+        const bits = rf.b![src.index]!
         const keys = rf.k!
         for (let j = 0; j < keys.length; j++) {
           map[keys[j]!] = Boolean((bits >>> j) & 1)

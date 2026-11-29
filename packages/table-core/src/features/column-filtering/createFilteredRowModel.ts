@@ -1,5 +1,4 @@
 import { hasOwn, makeObjectMap } from '../../utils'
-import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
   autoResetPageIndex,
   getCanGlobalFilter,
@@ -353,7 +352,7 @@ export function createFilteredRowModel<
         ]
         if (columnFilters) {
           for (let i = 0; i < columnFilters.length; i++) {
-            const col = table_getColumn(table, columnFilters[i]!.id)
+            const col = table.getColumn(columnFilters[i]!.id)
             if (col) {
               deps.push(
                 col.id,
@@ -440,11 +439,12 @@ function _createFilteredRowModel<
     []
   const activeFilterKeys: Array<string> = []
   let hasCustomColFilter = false
+  let hasPlainColFilter = false
 
   if (columnFilters) {
     for (let i = 0; i < columnFilters.length; i++) {
       const columnFilter = columnFilters[i]!
-      const column = table_getColumn(table, columnFilter.id)
+      const column = table.getColumn(columnFilter.id)
 
       if (!column) {
         continue
@@ -460,11 +460,13 @@ function _createFilteredRowModel<
 
       const resolvedValue: unknown =
         filterFn.resolveFilterValue?.(columnFilter.value) ?? columnFilter.value
+      const plainKey = getPlainAccessorKey(column)
+      if (plainKey !== undefined) hasPlainColFilter = true
       const fastMatcher = makeFastColMatcher<TFeatures, TData>(
         columnFilter.id,
         getTrustedFilterKind(filterFn),
         resolvedValue,
-        getPlainAccessorKey(column),
+        plainKey,
         columnsVersion,
         protoGetValue,
       )
@@ -541,6 +543,8 @@ function _createFilteredRowModel<
     activeCount > 0 &&
     activeCount <= 32 &&
     !hasOwnFilters &&
+    !hasCustomColFilter &&
+    (!hasActiveGlobalFilter || Boolean(fastGlobalMatch)) &&
     hasOwn(Object.getPrototypeOf(rootRows[0]!), 'columnFilters')
 
   const isNarrowing = Boolean(
@@ -608,7 +612,10 @@ function _createFilteredRowModel<
   }
 
   const colFilterCount = resolvedColumnFilters.length
-  const canHoistOrig = protoGetValue !== undefined && !hasCustomColFilter
+  const canHoistOrig =
+    protoGetValue !== undefined &&
+    !hasCustomColFilter &&
+    (hasPlainColFilter || Boolean(fastGlobalMatch))
   const loopCount = prevMatched ? prevMatched.length : flatRows.length
 
   // Flag the pre-filtered row model with each filter state

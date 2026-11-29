@@ -1,4 +1,5 @@
 import {
+  copyLazyRowFilters,
   defineLazyProp,
   getOwnValuesCache,
   getTableFlatRowFilters,
@@ -55,6 +56,7 @@ function cloneRowWithSubRows<
     }
   }
   if (hasOwn(row, 'columnFilters')) newRow.columnFilters = row.columnFilters
+  else copyLazyRowFilters(newRow, row)
   if (hasOwn(row, 'columnFiltersMeta')) {
     newRow.columnFiltersMeta = row.columnFiltersMeta
   }
