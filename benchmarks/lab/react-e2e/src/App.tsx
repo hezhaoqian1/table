@@ -68,6 +68,11 @@ export interface ScrollPerfMarks {
   commitSeq: number
   paintSeq: number
   tableCoreMs: number
+  topRowsMs: number
+  bottomRowsMs: number
+  pinRowsMs: number
+  centerRowsMs: number
+  actionMs: number
   onPaintResolve: ((seq: number) => void) | null
 }
 
@@ -179,21 +184,31 @@ function getPaintChannel(): MessageChannel {
 }
 
 function parseQueryConfig(): {
-  mode: 'default' | 'scroll1m'
+  mode: 'default' | 'scroll1m' | 'pin1m'
   rowCount: number
   seed: number
   deferMount: boolean
 } {
   const params = new URLSearchParams(window.location.search)
-  const mode = params.get('mode') === 'scroll1m' ? 'scroll1m' : 'default'
+  const rawMode = params.get('mode')
+  const mode =
+    rawMode === 'scroll1m'
+      ? 'scroll1m'
+      : rawMode === 'pin1m'
+        ? 'pin1m'
+        : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
-  const defaultRows = mode === 'scroll1m' ? 1_000_000 : 100_000
+  const defaultRows = mode === 'default' ? 100_000 : 1_000_000
+  const defaultSeed = mode === 'pin1m' ? 42 : 20260401
+  const deferParam = params.get('deferMount')
+  const deferMount =
+    deferParam !== null ? deferParam === '1' : mode === 'pin1m'
   return {
     mode,
     rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : defaultRows,
-    seed: Number.isFinite(rawSeed) ? rawSeed : 20260401,
-    deferMount: params.get('deferMount') === '1',
+    seed: Number.isFinite(rawSeed) ? rawSeed : defaultSeed,
+    deferMount,
   }
 }
 
@@ -850,6 +865,11 @@ function ensureScrollPerf(): ScrollPerfMarks {
       commitSeq: 0,
       paintSeq: 0,
       tableCoreMs: 0,
+      topRowsMs: 0,
+      bottomRowsMs: 0,
+      pinRowsMs: 0,
+      centerRowsMs: 0,
+      actionMs: 0,
       onPaintResolve: null,
     }
   }
@@ -889,94 +909,198 @@ function getScrollPaintChannel(): MessageChannel {
   return scrollPaintChannel
 }
 
-function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
-  const columns = useMemo(
-    () =>
-      scroll1mColumnHelper.columns([
-        scroll1mColumnHelper.accessor('id', {
-          id: 'id',
-          header: 'ID',
-          size: 86,
-          cell: (info) => `EMP-${info.getValue()}`,
-        }),
-        scroll1mColumnHelper.accessor('name', {
-          id: 'name',
-          header: 'Name',
-          size: 130,
-        }),
-        scroll1mColumnHelper.accessor('dept', {
-          id: 'dept',
-          header: 'Dept',
-          size: 110,
-        }),
-        scroll1mColumnHelper.accessor('region', {
-          id: 'region',
-          header: 'Region',
-          size: 60,
-        }),
-        scroll1mColumnHelper.accessor('role', {
-          id: 'role',
-          header: 'Role',
-          size: 82,
-        }),
-        scroll1mColumnHelper.accessor('city', {
-          id: 'city',
-          header: 'City',
-          size: 84,
-        }),
-        scroll1mColumnHelper.accessor('status', {
-          id: 'status',
-          header: 'Status',
-          size: 68,
-        }),
-        scroll1mColumnHelper.accessor('salary', {
-          id: 'salary',
-          header: 'Salary',
-          size: 82,
-          cell: (info) => `$${info.getValue().toLocaleString('en-US')}`,
-        }),
-        scroll1mColumnHelper.accessor('bonus', {
-          id: 'bonus',
-          header: 'Bonus',
-          size: 68,
-        }),
-        scroll1mColumnHelper.accessor('age', {
-          id: 'age',
-          header: 'Age',
-          size: 48,
-        }),
-        scroll1mColumnHelper.accessor('score', {
-          id: 'score',
-          header: 'Score',
-          size: 62,
-          cell: (info) => (info.getValue() / 100).toFixed(2),
-        }),
-        scroll1mColumnHelper.accessor('rating', {
-          id: 'rating',
-          header: 'Rating',
-          size: 56,
-          cell: (info) => (info.getValue() / 10).toFixed(1),
-        }),
-        scroll1mColumnHelper.accessor('tenure', {
-          id: 'tenure',
-          header: 'Tenure',
-          size: 58,
-        }),
-        scroll1mColumnHelper.accessor('team', {
-          id: 'team',
-          header: 'Team',
-          size: 74,
-        }),
-        scroll1mColumnHelper.accessor('notes', {
-          id: 'notes',
-          header: 'Notes',
-          size: 180,
-        }),
-      ]),
-    [],
-  )
+const PIN_BTN_STYLE: React.CSSProperties = {
+  padding: '1px 5px',
+  fontSize: '11px',
+  lineHeight: '16px',
+  border: '1px solid #cbd5e1',
+  borderRadius: '3px',
+  background: '#ffffff',
+  cursor: 'pointer',
+}
+
+function Scroll1mTable({
+  data,
+  enableRowPinningControls = false,
+}: {
+  data: ReadonlyArray<Scroll1mRow>
+  enableRowPinningControls?: boolean
+}) {
+  const columns = useMemo(() => {
+    const baseCols = [
+      scroll1mColumnHelper.accessor('id', {
+        id: 'id',
+        header: 'ID',
+        size: 86,
+        cell: (info) => `EMP-${info.getValue()}`,
+      }),
+      scroll1mColumnHelper.accessor('name', {
+        id: 'name',
+        header: 'Name',
+        size: 130,
+      }),
+      scroll1mColumnHelper.accessor('dept', {
+        id: 'dept',
+        header: 'Dept',
+        size: 110,
+      }),
+      scroll1mColumnHelper.accessor('region', {
+        id: 'region',
+        header: 'Region',
+        size: 60,
+      }),
+      scroll1mColumnHelper.accessor('role', {
+        id: 'role',
+        header: 'Role',
+        size: 82,
+      }),
+      scroll1mColumnHelper.accessor('city', {
+        id: 'city',
+        header: 'City',
+        size: 84,
+      }),
+      scroll1mColumnHelper.accessor('status', {
+        id: 'status',
+        header: 'Status',
+        size: 68,
+      }),
+      scroll1mColumnHelper.accessor('salary', {
+        id: 'salary',
+        header: 'Salary',
+        size: 82,
+        cell: (info) => `$${info.getValue().toLocaleString('en-US')}`,
+      }),
+      scroll1mColumnHelper.accessor('bonus', {
+        id: 'bonus',
+        header: 'Bonus',
+        size: 68,
+      }),
+      scroll1mColumnHelper.accessor('age', {
+        id: 'age',
+        header: 'Age',
+        size: 48,
+      }),
+      scroll1mColumnHelper.accessor('score', {
+        id: 'score',
+        header: 'Score',
+        size: 62,
+        cell: (info) => (info.getValue() / 100).toFixed(2),
+      }),
+      scroll1mColumnHelper.accessor('rating', {
+        id: 'rating',
+        header: 'Rating',
+        size: 56,
+        cell: (info) => (info.getValue() / 10).toFixed(1),
+      }),
+      scroll1mColumnHelper.accessor('tenure', {
+        id: 'tenure',
+        header: 'Tenure',
+        size: 58,
+      }),
+      scroll1mColumnHelper.accessor('team', {
+        id: 'team',
+        header: 'Team',
+        size: 74,
+      }),
+      scroll1mColumnHelper.accessor('notes', {
+        id: 'notes',
+        header: 'Notes',
+        size: 180,
+      }),
+    ]
+
+    if (!enableRowPinningControls) {
+      return scroll1mColumnHelper.columns(baseCols)
+    }
+
+    return scroll1mColumnHelper.columns([
+      scroll1mColumnHelper.display({
+        id: 'pinActions',
+        header: 'Pin',
+        size: 86,
+        cell: ({ row }) => {
+          const pinnedPos = row.getIsPinned()
+          if (pinnedPos) {
+            return (
+              <button
+                type="button"
+                data-testid={`unpin-btn-${row.id}`}
+                style={PIN_BTN_STYLE}
+                onClick={() => {
+                  const p = ensureScrollPerf()
+                  const t0 = performance.now()
+                  row.pin(false)
+                  const dt = performance.now() - t0
+                  p.actionMs += dt
+                  p.tableCoreMs += dt
+                }}
+              >
+                Unpin
+              </button>
+            )
+          }
+          return (
+            <span style={{ display: 'inline-flex', gap: '4px' }}>
+              <button
+                type="button"
+                data-testid={`pin-top-btn-${row.id}`}
+                style={PIN_BTN_STYLE}
+                onClick={() => {
+                  const p = ensureScrollPerf()
+                  const t0 = performance.now()
+                  row.pin('top')
+                  const dt = performance.now() - t0
+                  p.actionMs += dt
+                  p.tableCoreMs += dt
+                }}
+              >
+                Top
+              </button>
+              <button
+                type="button"
+                data-testid={`pin-bottom-btn-${row.id}`}
+                style={PIN_BTN_STYLE}
+                onClick={() => {
+                  const p = ensureScrollPerf()
+                  const t0 = performance.now()
+                  row.pin('bottom')
+                  const dt = performance.now() - t0
+                  p.actionMs += dt
+                  p.tableCoreMs += dt
+                }}
+              >
+                Bot
+              </button>
+            </span>
+          )
+        },
+      }),
+      ...baseCols,
+    ])
+  }, [enableRowPinningControls])
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!enableRowPinningControls) return
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (!target?.closest('button')) return
+      const p = ensureScrollPerf()
+      p.scrollStart = performance.now()
+      p.commitEnd = 0
+      p.paintEnd = 0
+      p.tableCoreMs = 0
+      p.topRowsMs = 0
+      p.bottomRowsMs = 0
+      p.pinRowsMs = 0
+      p.centerRowsMs = 0
+      p.actionMs = 0
+    }
+    window.addEventListener('click', onClick, true)
+    return () => window.removeEventListener('click', onClick, true)
+  }, [enableRowPinningControls])
+
   const perf = ensureScrollPerf()
   const isMountRender = perf.mountPaintEnd === 0
   let frameCoreMs = 0
@@ -989,7 +1113,9 @@ function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
       data,
       initialState: {
         columnPinning: {
-          start: ['id', 'name'],
+          start: enableRowPinningControls
+            ? ['pinActions', 'id', 'name']
+            : ['id', 'name'],
           end: ['notes'],
         },
       },
@@ -1000,9 +1126,34 @@ function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
     frameCoreMs += performance.now() - tUseTable0
   }
 
-  const tRows0 = performance.now()
-  const rows = table.getCenterRows()
-  frameCoreMs += performance.now() - tRows0
+  let topRows: ReturnType<typeof table.getTopRows> = []
+  let bottomRows: ReturnType<typeof table.getBottomRows> = []
+  let rows: ReturnType<typeof table.getCenterRows>
+
+  if (enableRowPinningControls) {
+    const tTop0 = performance.now()
+    topRows = table.getTopRows()
+    const topElapsed = performance.now() - tTop0
+
+    const tCenter0 = performance.now()
+    rows = table.getCenterRows()
+    const centerElapsed = performance.now() - tCenter0
+
+    const tBottom0 = performance.now()
+    bottomRows = table.getBottomRows()
+    const bottomElapsed = performance.now() - tBottom0
+
+    const pinElapsed = topElapsed + bottomElapsed
+    perf.topRowsMs += topElapsed
+    perf.bottomRowsMs += bottomElapsed
+    perf.pinRowsMs += pinElapsed
+    perf.centerRowsMs += centerElapsed
+    frameCoreMs += pinElapsed + centerElapsed
+  } else {
+    const tRows0 = performance.now()
+    rows = table.getCenterRows()
+    frameCoreMs += performance.now() - tRows0
+  }
 
   const rowVirtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
     count: rows.length,
@@ -1012,6 +1163,32 @@ function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
   })
 
   const virtualItems = rowVirtualizer.getVirtualItems()
+
+  const preparePinnedRows = (pinnedList: typeof topRows) =>
+    pinnedList.map((row) => {
+      const tRow0 = performance.now()
+      const isSelected = row.getIsSelected()
+      const visibleCells = row.getVisibleCells()
+      const cellContexts = new Array<
+        ReturnType<(typeof visibleCells)[number]['getContext']>
+      >(visibleCells.length)
+      for (let i = 0; i < visibleCells.length; i++) {
+        const cell = visibleCells[i]!
+        cellContexts[i] = cell.getContext()
+        cell.getValue()
+      }
+      frameCoreMs += performance.now() - tRow0
+      return { row, isSelected, visibleCells, cellContexts }
+    })
+
+  const renderedTopRows =
+    enableRowPinningControls && topRows.length > 0
+      ? preparePinnedRows(topRows)
+      : []
+  const renderedBottomRows =
+    enableRowPinningControls && bottomRows.length > 0
+      ? preparePinnedRows(bottomRows)
+      : []
 
   let firstVisibleRowId = ''
   let lastVisibleRowId = ''
@@ -1077,8 +1254,47 @@ function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
     })
   })
 
+  const handleResetPinning = useCallback(() => {
+    const p = ensureScrollPerf()
+    const t0 = performance.now()
+    table.resetRowPinning(true)
+    const dt = performance.now() - t0
+    p.actionMs += dt
+    p.tableCoreMs += dt
+  }, [table])
+
+  const pinnedTopIds = enableRowPinningControls
+    ? topRows.map((r) => r.id).join(',')
+    : ''
+  const pinnedBottomIds = enableRowPinningControls
+    ? bottomRows.map((r) => r.id).join(',')
+    : ''
+
   return (
-    <div className="app" data-testid="scroll1m-ready">
+    <div
+      className="app"
+      data-testid={enableRowPinningControls ? 'pin1m-ready' : 'scroll1m-ready'}
+    >
+      {enableRowPinningControls ? (
+        <div className="toolbar">
+          <button
+            type="button"
+            data-testid="reset-pinning-btn"
+            onClick={handleResetPinning}
+          >
+            Reset Pinning
+          </button>
+          <span>
+            Pinned Top:{' '}
+            <strong data-testid="pinned-top-ids">{pinnedTopIds}</strong>
+          </span>
+          <span>
+            Pinned Bottom:{' '}
+            <strong data-testid="pinned-bottom-ids">{pinnedBottomIds}</strong>
+          </span>
+        </div>
+      ) : null}
+
       <div className="status-bar">
         <span>
           Total Rows: <strong data-testid="row-count">{rows.length}</strong>
@@ -1106,10 +1322,63 @@ function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
         </span>
       </div>
 
+      {enableRowPinningControls && renderedTopRows.length > 0 ? (
+        <div
+          style={{
+            overflowX: 'hidden',
+            background: '#fefce8',
+            border: '1px solid #fde047',
+            borderRadius: '4px',
+            marginBottom: '4px',
+          }}
+        >
+          <table style={{ display: 'grid' }}>
+            <tbody style={{ display: 'grid' }}>
+              {renderedTopRows.map(({ row, visibleCells, cellContexts }) => (
+                <tr
+                  key={row.id}
+                  data-testid="pinned-top-row"
+                  data-row-id={row.id}
+                  style={{
+                    display: 'flex',
+                    height: `${SCROLL1M_ROW_HEIGHT}px`,
+                    width: '100%',
+                    background: '#fef9c3',
+                  }}
+                >
+                  {visibleCells.map((cell, cIdx) => {
+                    const pinned = cell.column.getIsPinned()
+                    return (
+                      <td
+                        key={cell.id}
+                        data-col-id={cell.column.id}
+                        data-pinned={pinned || undefined}
+                        style={{
+                          display: 'flex',
+                          height: `${SCROLL1M_ROW_HEIGHT}px`,
+                          width: cell.column.getSize(),
+                          background: 'transparent',
+                        }}
+                      >
+                        {flexRender(
+                          cell.column.columnDef.cell,
+                          cellContexts[cIdx]!,
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
       <div
         className="scroll1m-container"
         data-testid="scroll-container"
         ref={scrollContainerRef}
+        style={enableRowPinningControls ? { height: '540px' } : undefined}
       >
         <table style={{ display: 'grid' }}>
           <thead
@@ -1199,6 +1468,58 @@ function Scroll1mTable({ data }: { data: ReadonlyArray<Scroll1mRow> }) {
           </tbody>
         </table>
       </div>
+
+      {enableRowPinningControls && renderedBottomRows.length > 0 ? (
+        <div
+          style={{
+            overflowX: 'hidden',
+            background: '#f0f9ff',
+            border: '1px solid #7dd3fc',
+            borderRadius: '4px',
+            marginTop: '4px',
+          }}
+        >
+          <table style={{ display: 'grid' }}>
+            <tbody style={{ display: 'grid' }}>
+              {renderedBottomRows.map(({ row, visibleCells, cellContexts }) => (
+                <tr
+                  key={row.id}
+                  data-testid="pinned-bottom-row"
+                  data-row-id={row.id}
+                  style={{
+                    display: 'flex',
+                    height: `${SCROLL1M_ROW_HEIGHT}px`,
+                    width: '100%',
+                    background: '#e0f2fe',
+                  }}
+                >
+                  {visibleCells.map((cell, cIdx) => {
+                    const pinned = cell.column.getIsPinned()
+                    return (
+                      <td
+                        key={cell.id}
+                        data-col-id={cell.column.id}
+                        data-pinned={pinned || undefined}
+                        style={{
+                          display: 'flex',
+                          height: `${SCROLL1M_ROW_HEIGHT}px`,
+                          width: cell.column.getSize(),
+                          background: 'transparent',
+                        }}
+                      >
+                        {flexRender(
+                          cell.column.columnDef.cell,
+                          cellContexts[cIdx]!,
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -1207,10 +1528,12 @@ function Scroll1mBenchmarkRoot({
   rowCount,
   seed,
   deferMount,
+  enableRowPinningControls = false,
 }: {
   rowCount: number
   seed: number
   deferMount: boolean
+  enableRowPinningControls?: boolean
 }) {
   const data = useMemo(
     () => generateScroll1mDataset(rowCount, seed),
@@ -1224,6 +1547,12 @@ function Scroll1mBenchmarkRoot({
       perf.mountCommitEnd = 0
       perf.mountPaintEnd = 0
       perf.mountTableCoreMs = 0
+      perf.tableCoreMs = 0
+      perf.topRowsMs = 0
+      perf.bottomRowsMs = 0
+      perf.pinRowsMs = 0
+      perf.centerRowsMs = 0
+      perf.actionMs = 0
       perf.commitSeq = 0
       perf.paintSeq = 0
       return true
@@ -1238,6 +1567,11 @@ function Scroll1mBenchmarkRoot({
     perf.mountPaintEnd = 0
     perf.mountTableCoreMs = 0
     perf.tableCoreMs = 0
+    perf.topRowsMs = 0
+    perf.bottomRowsMs = 0
+    perf.pinRowsMs = 0
+    perf.centerRowsMs = 0
+    perf.actionMs = 0
     perf.commitSeq = 0
     perf.paintSeq = 0
     setMounted(true)
@@ -1263,7 +1597,12 @@ function Scroll1mBenchmarkRoot({
     )
   }
 
-  return <Scroll1mTable data={data} />
+  return (
+    <Scroll1mTable
+      data={data}
+      enableRowPinningControls={enableRowPinningControls}
+    />
+  )
 }
 
 export function App() {
@@ -1272,12 +1611,13 @@ export function App() {
     [],
   )
 
-  if (mode === 'scroll1m') {
+  if (mode === 'scroll1m' || mode === 'pin1m') {
     return (
       <Scroll1mBenchmarkRoot
         rowCount={rowCount}
         seed={seed}
         deferMount={deferMount}
+        enableRowPinningControls={mode === 'pin1m'}
       />
     )
   }

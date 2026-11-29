@@ -77,7 +77,7 @@ const DEFAULT_SCENARIOS = [
   'colFilterFacet',
 ]
 
-const ALL_SCENARIOS = [...DEFAULT_SCENARIOS, 'scroll1m']
+const ALL_SCENARIOS = [...DEFAULT_SCENARIOS, 'scroll1m', 'pin1m']
 
 const SCENARIO_ALIASES = {
   searchauto: ['searchAuto'],
@@ -109,6 +109,10 @@ const SCENARIO_ALIASES = {
   scroll_1m: ['scroll1m'],
   'scroll-1m': ['scroll1m'],
   scroll: ['scroll1m'],
+  pin1m: ['pin1m'],
+  pin_1m: ['pin1m'],
+  'pin-1m': ['pin1m'],
+  rowpin1m: ['pin1m'],
 }
 
 // ---------------------------------------------------------------------------
@@ -157,6 +161,7 @@ function parseArgs(argv) {
     scrollTargetRows: 40_000,
     scrollStepRows: 30,
     seed: 20260401,
+    seedExplicit: false,
     onlyScenarios: new Set(DEFAULT_SCENARIOS),
     comparePath: null,
     compareFiles: null,
@@ -213,9 +218,19 @@ function parseArgs(argv) {
       if (Number.isFinite(n) && n > 0) opts.scrollStepRows = n
     } else if (flag === '--seed') {
       const n = Number.parseInt(value, 10)
-      if (Number.isFinite(n)) opts.seed = n
+      if (Number.isFinite(n)) {
+        opts.seed = n
+        opts.seedExplicit = true
+      }
     } else if (flag === '--only') {
       opts.onlyScenarios = parseOnlyScenarios(value)
+    } else if (flag === '--mode') {
+      const m = value.trim().toLowerCase()
+      if (m === 'default') {
+        opts.onlyScenarios = new Set(DEFAULT_SCENARIOS)
+      } else {
+        opts.onlyScenarios = parseOnlyScenarios(m)
+      }
     } else if (flag === '--compare') {
       opts.comparePath = path.resolve(value)
     } else if (flag === '--compare-files' || flag === '--compareFiles') {
@@ -232,14 +247,19 @@ function parseArgs(argv) {
     }
   }
 
-  // When running ONLY scroll1m without explicit --rows/--runs/--warmup,
-  // use 1,000,000 rows and 1 full sweep run (0 warmup) for brisk ~20-30s runtime.
+  // When running ONLY scroll1m or ONLY pin1m without explicit --rows/--runs/--warmup,
+  // default to 1,000,000 rows and 1 full run (0 warmup) for brisk runtime.
   const onlyScroll1m =
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('scroll1m')
-  if (onlyScroll1m) {
+  const onlyPin1m =
+    opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('pin1m')
+  if (onlyScroll1m || onlyPin1m) {
     if (!opts.rowsExplicit) opts.rows = 1_000_000
     if (!opts.runsExplicit) opts.runs = 1
     if (!opts.warmupExplicit) opts.warmup = 0
+  }
+  if (onlyPin1m && !opts.seedExplicit) {
+    opts.seed = 42
   }
 
   return opts
@@ -1847,6 +1867,616 @@ function aggregateScroll1mRuns(runs) {
 }
 
 // ---------------------------------------------------------------------------
+// 1,000,000-Row Pinning & Unpinning Scenario (?mode=pin1m / --mode=pin1m)
+// ---------------------------------------------------------------------------
+
+async function readPin1mParitySnapshot(page, checkpointName) {
+  return page.evaluate((name) => {
+    const getText = (id) =>
+      document.querySelector(`[data-testid="${id}"]`)?.textContent ?? ''
+    const scrollEl = document.querySelector('[data-testid="scroll-container"]')
+    return {
+      name,
+      scrollTop: Math.round(scrollEl?.scrollTop ?? 0),
+      centerRowCount: Number(getText('row-count') || 0),
+      pinnedTopIds: getText('pinned-top-ids'),
+      pinnedBottomIds: getText('pinned-bottom-ids'),
+      pinnedTopDomCount: document.querySelectorAll(
+        '[data-testid="pinned-top-row"]',
+      ).length,
+      pinnedBottomDomCount: document.querySelectorAll(
+        '[data-testid="pinned-bottom-row"]',
+      ).length,
+      visibleRowCount: Number(getText('visible-row-count') || 0),
+      firstVisibleRowId: getText('first-visible-row-id'),
+      lastVisibleRowId: getText('last-visible-row-id'),
+      cellChecksum: getText('cell-checksum'),
+    }
+  }, checkpointName)
+}
+
+async function pickInViewportPinRowId(page, preferredId = null) {
+  return page.evaluate((pref) => {
+    const container = document.querySelector('[data-testid="scroll-container"]')
+    if (!container) {
+      throw new Error('Missing [data-testid="scroll-container"]')
+    }
+    const cRect = container.getBoundingClientRect()
+    const headerEl = container.querySelector('thead')
+    const headerBottom = headerEl
+      ? headerEl.getBoundingClientRect().bottom
+      : cRect.top + 32
+    const minTop = headerBottom - 0.5
+    const maxBottom = cRect.bottom + 0.5
+
+    const isUnobstructed = (rowEl) => {
+      const r = rowEl.getBoundingClientRect()
+      return r.height > 0 && r.top >= minTop && r.bottom <= maxBottom
+    }
+
+    if (pref !== null) {
+      const prefRow = container.querySelector(
+        `[data-testid="scroll1m-row"][data-row-id="${pref}"]`,
+      )
+      if (
+        prefRow &&
+        isUnobstructed(prefRow) &&
+        prefRow.querySelector(`[data-testid="pin-top-btn-${pref}"]`)
+      ) {
+        return pref
+      }
+    }
+
+    const rows = Array.from(
+      container.querySelectorAll('[data-testid="scroll1m-row"]'),
+    )
+    for (const rowEl of rows) {
+      const rowId = rowEl.getAttribute('data-row-id')
+      if (!rowId) continue
+      if (
+        isUnobstructed(rowEl) &&
+        rowEl.querySelector(`[data-testid="pin-top-btn-${rowId}"]`)
+      ) {
+        return rowId
+      }
+    }
+
+    throw new Error(
+      `No unobstructed in-viewport center row found (scrollTop=${container.scrollTop}, rows=${rows.length})`,
+    )
+  }, preferredId)
+}
+
+async function measurePinClick(page, buttonTestId, verifyFn) {
+  const prevSeq = await page.evaluate(() => {
+    const p = window.__scrollPerf
+    p.scrollStart = 0
+    p.commitEnd = 0
+    p.paintEnd = 0
+    p.tableCoreMs = 0
+    p.topRowsMs = 0
+    p.bottomRowsMs = 0
+    p.pinRowsMs = 0
+    p.centerRowsMs = 0
+    p.actionMs = 0
+    return p.commitSeq
+  })
+
+  await page.getByTestId(buttonTestId).click()
+  await verifyFn()
+
+  await page.waitForFunction(
+    (pSeq) => {
+      const p = window.__scrollPerf
+      return (
+        p &&
+        p.commitSeq > pSeq &&
+        p.paintSeq === p.commitSeq &&
+        p.scrollStart > 0 &&
+        p.commitEnd >= p.scrollStart &&
+        p.paintEnd >= p.commitEnd
+      )
+    },
+    prevSeq,
+    { timeout: 60_000 },
+  )
+
+  return page.evaluate(() => {
+    const p = window.__scrollPerf
+    const commitMs = Math.max(0, p.commitEnd - p.scrollStart)
+    const clickToPaintMs = Math.max(0, p.paintEnd - p.scrollStart)
+    const tableCoreMs = p.tableCoreMs ?? 0
+    const topRowsMs = p.topRowsMs ?? 0
+    const bottomRowsMs = p.bottomRowsMs ?? 0
+    const pinRowsMs = p.pinRowsMs ?? topRowsMs + bottomRowsMs
+    const centerRowsMs = p.centerRowsMs ?? 0
+    const actionMs = p.actionMs ?? 0
+    const r2 = (n) => Math.round(n * 100) / 100
+    return {
+      commitMs: r2(commitMs),
+      clickToPaintMs: r2(clickToPaintMs),
+      inputToPaintMs: r2(clickToPaintMs),
+      tableCoreMs: r2(tableCoreMs),
+      topRowsMs: r2(topRowsMs),
+      bottomRowsMs: r2(bottomRowsMs),
+      pinRowsMs: r2(pinRowsMs),
+      centerRowsMs: r2(centerRowsMs),
+      actionMs: r2(actionMs),
+      reactVirtualMs: r2(Math.max(0, commitMs - tableCoreMs)),
+      browserPaintMs: r2(Math.max(0, clickToPaintMs - commitMs)),
+    }
+  })
+}
+
+function summarizePinClickSamples(samples) {
+  if (!samples.length) {
+    return {
+      count: 0,
+      p50ClickToPaintMs: 0,
+      p95ClickToPaintMs: 0,
+      maxClickToPaintMs: 0,
+      meanClickToPaintMs: 0,
+      p50TableCoreMs: 0,
+      p95TableCoreMs: 0,
+      maxTableCoreMs: 0,
+      p50TopRowsMs: 0,
+      p95TopRowsMs: 0,
+      maxTopRowsMs: 0,
+      p50PinRowsMs: 0,
+      p95PinRowsMs: 0,
+      maxPinRowsMs: 0,
+      p50CenterRowsMs: 0,
+      p95CenterRowsMs: 0,
+      maxCenterRowsMs: 0,
+      p50ReactVirtualMs: 0,
+      p50BrowserPaintMs: 0,
+    }
+  }
+  const paint = samples.map((s) => s.clickToPaintMs)
+  const core = samples.map((s) => s.tableCoreMs)
+  const top = samples.map((s) => s.topRowsMs)
+  const pin = samples.map((s) => s.pinRowsMs)
+  const center = samples.map((s) => s.centerRowsMs)
+  const rv = samples.map((s) => s.reactVirtualMs)
+  const bp = samples.map((s) => s.browserPaintMs)
+  return {
+    count: samples.length,
+    p50ClickToPaintMs: round2(median(paint)),
+    p95ClickToPaintMs: round2(percentile(paint, 95)),
+    maxClickToPaintMs: round2(Math.max(...paint)),
+    meanClickToPaintMs: round2(mean(paint)),
+    p50TableCoreMs: round2(median(core)),
+    p95TableCoreMs: round2(percentile(core, 95)),
+    maxTableCoreMs: round2(Math.max(...core)),
+    p50TopRowsMs: round2(median(top)),
+    p95TopRowsMs: round2(percentile(top, 95)),
+    maxTopRowsMs: round2(Math.max(...top)),
+    p50PinRowsMs: round2(median(pin)),
+    p95PinRowsMs: round2(percentile(pin, 95)),
+    maxPinRowsMs: round2(Math.max(...pin)),
+    p50CenterRowsMs: round2(median(center)),
+    p95CenterRowsMs: round2(percentile(center, 95)),
+    maxCenterRowsMs: round2(Math.max(...center)),
+    p50ReactVirtualMs: round2(median(rv)),
+    p50BrowserPaintMs: round2(median(bp)),
+  }
+}
+
+async function runPin1mScenario(page, baseUrl, opts) {
+  const pinRows = opts.rowsExplicit ? opts.rows : 1_000_000
+  const pinUrl = `${baseUrl}/?mode=pin1m&rows=${pinRows}&seed=${opts.seed}&deferMount=1`
+
+  let cdp = null
+  try {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+    await cdp.send('HeapProfiler.enable')
+
+    // 0. Load dataset ONLY (pre-mount baseline heap)
+    await page.goto(pinUrl, { waitUntil: 'domcontentloaded' })
+    await page
+      .getByTestId('data-ready')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+
+    const dataOnlyHeap = await sampleCdpHeap(cdp)
+
+    // Mount 1M table
+    await page.getByTestId('mount-table-btn').click()
+    await page
+      .getByTestId('scroll-container')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+    await page.waitForFunction(
+      (expectedRows) => {
+        const rc = Number(
+          document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+        )
+        const vis = Number(
+          document.querySelector('[data-testid="visible-row-count"]')
+            ?.textContent ?? 0,
+        )
+        const p = window.__scrollPerf
+        return (
+          rc === expectedRows &&
+          vis > 0 &&
+          vis < 60 &&
+          p &&
+          p.mountStart > 0 &&
+          p.mountCommitEnd >= p.mountStart &&
+          p.mountPaintEnd >= p.mountCommitEnd &&
+          p.paintSeq === p.commitSeq
+        )
+      },
+      pinRows,
+      { timeout: 120_000 },
+    )
+
+    const mountMarks = await page.evaluate(() => {
+      const p = window.__scrollPerf
+      const commitMs = Math.max(0, p.mountCommitEnd - p.mountStart)
+      const paintMs = Math.max(0, p.mountPaintEnd - p.mountStart)
+      const tableCoreMs = p.mountTableCoreMs
+      const r2 = (n) => Math.round(n * 100) / 100
+      return {
+        commitMs: r2(commitMs),
+        inputToPaintMs: r2(paintMs),
+        tableCoreMs: r2(tableCoreMs),
+        reactVirtualMs: r2(Math.max(0, commitMs - tableCoreMs)),
+        browserPaintMs: r2(Math.max(0, paintMs - commitMs)),
+      }
+    })
+
+    const parityCheckpoints = []
+    parityCheckpoints.push(await readPin1mParitySnapshot(page, 'mount'))
+    const afterMountHeap = await sampleCdpHeap(cdp)
+
+    // Step 1 — First Pin at Row 0 (exposes lazy rowsById materialization spike)
+    const step1RowId = await pickInViewportPinRowId(page, '0')
+    if (step1RowId !== '0') {
+      throw new Error(`Expected initial row 0 in viewport, got "${step1RowId}"`)
+    }
+    const step1FirstPin = await measurePinClick(
+      page,
+      'pin-top-btn-0',
+      async () => {
+        await page.waitForFunction(
+          (expectedCenter) => {
+            const topIds = document.querySelector(
+              '[data-testid="pinned-top-ids"]',
+            )?.textContent
+            const rc = Number(
+              document.querySelector('[data-testid="row-count"]')?.textContent ??
+                0,
+            )
+            const topDom = document.querySelectorAll(
+              '[data-testid="pinned-top-row"]',
+            ).length
+            return topIds === '0' && rc === expectedCenter && topDom === 1
+          },
+          pinRows - 1,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    parityCheckpoints.push(await readPin1mParitySnapshot(page, 'first_pin_row0'))
+    const afterFirstPinHeap = await sampleCdpHeap(cdp)
+
+    // Step 2 — Deep Scroll to 500,000 + Pin Top
+    const target500k = Math.floor(pinRows * 0.5)
+    await runScrollTargetsInPage(page, [target500k], SCROLL1M_ROW_HEIGHT)
+    const rowId500k = await pickInViewportPinRowId(page)
+    const expectedTopAfterStep2 = `0,${rowId500k}`
+    const step2Pin500k = await measurePinClick(
+      page,
+      `pin-top-btn-${rowId500k}`,
+      async () => {
+        await page.waitForFunction(
+          ({ expectedTop, expectedCenter }) => {
+            const topIds = document.querySelector(
+              '[data-testid="pinned-top-ids"]',
+            )?.textContent
+            const rc = Number(
+              document.querySelector('[data-testid="row-count"]')?.textContent ??
+                0,
+            )
+            const topDom = document.querySelectorAll(
+              '[data-testid="pinned-top-row"]',
+            ).length
+            return topIds === expectedTop && rc === expectedCenter && topDom === 2
+          },
+          { expectedTop: expectedTopAfterStep2, expectedCenter: pinRows - 2 },
+          { timeout: 60_000 },
+        )
+      },
+    )
+    parityCheckpoints.push(await readPin1mParitySnapshot(page, 'pin_500k_top'))
+
+    // Step 3 — Deep Scroll to 999,980 + Pin Bottom
+    const targetTail = Math.max(0, pinRows - 20)
+    await runScrollTargetsInPage(page, [targetTail], SCROLL1M_ROW_HEIGHT)
+    const rowIdTail = await pickInViewportPinRowId(page)
+    const step3PinBottom = await measurePinClick(
+      page,
+      `pin-bottom-btn-${rowIdTail}`,
+      async () => {
+        await page.waitForFunction(
+          ({ expectedBottom, expectedCenter }) => {
+            const botIds = document.querySelector(
+              '[data-testid="pinned-bottom-ids"]',
+            )?.textContent
+            const rc = Number(
+              document.querySelector('[data-testid="row-count"]')?.textContent ??
+                0,
+            )
+            const botDom = document.querySelectorAll(
+              '[data-testid="pinned-bottom-row"]',
+            ).length
+            return (
+              botIds === expectedBottom &&
+              rc === expectedCenter &&
+              botDom === 1
+            )
+          },
+          { expectedBottom: rowIdTail, expectedCenter: pinRows - 3 },
+          { timeout: 60_000 },
+        )
+      },
+    )
+    parityCheckpoints.push(
+      await readPin1mParitySnapshot(page, 'pin_tail_bottom'),
+    )
+
+    // Step 4 — Repeated Pin/Unpin Burst (6 toggles: pin + unpin at 250k, 500k, 750k)
+    const burstTargets = [
+      { tag: '250k', row: Math.floor(pinRows * 0.25) },
+      { tag: '500k', row: Math.floor(pinRows * 0.5) },
+      { tag: '750k', row: Math.floor(pinRows * 0.75) },
+    ]
+    const burstClicks = []
+
+    for (const bt of burstTargets) {
+      await runScrollTargetsInPage(page, [bt.row], SCROLL1M_ROW_HEIGHT)
+      const burstRowId = await pickInViewportPinRowId(page)
+      const expectedTopPinned = `${expectedTopAfterStep2},${burstRowId}`
+
+      const pinSample = await measurePinClick(
+        page,
+        `pin-top-btn-${burstRowId}`,
+        async () => {
+          await page.waitForFunction(
+            ({ expectedTop, expectedCenter }) => {
+              const topIds = document.querySelector(
+                '[data-testid="pinned-top-ids"]',
+              )?.textContent
+              const rc = Number(
+                document.querySelector('[data-testid="row-count"]')
+                  ?.textContent ?? 0,
+              )
+              const topDom = document.querySelectorAll(
+                '[data-testid="pinned-top-row"]',
+              ).length
+              return (
+                topIds === expectedTop && rc === expectedCenter && topDom === 3
+              )
+            },
+            { expectedTop: expectedTopPinned, expectedCenter: pinRows - 4 },
+            { timeout: 60_000 },
+          )
+        },
+      )
+      burstClicks.push({
+        op: `pin_${bt.tag}`,
+        rowId: burstRowId,
+        ...pinSample,
+      })
+
+      const unpinSample = await measurePinClick(
+        page,
+        `unpin-btn-${burstRowId}`,
+        async () => {
+          await page.waitForFunction(
+            ({ expectedTop, expectedCenter }) => {
+              const topIds = document.querySelector(
+                '[data-testid="pinned-top-ids"]',
+              )?.textContent
+              const rc = Number(
+                document.querySelector('[data-testid="row-count"]')
+                  ?.textContent ?? 0,
+              )
+              const topDom = document.querySelectorAll(
+                '[data-testid="pinned-top-row"]',
+              ).length
+              return (
+                topIds === expectedTop && rc === expectedCenter && topDom === 2
+              )
+            },
+            {
+              expectedTop: expectedTopAfterStep2,
+              expectedCenter: pinRows - 3,
+            },
+            { timeout: 60_000 },
+          )
+        },
+      )
+      burstClicks.push({
+        op: `unpin_${bt.tag}`,
+        rowId: burstRowId,
+        ...unpinSample,
+      })
+    }
+
+    parityCheckpoints.push(await readPin1mParitySnapshot(page, 'after_burst'))
+    const afterBurstHeap = await sampleCdpHeap(cdp)
+
+    // Step 5 — Unpin All (reset-pinning-btn -> check permanent rowsById heap leak)
+    const step5UnpinAll = await measurePinClick(
+      page,
+      'reset-pinning-btn',
+      async () => {
+        await page.waitForFunction(
+          (expectedCenter) => {
+            const topIds = document.querySelector(
+              '[data-testid="pinned-top-ids"]',
+            )?.textContent
+            const botIds = document.querySelector(
+              '[data-testid="pinned-bottom-ids"]',
+            )?.textContent
+            const rc = Number(
+              document.querySelector('[data-testid="row-count"]')?.textContent ??
+                0,
+            )
+            const topDom = document.querySelectorAll(
+              '[data-testid="pinned-top-row"]',
+            ).length
+            const botDom = document.querySelectorAll(
+              '[data-testid="pinned-bottom-row"]',
+            ).length
+            return (
+              topIds === '' &&
+              botIds === '' &&
+              rc === expectedCenter &&
+              topDom === 0 &&
+              botDom === 0
+            )
+          },
+          pinRows,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    parityCheckpoints.push(
+      await readPin1mParitySnapshot(page, 'after_unpin_all'),
+    )
+    const afterUnpinAllHeap = await sampleCdpHeap(cdp)
+
+    const allHeapSamples = [
+      dataOnlyHeap,
+      afterMountHeap,
+      afterFirstPinHeap,
+      afterBurstHeap,
+      afterUnpinAllHeap,
+    ]
+    const peakHeapBeforeGcMb = round2(
+      Math.max(...allHeapSamples.map((h) => h.beforeGcMB)),
+    )
+
+    const allPinClicks = [
+      { op: 'first_pin_row0', rowId: step1RowId, ...step1FirstPin },
+      { op: 'pin_500k_top', rowId: rowId500k, ...step2Pin500k },
+      { op: 'pin_tail_bottom', rowId: rowIdTail, ...step3PinBottom },
+      ...burstClicks,
+      { op: 'unpin_all', rowId: 'all', ...step5UnpinAll },
+    ]
+
+    return {
+      rows: pinRows,
+      rowHeightPx: SCROLL1M_ROW_HEIGHT,
+      mount: mountMarks,
+      heap: {
+        dataOnlyHeapMb: dataOnlyHeap.usedMB,
+        afterMountHeapMb: afterMountHeap.usedMB,
+        mountHeapDeltaMb: round2(afterMountHeap.usedMB - dataOnlyHeap.usedMB),
+        afterFirstPinHeapMb: afterFirstPinHeap.usedMB,
+        firstPinHeapDeltaMb: round2(
+          afterFirstPinHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterBurstHeapMb: afterBurstHeap.usedMB,
+        burstHeapDeltaMb: round2(afterBurstHeap.usedMB - afterMountHeap.usedMB),
+        afterUnpinAllHeapMb: afterUnpinAllHeap.usedMB,
+        unpinAllRetainedDeltaMb: round2(
+          afterUnpinAllHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        peakHeapBeforeGcMb,
+      },
+      steps: {
+        firstPinRow0: { rowId: step1RowId, ...step1FirstPin },
+        pin500kTop: { rowId: rowId500k, ...step2Pin500k },
+        pinTailBottom: { rowId: rowIdTail, ...step3PinBottom },
+        burstToggles: burstClicks,
+        burstSummary: summarizePinClickSamples(burstClicks),
+        unpinAll: step5UnpinAll,
+        allPinClicksSummary: summarizePinClickSamples(allPinClicks),
+      },
+      parityCheckpoints,
+    }
+  } finally {
+    if (cdp) {
+      await cdp.detach().catch(() => {})
+    }
+  }
+}
+
+function aggregatePin1mRuns(runs) {
+  const first = runs[0]
+  const medField = (getter) => round2(median(runs.map(getter)))
+  const aggStep = (getter) => ({
+    rowId: getter(first).rowId,
+    commitMs: medField((r) => getter(r).commitMs),
+    clickToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    inputToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    tableCoreMs: medField((r) => getter(r).tableCoreMs),
+    topRowsMs: medField((r) => getter(r).topRowsMs),
+    bottomRowsMs: medField((r) => getter(r).bottomRowsMs),
+    pinRowsMs: medField((r) => getter(r).pinRowsMs),
+    centerRowsMs: medField((r) => getter(r).centerRowsMs),
+    actionMs: medField((r) => getter(r).actionMs),
+    reactVirtualMs: medField((r) => getter(r).reactVirtualMs),
+    browserPaintMs: medField((r) => getter(r).browserPaintMs),
+  })
+  const aggClickSummary = (getter) => ({
+    count: getter(first).count,
+    p50ClickToPaintMs: medField((r) => getter(r).p50ClickToPaintMs),
+    p95ClickToPaintMs: medField((r) => getter(r).p95ClickToPaintMs),
+    maxClickToPaintMs: medField((r) => getter(r).maxClickToPaintMs),
+    meanClickToPaintMs: medField((r) => getter(r).meanClickToPaintMs),
+    p50TableCoreMs: medField((r) => getter(r).p50TableCoreMs),
+    p95TableCoreMs: medField((r) => getter(r).p95TableCoreMs),
+    maxTableCoreMs: medField((r) => getter(r).maxTableCoreMs),
+    p50TopRowsMs: medField((r) => getter(r).p50TopRowsMs),
+    p95TopRowsMs: medField((r) => getter(r).p95TopRowsMs),
+    maxTopRowsMs: medField((r) => getter(r).maxTopRowsMs),
+    p50PinRowsMs: medField((r) => getter(r).p50PinRowsMs),
+    p95PinRowsMs: medField((r) => getter(r).p95PinRowsMs),
+    maxPinRowsMs: medField((r) => getter(r).maxPinRowsMs),
+    p50CenterRowsMs: medField((r) => getter(r).p50CenterRowsMs),
+    p95CenterRowsMs: medField((r) => getter(r).p95CenterRowsMs),
+    maxCenterRowsMs: medField((r) => getter(r).maxCenterRowsMs),
+    p50ReactVirtualMs: medField((r) => getter(r).p50ReactVirtualMs),
+    p50BrowserPaintMs: medField((r) => getter(r).p50BrowserPaintMs),
+  })
+
+  return {
+    rows: first.rows,
+    rowHeightPx: first.rowHeightPx,
+    mount: summarize(runs.map((r) => r.mount)),
+    heap: {
+      dataOnlyHeapMb: medField((r) => r.heap.dataOnlyHeapMb),
+      afterMountHeapMb: medField((r) => r.heap.afterMountHeapMb),
+      mountHeapDeltaMb: medField((r) => r.heap.mountHeapDeltaMb),
+      afterFirstPinHeapMb: medField((r) => r.heap.afterFirstPinHeapMb),
+      firstPinHeapDeltaMb: medField((r) => r.heap.firstPinHeapDeltaMb),
+      afterBurstHeapMb: medField((r) => r.heap.afterBurstHeapMb),
+      burstHeapDeltaMb: medField((r) => r.heap.burstHeapDeltaMb),
+      afterUnpinAllHeapMb: medField((r) => r.heap.afterUnpinAllHeapMb),
+      unpinAllRetainedDeltaMb: medField((r) => r.heap.unpinAllRetainedDeltaMb),
+      peakHeapBeforeGcMb: medField((r) => r.heap.peakHeapBeforeGcMb),
+    },
+    steps: {
+      firstPinRow0: aggStep((r) => r.steps.firstPinRow0),
+      pin500kTop: aggStep((r) => r.steps.pin500kTop),
+      pinTailBottom: aggStep((r) => r.steps.pinTailBottom),
+      burstToggles: first.steps.burstToggles.map((t, idx) => ({
+        op: t.op,
+        ...aggStep((r) => r.steps.burstToggles[idx]),
+      })),
+      burstSummary: aggClickSummary((r) => r.steps.burstSummary),
+      unpinAll: aggStep((r) => r.steps.unpinAll),
+      allPinClicksSummary: aggClickSummary((r) => r.steps.allPinClicksSummary),
+    },
+    parityCheckpoints: first.parityCheckpoints,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Aggregation & Reporting
 // ---------------------------------------------------------------------------
 
@@ -2209,6 +2839,91 @@ function printMarkdownReport(report) {
     }
   }
 
+  if (report.scenarios.pin1m) {
+    const p1m = report.scenarios.pin1m
+    const h = p1m.heap
+    const m = p1m.mount
+    const st = p1m.steps
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Pinning & Unpinning Benchmark (${p1m.rows.toLocaleString('en-US')} rows, seed=${report.seed}, rowHeight=${p1m.rowHeightPx}px)`,
+    )
+    lines.push('')
+    lines.push('### Live Chromium JS Heap Trajectory (CDP `JSHeapUsedSize` after GC)')
+    lines.push('')
+    lines.push('| Checkpoint | Live Heap (MB) | Delta vs Data / Mount |')
+    lines.push('| --- | ---: | ---: |')
+    lines.push(
+      `| Data Only (pre-mount) | ${h.dataOnlyHeapMb.toFixed(2)} MB | baseline |`,
+    )
+    lines.push(
+      `| After 1M Table Mount | ${h.afterMountHeapMb.toFixed(2)} MB | +${h.mountHeapDeltaMb.toFixed(2)} MB vs data |`,
+    )
+    lines.push(
+      `| After Step 1 (First Pin @ row 0) | ${h.afterFirstPinHeapMb.toFixed(2)} MB | **${h.firstPinHeapDeltaMb >= 0 ? '+' : ''}${h.firstPinHeapDeltaMb.toFixed(2)} MB vs mount** |`,
+    )
+    lines.push(
+      `| After Step 4 (6-Toggle Burst) | ${h.afterBurstHeapMb.toFixed(2)} MB | ${h.burstHeapDeltaMb >= 0 ? '+' : ''}${h.burstHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 5 (Unpin All) | ${h.afterUnpinAllHeapMb.toFixed(2)} MB | **${h.unpinAllRetainedDeltaMb >= 0 ? '+' : ''}${h.unpinAllRetainedDeltaMb.toFixed(2)} MB permanently retained** |`,
+    )
+    lines.push(
+      `| Peak Pre-GC Heap | ${h.peakHeapBeforeGcMb.toFixed(2)} MB | peak before GC |`,
+    )
+
+    lines.push('')
+    lines.push('### Pin / Unpin Click-to-Paint Latency & Attribution')
+    lines.push('')
+    lines.push(
+      '| Step | Click-to-Paint (ms) | TableCore (ms) | TopRows (ms) | BottomRows (ms) | CenterRows (ms) | React+Virt (ms) | BrowserPaint (ms) |',
+    )
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+    lines.push(
+      `| Mount (1M rows) | ${m.medianPaintMs.toFixed(2)} | ${m.medianTableCoreMs.toFixed(2)} | - | - | - | ${m.medianReactVirtualMs.toFixed(2)} | ${m.medianBrowserPaintMs.toFixed(2)} |`,
+    )
+    const addStepRow = (label, s) => {
+      lines.push(
+        `| ${label} | ${s.clickToPaintMs.toFixed(2)} | ${s.tableCoreMs.toFixed(2)} | ${s.topRowsMs.toFixed(2)} | ${s.bottomRowsMs.toFixed(2)} | ${s.centerRowsMs.toFixed(2)} | ${s.reactVirtualMs.toFixed(2)} | ${s.browserPaintMs.toFixed(2)} |`,
+      )
+    }
+    addStepRow(`Step 1: First Pin Top (row \`${st.firstPinRow0.rowId}\`)`, st.firstPinRow0)
+    addStepRow(`Step 2: Pin Top @ 500k (row \`${st.pin500kTop.rowId}\`)`, st.pin500kTop)
+    addStepRow(`Step 3: Pin Bottom @ tail (row \`${st.pinTailBottom.rowId}\`)`, st.pinTailBottom)
+    addStepRow('Step 5: Unpin All (`resetRowPinning`)', st.unpinAll)
+
+    const bs = st.burstSummary
+    const as = st.allPinClicksSummary
+    lines.push('')
+    lines.push(
+      '| Aggregate | Clicks | p50 Paint (ms) | p95 Paint (ms) | Max Paint (ms) | p50 Core (ms) | p95 Core (ms) | Max Core (ms) | p50 PinRows (ms) | p50 CenterRows (ms) |',
+    )
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+    lines.push(
+      `| Step 4 Burst (250k/500k/750k pin+unpin) | ${bs.count} | ${bs.p50ClickToPaintMs.toFixed(2)} | ${bs.p95ClickToPaintMs.toFixed(2)} | ${bs.maxClickToPaintMs.toFixed(2)} | ${bs.p50TableCoreMs.toFixed(2)} | ${bs.p95TableCoreMs.toFixed(2)} | ${bs.maxTableCoreMs.toFixed(2)} | ${bs.p50PinRowsMs.toFixed(2)} | ${bs.p50CenterRowsMs.toFixed(2)} |`,
+    )
+    lines.push(
+      `| All Pin/Unpin Clicks (Steps 1-5) | ${as.count} | ${as.p50ClickToPaintMs.toFixed(2)} | ${as.p95ClickToPaintMs.toFixed(2)} | ${as.maxClickToPaintMs.toFixed(2)} | ${as.p50TableCoreMs.toFixed(2)} | ${as.p95TableCoreMs.toFixed(2)} | ${as.maxTableCoreMs.toFixed(2)} | ${as.p50PinRowsMs.toFixed(2)} | ${as.p50CenterRowsMs.toFixed(2)} |`,
+    )
+
+    lines.push('')
+    lines.push('### DOM Parity Checkpoints')
+    lines.push('')
+    lines.push(
+      '| Checkpoint | Center Rows | Pinned Top IDs | Pinned Bottom IDs | First Visible ID | Checksum (truncated) |',
+    )
+    lines.push('| --- | ---: | --- | --- | --- | --- |')
+    for (const cp of p1m.parityCheckpoints) {
+      const shortSum =
+        cp.cellChecksum.length > 64
+          ? `${cp.cellChecksum.slice(0, 61)}...`
+          : cp.cellChecksum
+      lines.push(
+        `| \`${cp.name}\` | ${cp.centerRowCount.toLocaleString('en-US')} | \`${cp.pinnedTopIds}\` | \`${cp.pinnedBottomIds}\` | \`${cp.firstVisibleRowId}\` | \`${shortSum}\` |`,
+      )
+    }
+  }
+
   console.log(lines.join('\n'))
 }
 
@@ -2484,6 +3199,103 @@ function printComparisonReport(baseReport, headReport) {
     addS1mRow('Phase Degradation', 'Deep Jumps p95 Paint', b1.phases.deepJumps.p95PaintMs, h1.phases.deepJumps.p95PaintMs, 'ms', 'speedup')
   }
 
+  if (bS.pin1m && hS.pin1m) {
+    const bp = bS.pin1m
+    const hp = hS.pin1m
+    const bCps = bp.parityCheckpoints ?? []
+    const hCps = hp.parityCheckpoints ?? []
+    let pinParity = 'OK'
+    if (bCps.length !== hCps.length) {
+      pinParity = `MISMATCH: checkpoints ${bCps.length} vs ${hCps.length}`
+      parityErrors.push(`pin1m: ${pinParity}`)
+    } else {
+      for (let i = 0; i < bCps.length; i++) {
+        const bc = bCps[i]
+        const hc = hCps[i]
+        if (
+          bc.name !== hc.name ||
+          bc.centerRowCount !== hc.centerRowCount ||
+          bc.pinnedTopIds !== hc.pinnedTopIds ||
+          bc.pinnedBottomIds !== hc.pinnedBottomIds ||
+          bc.pinnedTopDomCount !== hc.pinnedTopDomCount ||
+          bc.pinnedBottomDomCount !== hc.pinnedBottomDomCount ||
+          bc.firstVisibleRowId !== hc.firstVisibleRowId ||
+          bc.cellChecksum !== hc.cellChecksum
+        ) {
+          const detail = `checkpoint ${bc.name} mismatch (center=${bc.centerRowCount}/${hc.centerRowCount}, top="${bc.pinnedTopIds}"/"${hc.pinnedTopIds}", bottom="${bc.pinnedBottomIds}"/"${hc.pinnedBottomIds}", first=${bc.firstVisibleRowId}/${hc.firstVisibleRowId})`
+          pinParity = `MISMATCH: ${detail}`
+          parityErrors.push(`pin1m: ${detail}`)
+          break
+        }
+      }
+    }
+
+    const fmtDelta = (bv, hv, unit) => {
+      const diff = hv - bv
+      const sign = diff > 0 ? '+' : ''
+      return `${sign}${diff.toFixed(2)} ${unit}`
+    }
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Pinning & Unpinning Comparison (${hp.rows.toLocaleString('en-US')} rows, DOM Parity across ${hCps.length} checkpoints: **${pinParity}**)`,
+    )
+    lines.push('')
+    lines.push('| Category | Metric | Base | Head | Delta / Ratio |')
+    lines.push('| --- | --- | ---: | ---: | ---: |')
+
+    const addPinRow = (cat, metric, bVal, hVal, unit, ratioMode = 'speedup') => {
+      let comp = fmtDelta(bVal, hVal, unit)
+      if (ratioMode === 'speedup') {
+        comp = `${formatSpeedup(bVal, hVal)} (${fmtDelta(bVal, hVal, unit)})`
+      } else if (ratioMode === 'reduction') {
+        const pct =
+          bVal > 0 ? `${(((bVal - hVal) / bVal) * 100).toFixed(1)}% less` : 'n/a'
+        comp = `${fmtDelta(bVal, hVal, unit)} (${pct})`
+      }
+      lines.push(
+        `| ${cat} | ${metric} | ${bVal.toFixed(2)} ${unit} | ${hVal.toFixed(2)} ${unit} | ${comp} |`,
+      )
+    }
+
+    addPinRow('Mount', 'Mount-to-Paint', bp.mount.medianPaintMs, hp.mount.medianPaintMs, 'ms', 'speedup')
+    addPinRow('Mount', 'Mount TableCore', bp.mount.medianTableCoreMs, hp.mount.medianTableCoreMs, 'ms', 'speedup')
+    addPinRow('Heap (CDP)', 'Data Only Heap', bp.heap.dataOnlyHeapMb, hp.heap.dataOnlyHeapMb, 'MB', 'delta')
+    addPinRow('Heap (CDP)', 'After Mount Heap', bp.heap.afterMountHeapMb, hp.heap.afterMountHeapMb, 'MB', 'reduction')
+    addPinRow('Heap (CDP)', '**After First Pin Heap**', bp.heap.afterFirstPinHeapMb, hp.heap.afterFirstPinHeapMb, 'MB', 'reduction')
+    addPinRow('Heap (CDP)', '**First Pin Heap Spike (vs mount)**', bp.heap.firstPinHeapDeltaMb, hp.heap.firstPinHeapDeltaMb, 'MB', 'reduction')
+    addPinRow('Heap (CDP)', 'After Burst Heap', bp.heap.afterBurstHeapMb, hp.heap.afterBurstHeapMb, 'MB', 'reduction')
+    addPinRow('Heap (CDP)', '**After Unpin All Heap**', bp.heap.afterUnpinAllHeapMb, hp.heap.afterUnpinAllHeapMb, 'MB', 'reduction')
+    addPinRow('Heap (CDP)', '**Unpin All Permanent Retained Delta**', bp.heap.unpinAllRetainedDeltaMb, hp.heap.unpinAllRetainedDeltaMb, 'MB', 'reduction')
+    addPinRow('Heap (CDP)', 'Peak Pre-GC Heap', bp.heap.peakHeapBeforeGcMb, hp.heap.peakHeapBeforeGcMb, 'MB', 'reduction')
+
+    addPinRow('Step 1 (Row 0)', 'First Pin Click-to-Paint', bp.steps.firstPinRow0.clickToPaintMs, hp.steps.firstPinRow0.clickToPaintMs, 'ms', 'speedup')
+    addPinRow('Step 1 (Row 0)', 'First Pin TableCore', bp.steps.firstPinRow0.tableCoreMs, hp.steps.firstPinRow0.tableCoreMs, 'ms', 'speedup')
+    addPinRow('Step 1 (Row 0)', 'First Pin TopRows (`rowsById`)', bp.steps.firstPinRow0.topRowsMs, hp.steps.firstPinRow0.topRowsMs, 'ms', 'speedup')
+    addPinRow('Step 1 (Row 0)', 'First Pin CenterRows', bp.steps.firstPinRow0.centerRowsMs, hp.steps.firstPinRow0.centerRowsMs, 'ms', 'speedup')
+
+    addPinRow('Step 2 (500k)', 'Pin Top @ 500k Click-to-Paint', bp.steps.pin500kTop.clickToPaintMs, hp.steps.pin500kTop.clickToPaintMs, 'ms', 'speedup')
+    addPinRow('Step 2 (500k)', 'Pin Top @ 500k TableCore', bp.steps.pin500kTop.tableCoreMs, hp.steps.pin500kTop.tableCoreMs, 'ms', 'speedup')
+    addPinRow('Step 2 (500k)', 'Pin Top @ 500k CenterRows', bp.steps.pin500kTop.centerRowsMs, hp.steps.pin500kTop.centerRowsMs, 'ms', 'speedup')
+
+    addPinRow('Step 3 (Tail)', 'Pin Bottom @ Tail Click-to-Paint', bp.steps.pinTailBottom.clickToPaintMs, hp.steps.pinTailBottom.clickToPaintMs, 'ms', 'speedup')
+    addPinRow('Step 3 (Tail)', 'Pin Bottom @ Tail TableCore', bp.steps.pinTailBottom.tableCoreMs, hp.steps.pinTailBottom.tableCoreMs, 'ms', 'speedup')
+    addPinRow('Step 3 (Tail)', 'Pin Bottom @ Tail CenterRows', bp.steps.pinTailBottom.centerRowsMs, hp.steps.pinTailBottom.centerRowsMs, 'ms', 'speedup')
+
+    addPinRow('Step 4 (Burst 6x)', 'Burst p50 Click-to-Paint', bp.steps.burstSummary.p50ClickToPaintMs, hp.steps.burstSummary.p50ClickToPaintMs, 'ms', 'speedup')
+    addPinRow('Step 4 (Burst 6x)', 'Burst p95 Click-to-Paint', bp.steps.burstSummary.p95ClickToPaintMs, hp.steps.burstSummary.p95ClickToPaintMs, 'ms', 'speedup')
+    addPinRow('Step 4 (Burst 6x)', 'Burst p50 TableCore', bp.steps.burstSummary.p50TableCoreMs, hp.steps.burstSummary.p50TableCoreMs, 'ms', 'speedup')
+    addPinRow('Step 4 (Burst 6x)', 'Burst p50 CenterRows', bp.steps.burstSummary.p50CenterRowsMs, hp.steps.burstSummary.p50CenterRowsMs, 'ms', 'speedup')
+
+    addPinRow('Step 5 (Unpin All)', 'Reset Pinning Click-to-Paint', bp.steps.unpinAll.clickToPaintMs, hp.steps.unpinAll.clickToPaintMs, 'ms', 'speedup')
+    addPinRow('Step 5 (Unpin All)', 'Reset Pinning TableCore', bp.steps.unpinAll.tableCoreMs, hp.steps.unpinAll.tableCoreMs, 'ms', 'speedup')
+
+    addPinRow('All Pin Clicks', 'p50 Click-to-Paint', bp.steps.allPinClicksSummary.p50ClickToPaintMs, hp.steps.allPinClicksSummary.p50ClickToPaintMs, 'ms', 'speedup')
+    addPinRow('All Pin Clicks', 'p95 Click-to-Paint', bp.steps.allPinClicksSummary.p95ClickToPaintMs, hp.steps.allPinClicksSummary.p95ClickToPaintMs, 'ms', 'speedup')
+    addPinRow('All Pin Clicks', 'Max Click-to-Paint', bp.steps.allPinClicksSummary.maxClickToPaintMs, hp.steps.allPinClicksSummary.maxClickToPaintMs, 'ms', 'speedup')
+    addPinRow('All Pin Clicks', 'p50 TableCore', bp.steps.allPinClicksSummary.p50TableCoreMs, hp.steps.allPinClicksSummary.p50TableCoreMs, 'ms', 'speedup')
+  }
+
   console.log(lines.join('\n'))
 
   if (parityErrors.length > 0) {
@@ -2576,6 +3388,7 @@ async function main() {
     const selectionRuns = []
     const colFilterFacetRuns = []
     const scroll1mRuns = []
+    const pin1mRuns = []
 
     const has = (name) => opts.onlyScenarios.has(name)
 
@@ -2623,6 +3436,12 @@ async function main() {
         assertNoPageErrors('scroll1m')
         if (!isWarmup) scroll1mRuns.push(s1mRes)
       }
+
+      if (has('pin1m')) {
+        const p1mRes = await runPin1mScenario(page, started.baseUrl, opts)
+        assertNoPageErrors('pin1m')
+        if (!isWarmup) pin1mRuns.push(p1mRes)
+      }
     }
 
     const scenarios = {}
@@ -2668,6 +3487,9 @@ async function main() {
     }
     if (has('scroll1m')) {
       scenarios.scroll1m = aggregateScroll1mRuns(scroll1mRuns)
+    }
+    if (has('pin1m')) {
+      scenarios.pin1m = aggregatePin1mRuns(pin1mRuns)
     }
 
     const report = {
