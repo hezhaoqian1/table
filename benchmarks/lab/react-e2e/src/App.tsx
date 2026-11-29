@@ -184,7 +184,7 @@ function getPaintChannel(): MessageChannel {
 }
 
 function parseQueryConfig(): {
-  mode: 'default' | 'scroll1m' | 'pin1m'
+  mode: 'default' | 'scroll1m' | 'pin1m' | 'select1m'
   rowCount: number
   seed: number
   deferMount: boolean
@@ -196,14 +196,18 @@ function parseQueryConfig(): {
       ? 'scroll1m'
       : rawMode === 'pin1m'
         ? 'pin1m'
-        : 'default'
+        : rawMode === 'select1m'
+          ? 'select1m'
+          : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
   const defaultRows = mode === 'default' ? 100_000 : 1_000_000
-  const defaultSeed = mode === 'pin1m' ? 42 : 20260401
+  const defaultSeed = mode === 'pin1m' || mode === 'select1m' ? 42 : 20260401
   const deferParam = params.get('deferMount')
   const deferMount =
-    deferParam !== null ? deferParam === '1' : mode === 'pin1m'
+    deferParam !== null
+      ? deferParam === '1'
+      : mode === 'pin1m' || mode === 'select1m'
   return {
     mode,
     rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : defaultRows,
@@ -922,9 +926,11 @@ const PIN_BTN_STYLE: React.CSSProperties = {
 function Scroll1mTable({
   data,
   enableRowPinningControls = false,
+  enableRowSelectionControls = false,
 }: {
   data: ReadonlyArray<Scroll1mRow>
   enableRowPinningControls?: boolean
+  enableRowSelectionControls?: boolean
 }) {
   const columns = useMemo(() => {
     const baseCols = [
@@ -1009,6 +1015,63 @@ function Scroll1mTable({
       }),
     ]
 
+    if (enableRowSelectionControls) {
+      return scroll1mColumnHelper.columns([
+        scroll1mColumnHelper.display({
+          id: 'select1m',
+          size: 40,
+          header: ({ table: t }) => {
+            const p = ensureScrollPerf()
+            const t0 = performance.now()
+            const all = t.getIsAllRowsSelected()
+            const some = t.getIsSomeRowsSelected()
+            const dt = performance.now() - t0
+            p.topRowsMs += dt
+            p.tableCoreMs += dt
+            return (
+              <input
+                type="checkbox"
+                aria-label="Select all 1M rows"
+                data-testid="select1m-all-checkbox"
+                checked={all}
+                ref={(el) => {
+                  if (el) el.indeterminate = !all && some
+                }}
+                onChange={(e) => {
+                  const perfNow = ensureScrollPerf()
+                  const ts = performance.now()
+                  t.toggleAllRowsSelected(e.target.checked)
+                  const elapsed = performance.now() - ts
+                  perfNow.actionMs += elapsed
+                  perfNow.tableCoreMs += elapsed
+                }}
+              />
+            )
+          },
+          cell: ({ row }) => {
+            const checked = row.getIsSelected()
+            return (
+              <input
+                type="checkbox"
+                aria-label={`Select row ${row.id}`}
+                data-testid={`select1m-row-${row.id}`}
+                checked={checked}
+                onChange={(e) => {
+                  const perfNow = ensureScrollPerf()
+                  const ts = performance.now()
+                  row.toggleSelected(e.target.checked)
+                  const elapsed = performance.now() - ts
+                  perfNow.actionMs += elapsed
+                  perfNow.tableCoreMs += elapsed
+                }}
+              />
+            )
+          },
+        }),
+        ...baseCols,
+      ])
+    }
+
     if (!enableRowPinningControls) {
       return scroll1mColumnHelper.columns(baseCols)
     }
@@ -1077,15 +1140,17 @@ function Scroll1mTable({
       }),
       ...baseCols,
     ])
-  }, [enableRowPinningControls])
+  }, [enableRowPinningControls, enableRowSelectionControls])
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const hasInteractiveControls =
+    enableRowPinningControls || enableRowSelectionControls
 
   useEffect(() => {
-    if (!enableRowPinningControls) return
+    if (!hasInteractiveControls) return
     const onClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
-      if (!target?.closest('button')) return
+      if (!target?.closest('button, input[type="checkbox"]')) return
       const p = ensureScrollPerf()
       p.scrollStart = performance.now()
       p.commitEnd = 0
@@ -1099,7 +1164,7 @@ function Scroll1mTable({
     }
     window.addEventListener('click', onClick, true)
     return () => window.removeEventListener('click', onClick, true)
-  }, [enableRowPinningControls])
+  }, [hasInteractiveControls])
 
   const perf = ensureScrollPerf()
   const isMountRender = perf.mountPaintEnd === 0
@@ -1115,7 +1180,9 @@ function Scroll1mTable({
         columnPinning: {
           start: enableRowPinningControls
             ? ['pinActions', 'id', 'name']
-            : ['id', 'name'],
+            : enableRowSelectionControls
+              ? ['select1m', 'id', 'name']
+              : ['id', 'name'],
           end: ['notes'],
         },
       },
@@ -1125,6 +1192,38 @@ function Scroll1mTable({
   if (isMountRender) {
     frameCoreMs += performance.now() - tUseTable0
   }
+
+  useEffect(() => {
+    if (!enableRowSelectionControls) return
+    const w = window as unknown as {
+      __select1mInspect?: () => {
+        flatRowsLazy: boolean
+        rowsByIdLazy: boolean
+        selectedKeyCount: number
+        isAllSelected: boolean
+        isSomeSelected: boolean
+      }
+    }
+    w.__select1mInspect = () => {
+      const core = table.getCoreRowModel()
+      const sel = (table.state as { rowSelection?: Record<string, boolean> })
+        .rowSelection
+      return {
+        flatRowsLazy:
+          typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get ===
+          'function',
+        rowsByIdLazy:
+          typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get ===
+          'function',
+        selectedKeyCount: sel ? Object.keys(sel).length : 0,
+        isAllSelected: table.getIsAllRowsSelected(),
+        isSomeSelected: table.getIsSomeRowsSelected(),
+      }
+    }
+    return () => {
+      delete w.__select1mInspect
+    }
+  }, [enableRowSelectionControls, table])
 
   let topRows: ReturnType<typeof table.getTopRows> = []
   let bottomRows: ReturnType<typeof table.getBottomRows> = []
@@ -1263,17 +1362,48 @@ function Scroll1mTable({
     p.tableCoreMs += dt
   }, [table])
 
+  const handleClearSelection = useCallback(() => {
+    const p = ensureScrollPerf()
+    const t0 = performance.now()
+    table.toggleAllRowsSelected(false)
+    const dt = performance.now() - t0
+    p.actionMs += dt
+    p.tableCoreMs += dt
+  }, [table])
+
   const pinnedTopIds = enableRowPinningControls
     ? topRows.map((r) => r.id).join(',')
     : ''
   const pinnedBottomIds = enableRowPinningControls
     ? bottomRows.map((r) => r.id).join(',')
     : ''
+  let select1mAllState = 'none'
+  if (enableRowSelectionControls) {
+    const tSel0 = performance.now()
+    const isAll = table.getIsAllRowsSelected()
+    const isSome = table.getIsSomeRowsSelected()
+    const selDt = performance.now() - tSel0
+    perf.bottomRowsMs += selDt
+    perf.tableCoreMs += selDt
+    select1mAllState = isAll ? 'all' : isSome ? 'some' : 'none'
+  }
+  const visibleSelectedIds = enableRowSelectionControls
+    ? renderedRows
+        .filter((r) => r.isSelected)
+        .map((r) => r.row.id)
+        .join(',')
+    : ''
 
   return (
     <div
       className="app"
-      data-testid={enableRowPinningControls ? 'pin1m-ready' : 'scroll1m-ready'}
+      data-testid={
+        enableRowPinningControls
+          ? 'pin1m-ready'
+          : enableRowSelectionControls
+            ? 'select1m-ready'
+            : 'scroll1m-ready'
+      }
     >
       {enableRowPinningControls ? (
         <div className="toolbar">
@@ -1291,6 +1421,27 @@ function Scroll1mTable({
           <span>
             Pinned Bottom:{' '}
             <strong data-testid="pinned-bottom-ids">{pinnedBottomIds}</strong>
+          </span>
+        </div>
+      ) : null}
+      {enableRowSelectionControls ? (
+        <div className="toolbar">
+          <button
+            type="button"
+            data-testid="clear-selection-btn"
+            onClick={handleClearSelection}
+          >
+            Clear Selection (toggleAll false)
+          </button>
+          <span>
+            Header State:{' '}
+            <strong data-testid="select1m-all-state">{select1mAllState}</strong>
+          </span>
+          <span>
+            Visible Selected:{' '}
+            <strong data-testid="select1m-visible-selected">
+              {visibleSelectedIds}
+            </strong>
           </span>
         </div>
       ) : null}
@@ -1529,11 +1680,13 @@ function Scroll1mBenchmarkRoot({
   seed,
   deferMount,
   enableRowPinningControls = false,
+  enableRowSelectionControls = false,
 }: {
   rowCount: number
   seed: number
   deferMount: boolean
   enableRowPinningControls?: boolean
+  enableRowSelectionControls?: boolean
 }) {
   const data = useMemo(
     () => generateScroll1mDataset(rowCount, seed),
@@ -1601,6 +1754,7 @@ function Scroll1mBenchmarkRoot({
     <Scroll1mTable
       data={data}
       enableRowPinningControls={enableRowPinningControls}
+      enableRowSelectionControls={enableRowSelectionControls}
     />
   )
 }
@@ -1611,13 +1765,14 @@ export function App() {
     [],
   )
 
-  if (mode === 'scroll1m' || mode === 'pin1m') {
+  if (mode === 'scroll1m' || mode === 'pin1m' || mode === 'select1m') {
     return (
       <Scroll1mBenchmarkRoot
         rowCount={rowCount}
         seed={seed}
         deferMount={deferMount}
         enableRowPinningControls={mode === 'pin1m'}
+        enableRowSelectionControls={mode === 'select1m'}
       />
     )
   }

@@ -77,7 +77,7 @@ const DEFAULT_SCENARIOS = [
   'colFilterFacet',
 ]
 
-const ALL_SCENARIOS = [...DEFAULT_SCENARIOS, 'scroll1m', 'pin1m']
+const ALL_SCENARIOS = [...DEFAULT_SCENARIOS, 'scroll1m', 'pin1m', 'select1m']
 
 const SCENARIO_ALIASES = {
   searchauto: ['searchAuto'],
@@ -113,6 +113,10 @@ const SCENARIO_ALIASES = {
   pin_1m: ['pin1m'],
   'pin-1m': ['pin1m'],
   rowpin1m: ['pin1m'],
+  select1m: ['select1m'],
+  select_1m: ['select1m'],
+  'select-1m': ['select1m'],
+  rowselect1m: ['select1m'],
 }
 
 // ---------------------------------------------------------------------------
@@ -247,18 +251,20 @@ function parseArgs(argv) {
     }
   }
 
-  // When running ONLY scroll1m or ONLY pin1m without explicit --rows/--runs/--warmup,
+  // When running ONLY scroll1m, pin1m, or select1m without explicit --rows/--runs/--warmup,
   // default to 1,000,000 rows and 1 full run (0 warmup) for brisk runtime.
   const onlyScroll1m =
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('scroll1m')
   const onlyPin1m =
     opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('pin1m')
-  if (onlyScroll1m || onlyPin1m) {
+  const onlySelect1m =
+    opts.onlyScenarios.size === 1 && opts.onlyScenarios.has('select1m')
+  if (onlyScroll1m || onlyPin1m || onlySelect1m) {
     if (!opts.rowsExplicit) opts.rows = 1_000_000
     if (!opts.runsExplicit) opts.runs = 1
     if (!opts.warmupExplicit) opts.warmup = 0
   }
-  if (onlyPin1m && !opts.seedExplicit) {
+  if ((onlyPin1m || onlySelect1m) && !opts.seedExplicit) {
     opts.seed = 42
   }
 
@@ -2477,6 +2483,366 @@ function aggregatePin1mRuns(runs) {
 }
 
 // ---------------------------------------------------------------------------
+// 1,000,000-Row Selection Scenario (?mode=select1m / --only=select1m)
+// ---------------------------------------------------------------------------
+
+async function readSelect1mParitySnapshot(page, name) {
+  return page.evaluate((cpName) => {
+    const inspect = window.__select1mInspect?.() ?? {
+      flatRowsLazy: false,
+      rowsByIdLazy: false,
+      selectedKeyCount: -1,
+      isAllSelected: false,
+      isSomeSelected: false,
+    }
+    const headerBox = document.querySelector(
+      '[data-testid="select1m-all-checkbox"]',
+    )
+    return {
+      name: cpName,
+      rowCount: Number(
+        document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+      ),
+      headerState:
+        document.querySelector('[data-testid="select1m-all-state"]')
+          ?.textContent ?? '',
+      headerChecked: Boolean(headerBox?.checked),
+      headerIndeterminate: Boolean(headerBox?.indeterminate),
+      selectedKeyCount: inspect.selectedKeyCount,
+      flatRowsLazy: inspect.flatRowsLazy,
+      rowsByIdLazy: inspect.rowsByIdLazy,
+      visibleSelectedIds:
+        document.querySelector('[data-testid="select1m-visible-selected"]')
+          ?.textContent ?? '',
+      firstVisibleRowId:
+        document.querySelector('[data-testid="first-visible-row-id"]')
+          ?.textContent ?? '',
+      cellChecksum:
+        document.querySelector('[data-testid="cell-checksum"]')?.textContent ??
+        '',
+    }
+  }, name)
+}
+
+async function runSelect1mScenario(page, baseUrl, opts) {
+  const selectRows = opts.rowsExplicit ? opts.rows : 1_000_000
+  const selectUrl = `${baseUrl}/?mode=select1m&rows=${selectRows}&seed=${opts.seed}&deferMount=1`
+
+  let cdp = null
+  try {
+    cdp = await page.context().newCDPSession(page)
+    await cdp.send('Performance.enable')
+    await cdp.send('HeapProfiler.enable')
+
+    await page.goto(selectUrl, { waitUntil: 'domcontentloaded' })
+    await page
+      .getByTestId('data-ready')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+
+    const dataOnlyHeap = await sampleCdpHeap(cdp)
+
+    await page.getByTestId('mount-table-btn').click()
+    await page
+      .getByTestId('scroll-container')
+      .waitFor({ state: 'visible', timeout: 120_000 })
+    await page.waitForFunction(
+      (expectedRows) => {
+        const rc = Number(
+          document.querySelector('[data-testid="row-count"]')?.textContent ?? 0,
+        )
+        const vis = Number(
+          document.querySelector('[data-testid="visible-row-count"]')
+            ?.textContent ?? 0,
+        )
+        const p = window.__scrollPerf
+        return (
+          rc === expectedRows &&
+          vis > 0 &&
+          vis < 60 &&
+          p &&
+          p.mountStart > 0 &&
+          p.mountCommitEnd >= p.mountStart &&
+          p.mountPaintEnd >= p.mountCommitEnd &&
+          p.paintSeq === p.commitSeq
+        )
+      },
+      selectRows,
+      { timeout: 120_000 },
+    )
+
+    const mountMarks = await page.evaluate(() => {
+      const p = window.__scrollPerf
+      const commitMs = Math.max(0, p.mountCommitEnd - p.mountStart)
+      const paintMs = Math.max(0, p.mountPaintEnd - p.mountStart)
+      const tableCoreMs = p.mountTableCoreMs
+      const r2 = (n) => Math.round(n * 100) / 100
+      return {
+        commitMs: r2(commitMs),
+        inputToPaintMs: r2(paintMs),
+        tableCoreMs: r2(tableCoreMs),
+        reactVirtualMs: r2(Math.max(0, commitMs - tableCoreMs)),
+        browserPaintMs: r2(Math.max(0, paintMs - commitMs)),
+      }
+    })
+
+    const parityCheckpoints = []
+    parityCheckpoints.push(await readSelect1mParitySnapshot(page, 'mount'))
+    const afterMountHeap = await sampleCdpHeap(cdp)
+
+    // Step 1 — Single Row Select (row 0 -> checks lazy flatRows preservation)
+    const step1SelectRow0 = await measurePinClick(
+      page,
+      'select1m-row-0',
+      async () => {
+        await page.waitForFunction(
+          () => {
+            const box = document.querySelector('[data-testid="select1m-row-0"]')
+            const st = document.querySelector(
+              '[data-testid="select1m-all-state"]',
+            )?.textContent
+            return Boolean(box?.checked) && st === 'some'
+          },
+          null,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    const cp1 = await readSelect1mParitySnapshot(page, 'select_row0')
+    if (cp1.selectedKeyCount !== 1) {
+      throw new Error(
+        `select1m Step 1 expected 1 selected row, got ${cp1.selectedKeyCount}`,
+      )
+    }
+    parityCheckpoints.push(cp1)
+    const afterRow0Heap = await sampleCdpHeap(cdp)
+
+    // Step 2 — Select All 1M Rows via header checkbox
+    const step2SelectAll = await measurePinClick(
+      page,
+      'select1m-all-checkbox',
+      async () => {
+        await page.waitForFunction(
+          () => {
+            const st = document.querySelector(
+              '[data-testid="select1m-all-state"]',
+            )?.textContent
+            const box = document.querySelector(
+              '[data-testid="select1m-all-checkbox"]',
+            )
+            return st === 'all' && Boolean(box?.checked)
+          },
+          null,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    const cp2 = await readSelect1mParitySnapshot(page, 'select_all_1m')
+    if (cp2.selectedKeyCount !== selectRows) {
+      throw new Error(
+        `select1m Step 2 expected ${selectRows} selected rows, got ${cp2.selectedKeyCount}`,
+      )
+    }
+    parityCheckpoints.push(cp2)
+    const afterSelectAllHeap = await sampleCdpHeap(cdp)
+
+    // Step 3 — Scroll to bottom & uncheck last row (999,999)
+    const lastRowId = String(selectRows - 1)
+    await runScrollTargetsInPage(page, [selectRows - 1], SCROLL1M_ROW_HEIGHT)
+    await page
+      .getByTestId(`select1m-row-${lastRowId}`)
+      .waitFor({ state: 'visible', timeout: 60_000 })
+
+    const step3UncheckLast = await measurePinClick(
+      page,
+      `select1m-row-${lastRowId}`,
+      async () => {
+        await page.waitForFunction(
+          (id) => {
+            const box = document.querySelector(
+              `[data-testid="select1m-row-${id}"]`,
+            )
+            const st = document.querySelector(
+              '[data-testid="select1m-all-state"]',
+            )?.textContent
+            return !box?.checked && st === 'some'
+          },
+          lastRowId,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    const cp3 = await readSelect1mParitySnapshot(page, 'uncheck_last_row')
+    if (cp3.selectedKeyCount !== selectRows - 1) {
+      throw new Error(
+        `select1m Step 3 expected ${selectRows - 1} selected rows, got ${cp3.selectedKeyCount}`,
+      )
+    }
+    parityCheckpoints.push(cp3)
+
+    // Step 4 — Re-check last row (999,999 -> back to ALL selected)
+    const step4RecheckLast = await measurePinClick(
+      page,
+      `select1m-row-${lastRowId}`,
+      async () => {
+        await page.waitForFunction(
+          (id) => {
+            const box = document.querySelector(
+              `[data-testid="select1m-row-${id}"]`,
+            )
+            const st = document.querySelector(
+              '[data-testid="select1m-all-state"]',
+            )?.textContent
+            return Boolean(box?.checked) && st === 'all'
+          },
+          lastRowId,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    const cp4 = await readSelect1mParitySnapshot(page, 'recheck_last_row')
+    if (cp4.selectedKeyCount !== selectRows) {
+      throw new Error(
+        `select1m Step 4 expected ${selectRows} selected rows, got ${cp4.selectedKeyCount}`,
+      )
+    }
+    parityCheckpoints.push(cp4)
+
+    // Step 5 — Uncheck last row again, then Clear All via toggleAllRowsSelected(false)
+    await measurePinClick(page, `select1m-row-${lastRowId}`, async () => {
+      await page.waitForFunction(
+        (id) => {
+          const box = document.querySelector(
+            `[data-testid="select1m-row-${id}"]`,
+          )
+          const st = document.querySelector(
+            '[data-testid="select1m-all-state"]',
+          )?.textContent
+          return !box?.checked && st === 'some'
+        },
+        lastRowId,
+        { timeout: 60_000 },
+      )
+    })
+
+    const step5ClearAll = await measurePinClick(
+      page,
+      'clear-selection-btn',
+      async () => {
+        await page.waitForFunction(
+          () => {
+            const st = document.querySelector(
+              '[data-testid="select1m-all-state"]',
+            )?.textContent
+            const visSel = document.querySelector(
+              '[data-testid="select1m-visible-selected"]',
+            )?.textContent
+            return st === 'none' && visSel === ''
+          },
+          null,
+          { timeout: 60_000 },
+        )
+      },
+    )
+    const cp5 = await readSelect1mParitySnapshot(page, 'after_clear_all')
+    if (cp5.selectedKeyCount !== 0) {
+      throw new Error(
+        `select1m Step 5 expected 0 selected rows, got ${cp5.selectedKeyCount}`,
+      )
+    }
+    parityCheckpoints.push(cp5)
+    const afterClearAllHeap = await sampleCdpHeap(cdp)
+
+    const allHeapSamples = [
+      dataOnlyHeap,
+      afterMountHeap,
+      afterRow0Heap,
+      afterSelectAllHeap,
+      afterClearAllHeap,
+    ]
+    const peakHeapBeforeGcMb = round2(
+      Math.max(...allHeapSamples.map((h) => h.beforeGcMB)),
+    )
+
+    return {
+      rows: selectRows,
+      rowHeightPx: SCROLL1M_ROW_HEIGHT,
+      mount: mountMarks,
+      heap: {
+        dataOnlyHeapMb: dataOnlyHeap.usedMB,
+        afterMountHeapMb: afterMountHeap.usedMB,
+        mountHeapDeltaMb: round2(afterMountHeap.usedMB - dataOnlyHeap.usedMB),
+        afterRow0HeapMb: afterRow0Heap.usedMB,
+        row0HeapDeltaMb: round2(afterRow0Heap.usedMB - afterMountHeap.usedMB),
+        afterSelectAllHeapMb: afterSelectAllHeap.usedMB,
+        selectAllHeapDeltaMb: round2(
+          afterSelectAllHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        afterClearAllHeapMb: afterClearAllHeap.usedMB,
+        clearAllRetainedDeltaMb: round2(
+          afterClearAllHeap.usedMB - afterMountHeap.usedMB,
+        ),
+        peakHeapBeforeGcMb,
+      },
+      steps: {
+        selectRow0: { rowId: '0', ...step1SelectRow0 },
+        selectAll1m: { rowId: 'all', ...step2SelectAll },
+        uncheckLastRow: { rowId: lastRowId, ...step3UncheckLast },
+        recheckLastRow: { rowId: lastRowId, ...step4RecheckLast },
+        clearAllAfterPartial: { rowId: 'all', ...step5ClearAll },
+      },
+      parityCheckpoints,
+    }
+  } finally {
+    if (cdp) {
+      await cdp.detach().catch(() => {})
+    }
+  }
+}
+
+function aggregateSelect1mRuns(runs) {
+  const first = runs[0]
+  const medField = (getter) => round2(median(runs.map(getter)))
+  const aggStep = (getter) => ({
+    rowId: getter(first).rowId,
+    commitMs: medField((r) => getter(r).commitMs),
+    clickToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    inputToPaintMs: medField((r) => getter(r).clickToPaintMs),
+    tableCoreMs: medField((r) => getter(r).tableCoreMs),
+    headerCheckMs: medField(
+      (r) => getter(r).topRowsMs + getter(r).bottomRowsMs,
+    ),
+    actionMs: medField((r) => getter(r).actionMs),
+    reactVirtualMs: medField((r) => getter(r).reactVirtualMs),
+    browserPaintMs: medField((r) => getter(r).browserPaintMs),
+  })
+  return {
+    rows: first.rows,
+    rowHeightPx: first.rowHeightPx,
+    mount: summarize(runs.map((r) => r.mount)),
+    heap: {
+      dataOnlyHeapMb: medField((r) => r.heap.dataOnlyHeapMb),
+      afterMountHeapMb: medField((r) => r.heap.afterMountHeapMb),
+      mountHeapDeltaMb: medField((r) => r.heap.mountHeapDeltaMb),
+      afterRow0HeapMb: medField((r) => r.heap.afterRow0HeapMb),
+      row0HeapDeltaMb: medField((r) => r.heap.row0HeapDeltaMb),
+      afterSelectAllHeapMb: medField((r) => r.heap.afterSelectAllHeapMb),
+      selectAllHeapDeltaMb: medField((r) => r.heap.selectAllHeapDeltaMb),
+      afterClearAllHeapMb: medField((r) => r.heap.afterClearAllHeapMb),
+      clearAllRetainedDeltaMb: medField((r) => r.heap.clearAllRetainedDeltaMb),
+      peakHeapBeforeGcMb: medField((r) => r.heap.peakHeapBeforeGcMb),
+    },
+    steps: {
+      selectRow0: aggStep((r) => r.steps.selectRow0),
+      selectAll1m: aggStep((r) => r.steps.selectAll1m),
+      uncheckLastRow: aggStep((r) => r.steps.uncheckLastRow),
+      recheckLastRow: aggStep((r) => r.steps.recheckLastRow),
+      clearAllAfterPartial: aggStep((r) => r.steps.clearAllAfterPartial),
+    },
+    parityCheckpoints: first.parityCheckpoints,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Aggregation & Reporting
 // ---------------------------------------------------------------------------
 
@@ -2924,6 +3290,72 @@ function printMarkdownReport(report) {
     }
   }
 
+  if (report.scenarios.select1m) {
+    const s1m = report.scenarios.select1m
+    const h = s1m.heap
+    const m = s1m.mount
+    const st = s1m.steps
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Selection Benchmark (${s1m.rows.toLocaleString('en-US')} rows, seed=${report.seed}, rowHeight=${s1m.rowHeightPx}px)`,
+    )
+    lines.push('')
+    lines.push('### Live Chromium JS Heap Trajectory (CDP `JSHeapUsedSize` after GC)')
+    lines.push('')
+    lines.push('| Checkpoint | Live Heap (MB) | Delta vs Data / Mount |')
+    lines.push('| --- | ---: | ---: |')
+    lines.push(
+      `| Data Only (pre-mount) | ${h.dataOnlyHeapMb.toFixed(2)} MB | baseline |`,
+    )
+    lines.push(
+      `| After 1M Table Mount | ${h.afterMountHeapMb.toFixed(2)} MB | +${h.mountHeapDeltaMb.toFixed(2)} MB vs data |`,
+    )
+    lines.push(
+      `| After Step 1 (Select Row 0) | ${h.afterRow0HeapMb.toFixed(2)} MB | **${h.row0HeapDeltaMb >= 0 ? '+' : ''}${h.row0HeapDeltaMb.toFixed(2)} MB vs mount** |`,
+    )
+    lines.push(
+      `| After Step 2 (Select All 1M) | ${h.afterSelectAllHeapMb.toFixed(2)} MB | ${h.selectAllHeapDeltaMb >= 0 ? '+' : ''}${h.selectAllHeapDeltaMb.toFixed(2)} MB vs mount |`,
+    )
+    lines.push(
+      `| After Step 5 (Clear All) | ${h.afterClearAllHeapMb.toFixed(2)} MB | **${h.clearAllRetainedDeltaMb >= 0 ? '+' : ''}${h.clearAllRetainedDeltaMb.toFixed(2)} MB retained** |`,
+    )
+    lines.push(
+      `| Peak Pre-GC Heap | ${h.peakHeapBeforeGcMb.toFixed(2)} MB | peak before GC |`,
+    )
+    lines.push('')
+    lines.push('### Selection Click-to-Paint Latency & Attribution')
+    lines.push('')
+    lines.push(
+      '| Step | Click-to-Paint (ms) | TableCore (ms) | Action (ms) | HeaderCheck (ms) | React+Virt (ms) | BrowserPaint (ms) |',
+    )
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |')
+    lines.push(
+      `| Mount (1M rows) | ${m.medianPaintMs.toFixed(2)} | ${m.medianTableCoreMs.toFixed(2)} | - | - | ${m.medianReactVirtualMs.toFixed(2)} | ${m.medianBrowserPaintMs.toFixed(2)} |`,
+    )
+    const addSelRow = (label, s) => {
+      lines.push(
+        `| ${label} | ${s.clickToPaintMs.toFixed(2)} | ${s.tableCoreMs.toFixed(2)} | ${s.actionMs.toFixed(2)} | ${s.headerCheckMs.toFixed(2)} | ${s.reactVirtualMs.toFixed(2)} | ${s.browserPaintMs.toFixed(2)} |`,
+      )
+    }
+    addSelRow('Step 1: Select Single Row (`row 0`)', st.selectRow0)
+    addSelRow('Step 2: Select All 1M (`toggleAll true`)', st.selectAll1m)
+    addSelRow(`Step 3: Uncheck Last Row (\`${st.uncheckLastRow.rowId}\`)`, st.uncheckLastRow)
+    addSelRow(`Step 4: Re-check Last Row (\`${st.recheckLastRow.rowId}\`)`, st.recheckLastRow)
+    addSelRow('Step 5: Clear All After Uncheck 1 (`toggleAll false`)', st.clearAllAfterPartial)
+    lines.push('')
+    lines.push('### DOM Parity & Lazy Core Checkpoints')
+    lines.push('')
+    lines.push(
+      '| Checkpoint | Selected Keys | Header State | `flatRows` Lazy | `rowsById` Lazy | First Visible ID |',
+    )
+    lines.push('| --- | ---: | --- | --- | --- | --- |')
+    for (const cp of s1m.parityCheckpoints) {
+      lines.push(
+        `| \`${cp.name}\` | ${cp.selectedKeyCount.toLocaleString('en-US')} | \`${cp.headerState}\` (chk=${cp.headerChecked}, ind=${cp.headerIndeterminate}) | ${cp.flatRowsLazy} | ${cp.rowsByIdLazy} | \`${cp.firstVisibleRowId}\` |`,
+      )
+    }
+  }
+
   console.log(lines.join('\n'))
 }
 
@@ -3296,6 +3728,78 @@ function printComparisonReport(baseReport, headReport) {
     addPinRow('All Pin Clicks', 'p50 TableCore', bp.steps.allPinClicksSummary.p50TableCoreMs, hp.steps.allPinClicksSummary.p50TableCoreMs, 'ms', 'speedup')
   }
 
+  if (bS.select1m && hS.select1m) {
+    const bs = bS.select1m
+    const hs = hS.select1m
+    const bCps = bs.parityCheckpoints ?? []
+    const hCps = hs.parityCheckpoints ?? []
+    let selParity = 'OK'
+    if (bCps.length !== hCps.length) {
+      selParity = `MISMATCH: checkpoints ${bCps.length} vs ${hCps.length}`
+      parityErrors.push(`select1m: ${selParity}`)
+    } else {
+      for (let i = 0; i < bCps.length; i++) {
+        const bc = bCps[i]
+        const hc = hCps[i]
+        if (
+          bc.name !== hc.name ||
+          bc.rowCount !== hc.rowCount ||
+          bc.headerState !== hc.headerState ||
+          bc.headerChecked !== hc.headerChecked ||
+          bc.headerIndeterminate !== hc.headerIndeterminate ||
+          bc.selectedKeyCount !== hc.selectedKeyCount ||
+          bc.visibleSelectedIds !== hc.visibleSelectedIds ||
+          bc.firstVisibleRowId !== hc.firstVisibleRowId ||
+          bc.cellChecksum !== hc.cellChecksum
+        ) {
+          const detail = `checkpoint ${bc.name} mismatch (keys=${bc.selectedKeyCount}/${hc.selectedKeyCount}, state="${bc.headerState}"/"${hc.headerState}")`
+          selParity = `MISMATCH: ${detail}`
+          parityErrors.push(`select1m: ${detail}`)
+          break
+        }
+      }
+    }
+
+    const fmtDelta = (bv, hv, unit) => {
+      const diff = hv - bv
+      const sign = diff > 0 ? '+' : ''
+      return `${sign}${diff.toFixed(2)} ${unit}`
+    }
+
+    lines.push('')
+    lines.push(
+      `## 1,000,000-Row Selection Comparison (${hs.rows.toLocaleString('en-US')} rows, DOM Parity across ${hCps.length} checkpoints: **${selParity}**)`,
+    )
+    lines.push('')
+    lines.push('| Category | Metric | Base | Head | Delta / Ratio |')
+    lines.push('| --- | --- | ---: | ---: | ---: |')
+
+    const addSelCmp = (cat, metric, bVal, hVal, unit, ratioMode = 'speedup') => {
+      let comp = fmtDelta(bVal, hVal, unit)
+      if (ratioMode === 'speedup') {
+        comp = `${formatSpeedup(bVal, hVal)} (${fmtDelta(bVal, hVal, unit)})`
+      } else if (ratioMode === 'reduction') {
+        const pct =
+          bVal > 0 ? `${(((bVal - hVal) / bVal) * 100).toFixed(1)}% less` : 'n/a'
+        comp = `${fmtDelta(bVal, hVal, unit)} (${pct})`
+      }
+      lines.push(
+        `| ${cat} | ${metric} | ${bVal.toFixed(2)} ${unit} | ${hVal.toFixed(2)} ${unit} | ${comp} |`,
+      )
+    }
+
+    addSelCmp('Heap (CDP)', 'Row 0 Select Heap Delta', bs.heap.row0HeapDeltaMb, hs.heap.row0HeapDeltaMb, 'MB', 'reduction')
+    addSelCmp('Heap (CDP)', 'Select All 1M Heap Delta', bs.heap.selectAllHeapDeltaMb, hs.heap.selectAllHeapDeltaMb, 'MB', 'reduction')
+    addSelCmp('Heap (CDP)', 'Clear All Retained Delta', bs.heap.clearAllRetainedDeltaMb, hs.heap.clearAllRetainedDeltaMb, 'MB', 'reduction')
+    addSelCmp('Step 1 (Row 0)', 'Click-to-Paint', bs.steps.selectRow0.clickToPaintMs, hs.steps.selectRow0.clickToPaintMs, 'ms', 'speedup')
+    addSelCmp('Step 2 (All 1M)', 'Click-to-Paint', bs.steps.selectAll1m.clickToPaintMs, hs.steps.selectAll1m.clickToPaintMs, 'ms', 'speedup')
+    addSelCmp('Step 3 (Uncheck Last)', 'Click-to-Paint', bs.steps.uncheckLastRow.clickToPaintMs, hs.steps.uncheckLastRow.clickToPaintMs, 'ms', 'speedup')
+    addSelCmp('Step 3 (Uncheck Last)', 'TableCore', bs.steps.uncheckLastRow.tableCoreMs, hs.steps.uncheckLastRow.tableCoreMs, 'ms', 'speedup')
+    addSelCmp('Step 4 (Re-check Last)', 'Click-to-Paint', bs.steps.recheckLastRow.clickToPaintMs, hs.steps.recheckLastRow.clickToPaintMs, 'ms', 'speedup')
+    addSelCmp('Step 5 (Clear All)', 'Click-to-Paint', bs.steps.clearAllAfterPartial.clickToPaintMs, hs.steps.clearAllAfterPartial.clickToPaintMs, 'ms', 'speedup')
+    addSelCmp('Step 5 (Clear All)', 'TableCore', bs.steps.clearAllAfterPartial.tableCoreMs, hs.steps.clearAllAfterPartial.tableCoreMs, 'ms', 'speedup')
+  }
+
   console.log(lines.join('\n'))
 
   if (parityErrors.length > 0) {
@@ -3389,6 +3893,7 @@ async function main() {
     const colFilterFacetRuns = []
     const scroll1mRuns = []
     const pin1mRuns = []
+    const select1mRuns = []
 
     const has = (name) => opts.onlyScenarios.has(name)
 
@@ -3442,6 +3947,12 @@ async function main() {
         assertNoPageErrors('pin1m')
         if (!isWarmup) pin1mRuns.push(p1mRes)
       }
+
+      if (has('select1m')) {
+        const sel1mRes = await runSelect1mScenario(page, started.baseUrl, opts)
+        assertNoPageErrors('select1m')
+        if (!isWarmup) select1mRuns.push(sel1mRes)
+      }
     }
 
     const scenarios = {}
@@ -3490,6 +4001,9 @@ async function main() {
     }
     if (has('pin1m')) {
       scenarios.pin1m = aggregatePin1mRuns(pin1mRuns)
+    }
+    if (has('select1m')) {
+      scenarios.select1m = aggregateSelect1mRuns(select1mRuns)
     }
 
     const report = {
