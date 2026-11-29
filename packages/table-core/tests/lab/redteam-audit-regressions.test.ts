@@ -1081,4 +1081,147 @@ describe('red-team audit regressions', () => {
     expect(isFlatLazy()).toBe(true)
     expect(isByIdLazy()).toBe(true)
   })
+
+  it('22. fast Int32 radix sort matches compareBasic across asc/desc, ties, negatives, -0, and bailouts', () => {
+    interface NumRow {
+      id: number
+      small: number
+      wide: number
+      mixed: number | string | null | undefined
+    }
+
+    const rows: Array<NumRow> = []
+    for (let i = 0; i < 400; i++) {
+      // small: range <= 65535 (includes negatives, -0/+0, repeated ties)
+      const small = i % 7 === 0 ? -0 : (i % 19) - 9
+      // wide: range > 65535 (includes extremes near Int32 bounds + duplicates)
+      const wide =
+        i % 50 === 0
+          ? -2_147_483_648
+          : i % 50 === 1
+            ? 2_147_483_647
+            : ((i * 7919) % 500_000) - 250_000
+      const mixed =
+        i === 350
+          ? 1.5
+          : i === 351
+            ? Number.NaN
+            : i === 352
+              ? null
+              : i === 353
+                ? undefined
+                : i % 11
+      rows.push({ id: i, small, wide, mixed })
+    }
+
+    const columns: Array<ColumnDef<typeof fullFeatures, NumRow, unknown>> = [
+      { id: 'small', accessorKey: 'small', sortFn: 'basic' },
+      { id: 'wide', accessorKey: 'wide', sortFn: 'basic' },
+      { id: 'mixed', accessorKey: 'mixed', sortFn: 'basic' },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns,
+    })
+
+    const assertMatchesOracle = (col: 'small' | 'wide', desc: boolean) => {
+      table.setSorting([{ id: col, desc }])
+      const got = table.getSortedRowModel().rows.map((r) => r.original.id)
+      const expected = [...rows]
+        .sort((a, b) => {
+          const av = a[col]
+          const bv = b[col]
+          if (av !== bv) return (av > bv ? 1 : -1) * (desc ? -1 : 1)
+          return a.id - b.id
+        })
+        .map((r) => r.id)
+      expect(got).toEqual(expected)
+    }
+
+    assertMatchesOracle('small', false)
+    assertMatchesOracle('small', true)
+    assertMatchesOracle('wide', false)
+    assertMatchesOracle('wide', true)
+
+    // Mixed non-Int32 values (float, NaN, null, undefined) must cleanly fall back
+    // Default sortUndefined: 1 places undefined last, right after NaN in asc.
+    table.setSorting([{ id: 'mixed', desc: false }])
+    const mixedAsc = table.getSortedRowModel().rows
+    expect(mixedAsc).toHaveLength(400)
+    expect(mixedAsc.some((r) => r.original.id === 350)).toBe(true)
+    expect(Number.isNaN(mixedAsc[398]!.original.mixed)).toBe(true)
+    expect(mixedAsc[399]!.original.mixed).toBeUndefined()
+  })
+
+  it('23. alphanumeric & text sort preserve tie stability ("item01" vs "item1") and high-cardinality order', () => {
+    interface StrRow {
+      id: number
+      label: string
+      uniq: string
+    }
+
+    const labels = [
+      'item1',
+      'item01',
+      'item2',
+      'item10',
+      'Item01',
+      'alpha',
+      'BETA',
+      'item02',
+    ]
+    const rows: Array<StrRow> = []
+    for (let i = 0; i < 2300; i++) {
+      rows.push({
+        id: i,
+        label: labels[i % labels.length]!,
+        uniq: `u-${(i * 131) % 2300}`,
+      })
+    }
+
+    const columns: Array<ColumnDef<typeof fullFeatures, StrRow, unknown>> = [
+      { id: 'label', accessorKey: 'label', sortFn: 'alphanumeric' },
+      { id: 'labelText', accessorKey: 'label', sortFn: 'text' },
+      { id: 'uniq', accessorKey: 'uniq', sortFn: 'alphanumeric' },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns,
+    })
+
+    // Under alphanumeric, "item1", "item01", and "Item01" compare equal (0)
+    // and MUST preserve original row.id order in both asc and desc!
+    for (const desc of [false, true]) {
+      table.setSorting([{ id: 'label', desc }])
+      const sorted = table.getSortedRowModel().rows
+      const eqRun = sorted
+        .filter((r) => r.original.label.toLowerCase().replace(/^item0+/, 'item') === 'item1')
+        .map((r) => r.original.id)
+      // Must be strictly increasing original id (stable tie order!)
+      for (let i = 1; i < eqRun.length; i++) {
+        expect(eqRun[i]!).toBeGreaterThan(eqRun[i - 1]!)
+      }
+      // Check item2 comes before item10 in asc, after in desc
+      const first2 = sorted.findIndex((r) => r.original.label === 'item2')
+      const first10 = sorted.findIndex((r) => r.original.label === 'item10')
+      expect(desc ? first10 < first2 : first2 < first10).toBe(true)
+    }
+
+    // Text sort (lexicographical case-insensitive: "item01" < "item1" < "item10" < "item2")
+    table.setSorting([{ id: 'labelText', desc: false }])
+    const textRows = table.getSortedRowModel().rows
+    expect(textRows.findIndex((r) => r.original.label === 'item10')).toBeLessThan(
+      textRows.findIndex((r) => r.original.label === 'item2'),
+    )
+
+    // >2048 unique strings must cleanly bail out to full TimSort with exact order
+    table.setSorting([{ id: 'uniq', desc: false }])
+    const uniqIds = table.getSortedRowModel().rows.map((r) => r.original.uniq)
+    expect(uniqIds[0]).toBe('u-0')
+    expect(uniqIds[1]).toBe('u-1')
+    expect(uniqIds[2]).toBe('u-2')
+    expect(uniqIds[uniqIds.length - 1]).toBe('u-2299')
+  })
 })

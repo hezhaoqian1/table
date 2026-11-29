@@ -69,6 +69,136 @@ const sortKeysCache = /* @__PURE__ */ new WeakMap<
   WeakMap<object, CachedSortKeys>
 >()
 
+const SORT_KEYS_CACHE_MAX_ROWS = 200_000
+
+function isValidSortCache<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  cached: CachedSortKeys | undefined,
+  columnsVersion: number,
+  len: number,
+  entry: ResolvedSortEntry<TFeatures, TData>,
+): cached is CachedSortKeys {
+  return Boolean(
+    cached &&
+      cached.v === columnsVersion &&
+      cached.n === len &&
+      cached.c === entry.c &&
+      cached.r === entry.r &&
+      cached.t === (entry.uo !== 0),
+  )
+}
+
+function resolveKeyValue<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  row: Row<TFeatures, TData>,
+  entry: ResolvedSortEntry<TFeatures, TData>,
+  columnsVersion: number,
+  protoGetValue: unknown,
+  lowerBox: Array<Map<string, string> | null | undefined>,
+  boxIdx: number,
+): unknown {
+  const raw = readRowPlainOrCachedValue(
+    row,
+    entry.id,
+    entry.pk,
+    columnsVersion,
+    protoGetValue,
+  )
+  if (entry.uo !== 0 && raw === undefined) return UNDEFINED_KEY
+  if (!entry.c) return DEFINED_KEY
+  if (entry.lc && typeof raw === 'string') {
+    let lCache = lowerBox[boxIdx]
+    if (lCache === undefined) lCache = lowerBox[boxIdx] = new Map()
+    if (lCache) {
+      let lower = lCache.get(raw)
+      if (lower === undefined) {
+        lower = raw.toLowerCase()
+        if (lCache.size < 256) lCache.set(raw, lower)
+        else lowerBox[boxIdx] = null
+      }
+      return lower
+    }
+    return raw.toLowerCase()
+  }
+  return entry.r ? entry.r(raw) : raw
+}
+
+function tryFastFlatSort<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: Array<Row<TFeatures, TData>>,
+  col0: ResolvedSortEntry<TFeatures, TData>,
+  columnsVersion: number,
+  protoGetValue: unknown,
+): Array<Row<TFeatures, TData>> | undefined {
+  if (col0.bk !== 'basic') return undefined
+
+  const len = rows.length
+  const keys = new Uint32Array(len)
+  const xorMask = col0.dir > 0 ? 0x80000000 : 0x7fffffff
+  let minU = 0xffffffff
+  let maxU = 0
+  let prevIndex = -Infinity
+
+  for (let i = 0; i < len; i++) {
+    const row = rows[i]!
+    const idx = row.index
+    if (!(idx > prevIndex) || row.subRows.length) return undefined
+    prevIndex = idx
+    const raw = readRowPlainOrCachedValue(
+      row,
+      col0.id,
+      col0.pk,
+      columnsVersion,
+      protoGetValue,
+    )
+    if (typeof raw !== 'number' || (raw | 0) !== raw) return undefined
+    const u = (raw ^ xorMask) >>> 0
+    keys[i] = u
+    if (u < minU) minU = u
+    if (u > maxU) maxU = u
+  }
+
+  if (minU === maxU) return rows.slice()
+
+  const counts = new Uint32Array(256)
+  let src: Uint32Array<ArrayBuffer> | undefined
+  let dst = new Uint32Array(len)
+  for (let shift = 0; shift < 32; shift += 8) {
+    counts.fill(0)
+    for (let i = 0; i < len; i++) {
+      const b = (keys[i]! >>> shift) & 255
+      counts[b] = counts[b]! + 1
+    }
+    let sum = 0
+    for (let i = 0; i < 256; i++) {
+      const c = counts[i]!
+      counts[i] = sum
+      sum += c
+    }
+    for (let i = 0; i < len; i++) {
+      const idx = src ? src[i]! : i
+      const b = (keys[idx]! >>> shift) & 255
+      const p = counts[b]!
+      counts[b] = p + 1
+      dst[p] = idx
+    }
+    const tmp = src
+    src = dst
+    if (shift === 24 || minU >>> (shift + 8) === maxU >>> (shift + 8)) break
+    dst = tmp ?? new Uint32Array(len)
+  }
+
+  const out = new Array<Row<TFeatures, TData>>(len)
+  for (let i = 0; i < len; i++) out[i] = rows[src![i]!]!
+  return out
+}
+
 function comparePreparedValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -80,30 +210,26 @@ function comparePreparedValues<
   ia: number,
   ib: number,
 ): number {
-  const dir = entry.dir
-  if (entry.bk === 'text') {
-    if (va === vb) return 0
-    return (va as string) > (vb as string) ? dir : -dir
-  }
-  if (entry.bk === 'basic') {
-    const r = compareBasic(va, vb)
-    return r !== 0 ? r * dir : 0
-  }
-  if (entry.bk === 'datetime') {
-    const r = compareDatetime(va, vb)
-    return r !== 0 ? r * dir : 0
-  }
-  if (entry.bk === 'alphanumeric') {
-    if (va === vb) return 0
-    const r = (entry.s as (a: unknown, b: unknown) => number)(va, vb)
-    return r !== 0 ? r * dir : 0
-  }
-  if (entry.c) {
-    const r = entry.s!(va, vb, rows[ia]!, rows[ib]!, entry.id)
-    return r !== 0 ? r * dir : 0
-  }
-  const r = entry.fn(rows[ia]!, rows[ib]!, entry.id)
-  return r !== 0 ? r * dir : 0
+  const bk = entry.bk
+  const r =
+    bk === 'text'
+      ? va === vb
+        ? 0
+        : (va as string) > (vb as string)
+          ? 1
+          : -1
+      : bk === 'basic'
+        ? compareBasic(va, vb)
+        : bk === 'datetime'
+          ? compareDatetime(va, vb)
+          : bk === 'alphanumeric'
+            ? va === vb
+              ? 0
+              : (entry.s as (a: unknown, b: unknown) => number)(va, vb)
+            : entry.c
+              ? entry.s!(va, vb, rows[ia]!, rows[ib]!, entry.id)
+              : entry.fn(rows[ia]!, rows[ib]!, entry.id)
+  return r !== 0 ? r * entry.dir : 0
 }
 
 /**
@@ -183,9 +309,9 @@ function _createSortedRowModel<
     }
 
     const direction: 1 | -1 =
-      (sortEntry.desc ? -1 : 1) * (column.columnDef.invertSorting ? -1 : 1) > 0
-        ? 1
-        : -1
+      Boolean(sortEntry.desc) !== Boolean(column.columnDef.invertSorting)
+        ? -1
+        : 1
     const sortUndefined = column.columnDef.sortUndefined
     const undefOrder = !sortUndefined
       ? 0
@@ -211,7 +337,7 @@ function _createSortedRowModel<
       : undefined
     const builtInKind: BuiltInSortFnKind | undefined =
       meta &&
-      sort !== undefined &&
+      isCreated &&
       meta.kind !== 'custom' &&
       sort === meta.sort &&
       resolveDataValue === meta.resolveDataValue
@@ -245,24 +371,42 @@ function _createSortedRowModel<
   const sortCount = resolvedSorting.length
   const col0 = resolvedSorting[0]!
   const col0NeedsKeys = col0.c || col0.uo !== 0
-  const trackUndefined0 = col0.uo !== 0
 
   const sortedFlatRows: Array<Row<TFeatures, TData>> = []
   let clonedOverrides: Map<string, Row<TFeatures, TData>> | undefined
 
-  const cloneWithSubRows = (
-    row: Row<TFeatures, TData>,
-    subRows: Array<Row<TFeatures, TData>>,
-  ): Row<TFeatures, TData> => {
-    // Preserve prototype chain so methods like getValue() remain accessible
-    const cloned = Object.create(Object.getPrototypeOf(row)) as Row<
-      TFeatures,
-      TData
-    >
-    copyInstancePropertiesWithoutMemos(cloned, row)
-    cloned.subRows = subRows
-    ;(clonedOverrides ??= new Map()).set(cloned.id, cloned)
-    return cloned
+  const finalizeSortedLevel = (
+    rows: Array<Row<TFeatures, TData>>,
+    sortedData: Array<Row<TFeatures, TData>>,
+    isRoot: boolean,
+    hasSubRows: boolean,
+  ): [Array<Row<TFeatures, TData>>, boolean, boolean?] => {
+    if (isRoot && !hasSubRows) {
+      return [sortedData, false, true]
+    }
+    let changed = false
+    for (let i = 0; i < sortedData.length; i++) {
+      const row = sortedData[i]!
+      if (row !== rows[i]) changed = true
+      const flatIndex = sortedFlatRows.length
+      sortedFlatRows.push(row)
+      if (hasSubRows && row.subRows.length) {
+        const [subRows, subChanged] = sortLevel(row.subRows, false)
+        if (subChanged) {
+          const cloned = Object.create(Object.getPrototypeOf(row)) as Row<
+            TFeatures,
+            TData
+          >
+          copyInstancePropertiesWithoutMemos(cloned, row)
+          cloned.subRows = subRows
+          ;(clonedOverrides ??= new Map()).set(cloned.id, cloned)
+          sortedData[i] = cloned
+          sortedFlatRows[flatIndex] = cloned
+          changed = true
+        }
+      }
+    }
+    return [sortedData, changed]
   }
 
   const sortLevel = (
@@ -271,75 +415,28 @@ function _createSortedRowModel<
   ): [Array<Row<TFeatures, TData>>, boolean, boolean?] => {
     const len = rows.length
 
-    if (len <= 1) {
-      if (len === 0) {
-        return [[], false, isRoot]
-      }
-      const row = rows[0]!
-      if (!row.subRows.length) {
-        if (isRoot) {
-          return [[row], false, true]
-        }
-        sortedFlatRows.push(row)
-        return [rows, false]
-      }
-
-      const flatIndex = sortedFlatRows.length
-      sortedFlatRows.push(row)
-      const [subRows, subChanged] = sortLevel(row.subRows, false)
-      if (subChanged) {
-        const cloned = cloneWithSubRows(row, subRows)
-        sortedFlatRows[flatIndex] = cloned
-        return [[cloned], true]
-      }
-      return [isRoot ? [row] : rows, false]
+    if (len === 0) {
+      return [[], false, isRoot]
+    }
+    if (len === 1) {
+      return finalizeSortedLevel(
+        rows,
+        rows.slice(),
+        isRoot,
+        rows[0]!.subRows.length > 0,
+      )
     }
 
-    // Single-column raw custom sortFn without sortUndefined needs no
-    // Schwartzian keys or index indirection: sort rows.slice() directly.
-    if (!col0NeedsKeys && sortCount === 1) {
-      const sortedData = rows.slice()
-      const dir0 = col0.dir
-      const id0 = col0.id
-      const sortFn0 = col0.fn
-      sortedData.sort((rowA, rowB) => {
-        const r = sortFn0(rowA, rowB, id0)
-        return r !== 0 ? r * dir0 : rowA.index - rowB.index
-      })
-
-      if (isRoot) {
-        let hasSubRows = false
-        for (let i = 0; i < len; i++) {
-          if (sortedData[i]!.subRows.length) {
-            hasSubRows = true
-            break
-          }
-        }
-        if (!hasSubRows) {
-          return [sortedData, false, true]
-        }
+    if (sortCount === 1 && isRoot && len >= 256) {
+      const fastSorted = tryFastFlatSort(
+        rows,
+        col0,
+        columnsVersion,
+        protoGetValue,
+      )
+      if (fastSorted) {
+        return [fastSorted, false, true]
       }
-
-      let changed = false
-      for (let i = 0; i < len; i++) {
-        const row = sortedData[i]!
-        if (row !== rows[i]) {
-          changed = true
-        }
-        const flatIndex = sortedFlatRows.length
-        sortedFlatRows.push(row)
-        if (row.subRows.length) {
-          const [subRows, subChanged] = sortLevel(row.subRows, false)
-          if (subChanged) {
-            const cloned = cloneWithSubRows(row, subRows)
-            sortedData[i] = cloned
-            sortedFlatRows[flatIndex] = cloned
-            changed = true
-          }
-        }
-      }
-
-      return [sortedData, changed]
     }
 
     const indices = new Array<number>(len)
@@ -348,142 +445,82 @@ function _createSortedRowModel<
     let prevIndex = -Infinity
 
     let rowCache = sortKeysCache.get(rows)
-    let primaryKeys: Array<unknown> | undefined
-    let hasPrimaryUndefined = false
-
-    if (col0NeedsKeys) {
-      const cached = col0.bk ? rowCache?.get(col0.col) : undefined
-      const validCached =
-        cached &&
-        cached.v === columnsVersion &&
-        cached.n === len &&
-        cached.c === col0.c &&
-        cached.r === col0.r &&
-        cached.t === trackUndefined0
-          ? cached
-          : undefined
-
-      if (validCached?.d) {
-        primaryKeys = validCached.k
-        hasPrimaryUndefined = validCached.u
-        for (let i = 0; i < len; i++) {
-          const row = rows[i]!
-          indices[i] = i
-          const idx = row.index
-          if (!(idx > prevIndex)) {
-            strictlyIncreasingIndex = false
-          }
-          prevIndex = idx
-          if (row.subRows.length) {
-            hasSubRows = true
-          }
-        }
-      } else {
-        const keys = validCached ? validCached.k : new Array<unknown>(len)
-        const checkUnresolved = validCached !== undefined
-        let hasUndef = validCached ? validCached.u : false
-        const col0Id = col0.id
-        const col0PlainKey = col0.pk
-        const col0IsCreated = col0.c
-        const col0IsLower = col0.lc
-        const col0Resolve = col0.r
-        let lowerCache: Map<string, string> | null = col0IsLower
-          ? new Map<string, string>()
-          : null
-
-        for (let i = 0; i < len; i++) {
-          const row = rows[i]!
-          indices[i] = i
-          const idx = row.index
-          if (!(idx > prevIndex)) {
-            strictlyIncreasingIndex = false
-          }
-          prevIndex = idx
-          if (row.subRows.length) {
-            hasSubRows = true
-          }
-
-          if (!checkUnresolved || keys[i] === UNRESOLVED_KEY) {
-            const raw = readRowPlainOrCachedValue(
-              row,
-              col0Id,
-              col0PlainKey,
-              columnsVersion,
-              protoGetValue,
-            )
-            if (trackUndefined0 && raw === undefined) {
-              keys[i] = UNDEFINED_KEY
-              hasUndef = true
-              if (validCached) {
-                validCached.u = true
-              }
-            } else if (col0IsCreated) {
-              if (col0IsLower && typeof raw === 'string') {
-                if (lowerCache) {
-                  let lower = lowerCache.get(raw)
-                  if (lower === undefined) {
-                    lower = raw.toLowerCase()
-                    if (lowerCache.size < 256) {
-                      lowerCache.set(raw, lower)
-                    } else {
-                      lowerCache = null
-                    }
-                  }
-                  keys[i] = lower
-                } else {
-                  keys[i] = raw.toLowerCase()
-                }
-              } else {
-                keys[i] = col0Resolve ? col0Resolve(raw) : raw
-              }
-            } else {
-              keys[i] = DEFINED_KEY
-            }
-          } else if (keys[i] === UNDEFINED_KEY) {
-            hasUndef = true
-          }
-        }
-
-        if (validCached) {
-          validCached.u = hasUndef
-          validCached.d = true
-        } else if (col0.bk) {
-          if (!rowCache) {
-            rowCache = new WeakMap<object, CachedSortKeys>()
-            sortKeysCache.set(rows, rowCache)
-          }
-          rowCache.set(col0.col, {
-            v: columnsVersion,
-            n: len,
-            c: col0.c,
-            r: col0.r,
-            t: trackUndefined0,
-            k: keys,
-            u: hasUndef,
-            d: true,
-          })
-        }
-
-        primaryKeys = keys
-        hasPrimaryUndefined = hasUndef
+    const saveCache = (
+      entry: ResolvedSortEntry<TFeatures, TData>,
+      k: Array<unknown>,
+      u: boolean,
+      d: boolean,
+    ): CachedSortKeys => {
+      const cache: CachedSortKeys = {
+        v: columnsVersion,
+        n: len,
+        c: entry.c,
+        r: entry.r,
+        t: entry.uo !== 0,
+        k,
+        u,
+        d,
       }
-    } else {
-      for (let i = 0; i < len; i++) {
-        const row = rows[i]!
-        indices[i] = i
-        const idx = row.index
-        if (!(idx > prevIndex)) {
-          strictlyIncreasingIndex = false
+      if (entry.bk && len <= SORT_KEYS_CACHE_MAX_ROWS) {
+        if (!rowCache) sortKeysCache.set(rows, (rowCache = new WeakMap()))
+        rowCache.set(entry.col, cache)
+      }
+      return cache
+    }
+
+    const cached0 =
+      col0NeedsKeys && col0.bk ? rowCache?.get(col0.col) : undefined
+    const validCached = isValidSortCache(cached0, columnsVersion, len, col0)
+      ? cached0
+      : undefined
+    const lowerCaches = new Array<Map<string, string> | null | undefined>(
+      sortCount,
+    )
+
+    const needResolve0 = col0NeedsKeys && !validCached?.d
+    const keys0 = needResolve0
+      ? validCached
+        ? validCached.k
+        : new Array<unknown>(len)
+      : validCached?.k
+    let hasPrimaryUndefined = validCached ? validCached.u : false
+
+    for (let i = 0; i < len; i++) {
+      const row = rows[i]!
+      indices[i] = i
+      const idx = row.index
+      if (!(idx > prevIndex)) strictlyIncreasingIndex = false
+      prevIndex = idx
+      if (row.subRows.length) hasSubRows = true
+
+      if (needResolve0) {
+        let val = validCached ? keys0![i] : UNRESOLVED_KEY
+        if (val === UNRESOLVED_KEY) {
+          val = resolveKeyValue(
+            row,
+            col0,
+            columnsVersion,
+            protoGetValue,
+            lowerCaches,
+            0,
+          )
+          keys0![i] = val
         }
-        prevIndex = idx
-        if (row.subRows.length) {
-          hasSubRows = true
+        if (val === UNDEFINED_KEY) {
+          hasPrimaryUndefined = true
+          if (validCached) validCached.u = true
         }
       }
     }
 
-    const dir0 = col0.dir
-    const id0 = col0.id
+    if (needResolve0) {
+      if (validCached) {
+        validCached.u = hasPrimaryUndefined
+        validCached.d = true
+      } else {
+        saveCache(col0, keys0!, hasPrimaryUndefined, true)
+      }
+    }
 
     let onTie: (ia: number, ib: number) => number
     if (sortCount === 1) {
@@ -492,23 +529,13 @@ function _createSortedRowModel<
         : (ia, ib) => rows[ia]!.index - rows[ib]!.index
     } else {
       const secondaryCaches = new Array<CachedSortKeys | undefined>(sortCount)
-      const secondaryLowerCaches = new Array<
-        Map<string, string> | null | undefined
-      >(sortCount)
 
       if (rowCache) {
         for (let k = 1; k < sortCount; k++) {
           const entry = resolvedSorting[k]!
           if (entry.bk && (entry.c || entry.uo !== 0)) {
             const cached = rowCache.get(entry.col)
-            if (
-              cached &&
-              cached.v === columnsVersion &&
-              cached.n === len &&
-              cached.c === entry.c &&
-              cached.r === entry.r &&
-              cached.t === (entry.uo !== 0)
-            ) {
+            if (isValidSortCache(cached, columnsVersion, len, entry)) {
               secondaryCaches[k] = cached
             }
           }
@@ -524,63 +551,19 @@ function _createSortedRowModel<
         if (!cache) {
           const keys = new Array<unknown>(len)
           keys.fill(UNRESOLVED_KEY)
-          cache = {
-            v: columnsVersion,
-            n: len,
-            c: entry.c,
-            r: entry.r,
-            t: entry.uo !== 0,
-            k: keys,
-            u: false,
-            d: false,
-          }
-          if (entry.bk) {
-            if (!rowCache) {
-              rowCache = new WeakMap<object, CachedSortKeys>()
-              sortKeysCache.set(rows, rowCache)
-            }
-            rowCache.set(entry.col, cache)
-          }
-          secondaryCaches[k] = cache
+          cache = secondaryCaches[k] = saveCache(entry, keys, false, false)
         }
         let val = cache.k[rowIdx]
         if (val === UNRESOLVED_KEY) {
-          const raw = readRowPlainOrCachedValue(
+          val = resolveKeyValue(
             rows[rowIdx]!,
-            entry.id,
-            entry.pk,
+            entry,
             columnsVersion,
             protoGetValue,
+            lowerCaches,
+            k,
           )
-          if (entry.uo !== 0 && raw === undefined) {
-            val = UNDEFINED_KEY
-            cache.u = true
-          } else if (entry.c) {
-            if (entry.lc && typeof raw === 'string') {
-              let lCache = secondaryLowerCaches[k]
-              if (lCache === undefined) {
-                lCache = secondaryLowerCaches[k] = new Map<string, string>()
-              }
-              if (lCache) {
-                let lower = lCache.get(raw)
-                if (lower === undefined) {
-                  lower = raw.toLowerCase()
-                  if (lCache.size < 256) {
-                    lCache.set(raw, lower)
-                  } else {
-                    secondaryLowerCaches[k] = null
-                  }
-                }
-                val = lower
-              } else {
-                val = raw.toLowerCase()
-              }
-            } else {
-              val = entry.r ? entry.r(raw) : raw
-            }
-          } else {
-            val = DEFINED_KEY
-          }
+          if (val === UNDEFINED_KEY) cache.u = true
           cache.k[rowIdx] = val
         }
         return val
@@ -618,111 +601,30 @@ function _createSortedRowModel<
       }
     }
 
-    if (!hasPrimaryUndefined && col0.bk === 'text') {
-      const keys0 = primaryKeys as Array<string>
-      indices.sort((ia, ib) => {
-        const va = keys0[ia]!
-        const vb = keys0[ib]!
-        if (va !== vb) return va > vb ? dir0 : -dir0
-        return onTie(ia, ib)
-      })
-    } else if (!hasPrimaryUndefined && col0.bk === 'basic') {
-      const keys0 = primaryKeys!
-      indices.sort((ia, ib) => {
-        const r = compareBasic(keys0[ia], keys0[ib])
-        return r !== 0 ? r * dir0 : onTie(ia, ib)
-      })
-    } else if (!hasPrimaryUndefined && col0.bk === 'datetime') {
-      const keys0 = primaryKeys!
-      indices.sort((ia, ib) => {
-        const r = compareDatetime(keys0[ia], keys0[ib])
-        return r !== 0 ? r * dir0 : onTie(ia, ib)
-      })
-    } else if (!hasPrimaryUndefined && col0.bk === 'alphanumeric') {
-      const keys0 = primaryKeys!
-      const sort0 = col0.s as (a: unknown, b: unknown) => number
-      indices.sort((ia, ib) => {
-        const va = keys0[ia]
-        const vb = keys0[ib]
-        if (va !== vb) {
-          const r = sort0(va, vb)
-          if (r !== 0) return r * dir0
-        }
-        return onTie(ia, ib)
-      })
-    } else if (!hasPrimaryUndefined && col0.c) {
-      const keys0 = primaryKeys!
-      const sort0 = col0.s!
-      indices.sort((ia, ib) => {
-        const r = sort0(keys0[ia], keys0[ib], rows[ia]!, rows[ib]!, id0)
-        return r !== 0 ? r * dir0 : onTie(ia, ib)
-      })
-    } else if (!hasPrimaryUndefined) {
-      const sortFn0 = col0.fn
-      indices.sort((ia, ib) => {
-        const r = sortFn0(rows[ia]!, rows[ib]!, id0)
-        return r !== 0 ? r * dir0 : onTie(ia, ib)
-      })
-    } else {
-      const undefOrder0 = col0.uo
-      const keys0 = primaryKeys!
-      indices.sort((ia, ib) => {
-        const va = keys0[ia]
-        const vb = keys0[ib]
+    const undefOrder0 = col0.uo
+    indices.sort((ia, ib) => {
+      const va = keys0?.[ia]
+      const vb = keys0?.[ib]
+      if (hasPrimaryUndefined) {
         const aUndef = va === UNDEFINED_KEY
         const bUndef = vb === UNDEFINED_KEY
         if (aUndef || bUndef) {
-          if (!aUndef || !bUndef) {
-            return aUndef ? undefOrder0 : -undefOrder0
-          }
-        } else {
-          const r = comparePreparedValues(col0, va, vb, rows, ia, ib)
-          if (r !== 0) return r
+          return aUndef && bUndef
+            ? onTie(ia, ib)
+            : aUndef
+              ? undefOrder0
+              : -undefOrder0
         }
-        return onTie(ia, ib)
-      })
-    }
-
-    // Flat root fast path: materialize in one pass without flatRows pushes or
-    // subRows checks; slice() keeps rows and flatRows unaliased.
-    if (isRoot && !hasSubRows) {
-      const sortedData = new Array<Row<TFeatures, TData>>(len)
-      for (let i = 0; i < len; i++) {
-        sortedData[i] = rows[indices[i]!]!
       }
-      return [sortedData, false, true]
-    }
+      const r = comparePreparedValues(col0, va, vb, rows, ia, ib)
+      return r !== 0 ? r : onTie(ia, ib)
+    })
 
     const sortedData = new Array<Row<TFeatures, TData>>(len)
-    let changed = false
-
-    // If there are sub-rows, sort them. Clone only rows that need mutation
-    // (i.e. have subRows) so we don't corrupt the source row model.
     for (let i = 0; i < len; i++) {
-      const row = rows[indices[i]!]!
-      sortedData[i] = row
-      if (row !== rows[i]) {
-        changed = true
-      }
-
-      // Take this row's slot before descending, so a parent stays ahead of
-      // its own sub-rows in flatRows.
-      const flatIndex = sortedFlatRows.length
-      sortedFlatRows.push(row)
-
-      if (hasSubRows && row.subRows.length) {
-        const [subRows, subChanged] = sortLevel(row.subRows, false)
-
-        if (subChanged) {
-          const cloned = cloneWithSubRows(row, subRows)
-          sortedData[i] = cloned
-          sortedFlatRows[flatIndex] = cloned
-          changed = true
-        }
-      }
+      sortedData[i] = rows[indices[i]!]!
     }
-
-    return [sortedData, changed]
+    return finalizeSortedLevel(rows, sortedData, isRoot, hasSubRows)
   }
 
   const [rootRows, , isFlatFast] = sortLevel(preSortedRowModel.rows, true)
