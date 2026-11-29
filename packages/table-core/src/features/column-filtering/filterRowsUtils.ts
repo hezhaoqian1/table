@@ -98,14 +98,18 @@ export function filterRowsByFlags<
   filterableIds: ReadonlyArray<string>,
 ): RowModel<TFeatures, TData> {
   const rf = getTableFlatRowFilters(table)
-  if (rf?.r === rows) {
+  if (rf?.r === rows && !rf.o) {
     let mask = 0
     for (let i = 0; i < filterableIds.length; i++) {
       const bit = rf.k!.indexOf(filterableIds[i]!)
       if (bit !== -1) mask |= 1 << bit
     }
     const bits = rf.b!
-    return filterRows(rows, (row) => (bits[row.index]! & mask) === mask, table)
+    const out: Array<Row<TFeatures, TData>> = []
+    for (let i = 0; i < rows.length; i++) {
+      if ((bits[i]! & mask) === mask) out.push(rows[i]!)
+    }
+    return buildFilteredRowModel(out, true)
   }
 
   return filterRows(

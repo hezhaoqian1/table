@@ -558,10 +558,11 @@ export function setTableFlatRowFilters(
   r?: ReadonlyArray<object>,
   k?: ReadonlyArray<string>,
   b?: Uint32Array,
+  o?: boolean,
 ): void {
   const prev = tableFlatRowFilters.get(table)
   const g = (prev?.g ?? 0) + 1
-  tableFlatRowFilters.set(table, { g, o: prev?.o, r, k, b })
+  tableFlatRowFilters.set(table, { g, o: o || prev?.o, r, k, b })
 }
 
 export function defineLazyRowColumnFilters<

@@ -1628,4 +1628,103 @@ describe('red-team audit regressions', () => {
     expect(t3.getIsAllRowsSelected()).toBe(true)
     expect(t3.getIsSomeRowsSelected()).toBe(true)
   })
+
+  it('28. filterRowsByFlags falls back to filterRows on canFuseFlat subRows bailout and own row.columnFilters override', () => {
+    const facetingFeatures = testFeatures({
+      columnFilteringFeature,
+      columnFacetingFeature,
+      globalFilteringFeature,
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      facetedRowModel: createFacetedRowModel(),
+    })
+
+    // (a) Stock-flat table where a row dynamically acquires subRows (triggers canFuseFlat bailout)
+    const tSub = constructTable({
+      features: facetingFeatures,
+      data: [
+        { id: 'p0', dept: 'Sales', salary: 50 },
+        { id: 'p1', dept: 'Engineering', salary: 120 },
+      ],
+      columns: [
+        { id: 'dept', accessorKey: 'dept', filterFn: 'includesString' },
+        { id: 'salary', accessorKey: 'salary', filterFn: 'inNumberRange' },
+      ],
+      getRowId: (r) => r.id,
+      filterFromLeafRows: true,
+    })
+    const coreSub = tSub.getCoreRowModel()
+    // Dynamically attach a matching child row without triggering prototype columnFilters setter
+    const childRow = Object.create(Object.getPrototypeOf(coreSub.rows[1]))
+    Object.assign(childRow, {
+      id: 'p0.0',
+      index: 0,
+      depth: 1,
+      parentId: 'p0',
+      original: { id: 'p0.0', dept: 'Engineering', salary: 150 },
+      subRows: [],
+    })
+    Object.defineProperty(childRow, 'columnFilters', {
+      value: { dept: true, salary: true },
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    })
+    coreSub.rows[0]!.subRows = [childRow]
+
+    tSub.setColumnFilters([
+      { id: 'dept', value: 'eng' },
+      { id: 'salary', value: [100, 200] },
+    ])
+    const filteredSub = tSub.getFilteredRowModel()
+    // Confirm bitset mode was active before bailout (no own columnFilters on root rows)
+    expect(
+      Object.prototype.hasOwnProperty.call(coreSub.rows[0]!, 'columnFilters'),
+    ).toBe(false)
+    // filterFromLeafRows must keep p0 because its child p0.0 matched, and include p0.0 in flatRows
+    expect(filteredSub.rows.map((r) => r.id)).toEqual(['p0', 'p1'])
+    expect(filteredSub.flatRows.map((r) => r.id)).toEqual(['p0', 'p0.0', 'p1'])
+    expect(
+      tSub
+        .getColumn('salary')!
+        .getFacetedRowModel()
+        .flatRows.map((r) => r.id),
+    ).toEqual(['p0', 'p0.0', 'p1'])
+
+    // (b) Own row.columnFilters override after bitset filtering must not be ignored by getFacetedRowModel
+    const tOwn = constructTable({
+      features: facetingFeatures,
+      data: [
+        { id: 'a', dept: 'Engineering', salary: 150 },
+        { id: 'b', dept: 'Engineering', salary: 160 },
+      ],
+      columns: [
+        { id: 'dept', accessorKey: 'dept', filterFn: 'includesString' },
+        { id: 'salary', accessorKey: 'salary', filterFn: 'inNumberRange' },
+      ],
+      getRowId: (r) => r.id,
+    })
+    tOwn.setColumnFilters([
+      { id: 'dept', value: 'eng' },
+      { id: 'salary', value: [100, 200] },
+    ])
+    expect(tOwn.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['a', 'b'])
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        tOwn.getCoreRowModel().rows[0]!,
+        'columnFilters',
+      ),
+    ).toBe(false)
+    // Override own columnFilters on row 0 (sets rf.o = true)
+    tOwn.getCoreRowModel().rows[0]!.columnFilters = {
+      dept: false,
+      salary: true,
+    }
+    expect(
+      tOwn
+        .getColumn('salary')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.id),
+    ).toEqual(['b'])
+  })
 })
