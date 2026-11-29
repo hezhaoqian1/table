@@ -43,21 +43,11 @@ export const rowExpandingFeature: TableFeature = {
 
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('rowExpandingFeature', prototype, table, {
-      row_toggleExpanded: {
-        fn: (row, expanded) => row_toggleExpanded(row, expanded),
-      },
-      row_getIsExpanded: {
-        fn: (row) => row_getIsExpanded(row),
-      },
-      row_getCanExpand: {
-        fn: (row) => row_getCanExpand(row),
-      },
-      row_getIsAllParentsExpanded: {
-        fn: (row) => row_getIsAllParentsExpanded(row),
-      },
-      row_getToggleExpandedHandler: {
-        fn: (row) => row_getToggleExpandedHandler(row),
-      },
+      row_toggleExpanded: { fn: row_toggleExpanded },
+      row_getIsExpanded: { fn: row_getIsExpanded },
+      row_getCanExpand: { fn: row_getCanExpand },
+      row_getIsAllParentsExpanded: { fn: row_getIsAllParentsExpanded },
+      row_getToggleExpandedHandler: { fn: row_getToggleExpandedHandler },
     })
   },
 

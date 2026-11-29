@@ -199,28 +199,25 @@ export function header_getResizeHandler<
         if (isCommit) {
           const snapshotSizing = committedSizing
           table_setColumnSizing(table, (old) => {
-            if (snapshotSizing) {
-              return Object.assign(makeObjectMap<number>(), old, snapshotSizing)
-            }
-            const currentResizing = table.atoms.columnResizing?.get()
-            const activeStart = currentResizing?.columnSizingStart.length
-              ? currentResizing
-              : undefined
-            const [deltaOffset, deltaPercentage] = computeResizeDelta(
-              clientXPos,
-              activeStart?.startOffset ?? clientX,
-              activeStart?.startSize ?? startSize,
-              isRtl,
-            )
-            return Object.assign(
-              makeObjectMap<number>(),
-              old,
-              computeColumnSizing(
+            let nextSizing = snapshotSizing
+            if (!nextSizing) {
+              const currentResizing = table.atoms.columnResizing?.get()
+              const activeStart = currentResizing?.columnSizingStart.length
+                ? currentResizing
+                : undefined
+              const [deltaOffset, deltaPercentage] = computeResizeDelta(
+                clientXPos,
+                activeStart?.startOffset ?? clientX,
+                activeStart?.startSize ?? startSize,
+                isRtl,
+              )
+              nextSizing = computeColumnSizing(
                 activeStart?.columnSizingStart ?? columnSizingStart,
                 deltaOffset,
                 deltaPercentage,
-              ),
-            )
+              )
+            }
+            return Object.assign(makeObjectMap<number>(), old, nextSizing)
           })
         }
       })
@@ -273,12 +270,7 @@ export function header_getResizeHandler<
 
         table_setColumnResizing(column.table, (old) => ({
           ...old,
-          isResizingColumn: false,
-          startOffset: null,
-          startSize: null,
-          deltaOffset: null,
-          deltaPercentage: null,
-          columnSizingStart: [],
+          ...getDefaultColumnResizingState(),
         }))
       })
     }

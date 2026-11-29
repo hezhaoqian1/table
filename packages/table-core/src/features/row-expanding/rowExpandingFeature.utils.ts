@@ -225,21 +225,16 @@ export function table_getIsAllRowsExpanded<
     }
   }
 
-  const expandableRows = table
-    .getRowModel()
-    .flatRows.filter((row) => row_getCanExpand(row))
-
-  if (!expandableRows.length) {
-    return false
+  const flatRows = table.getRowModel().flatRows
+  let hasExpandable = false
+  for (let i = 0; i < flatRows.length; i++) {
+    const row = flatRows[i]!
+    if (row_getCanExpand(row)) {
+      if (!row_getIsExpanded(row)) return false
+      hasExpandable = true
+    }
   }
-
-  // If any expandable row is not expanded, return false
-  if (expandableRows.some((row) => !row_getIsExpanded(row))) {
-    return false
-  }
-
-  // They must all be expanded :shrug:
-  return true
+  return hasExpandable
 }
 
 /**
@@ -341,15 +336,12 @@ export function row_toggleExpanded<
     }
 
     if (exists && !targetExpanded) {
-      const rest: ExpandedStateList = makeObjectMap()
-      const rowIds = Object.keys(oldExpanded)
-      for (let i = 0; i < rowIds.length; i++) {
-        const rowId = rowIds[i]!
-        if (rowId !== row.id && oldExpanded[rowId]) {
-          rest[rowId] = true
-        }
+      delete oldExpanded[row.id]
+      for (const rowId in oldExpanded) {
+        if (oldExpanded[rowId]) oldExpanded[rowId] = true
+        else delete oldExpanded[rowId]
       }
-      return rest
+      return oldExpanded
     }
 
     return old

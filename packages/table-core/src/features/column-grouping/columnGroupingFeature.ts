@@ -43,43 +43,25 @@ export const columnGroupingFeature: TableFeature = {
 
   assignCellPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnGroupingFeature', prototype, table, {
-      cell_getIsGrouped: {
-        fn: (cell) => cell_getIsGrouped(cell),
-      },
-      cell_getIsPlaceholder: {
-        fn: (cell) => cell_getIsPlaceholder(cell),
-      },
+      cell_getIsGrouped: { fn: cell_getIsGrouped },
+      cell_getIsPlaceholder: { fn: cell_getIsPlaceholder },
     })
   },
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnGroupingFeature', prototype, table, {
-      column_toggleGrouping: {
-        fn: (column) => column_toggleGrouping(column),
-      },
-      column_getCanGroup: {
-        fn: (column) => column_getCanGroup(column),
-      },
-      column_getIsGrouped: {
-        fn: (column) => column_getIsGrouped(column),
-      },
-      column_getGroupedIndex: {
-        fn: (column) => column_getGroupedIndex(column),
-      },
-      column_getToggleGroupingHandler: {
-        fn: (column) => column_getToggleGroupingHandler(column),
-      },
+      column_toggleGrouping: { fn: column_toggleGrouping },
+      column_getCanGroup: { fn: column_getCanGroup },
+      column_getIsGrouped: { fn: column_getIsGrouped },
+      column_getGroupedIndex: { fn: column_getGroupedIndex },
+      column_getToggleGroupingHandler: { fn: column_getToggleGroupingHandler },
     })
   },
 
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnGroupingFeature', prototype, table, {
-      row_getIsGrouped: {
-        fn: (row) => row_getIsGrouped(row),
-      },
-      row_getGroupingValue: {
-        fn: (row, columnId) => row_getGroupingValue(row, columnId),
-      },
+      row_getIsGrouped: { fn: row_getIsGrouped },
+      row_getGroupingValue: { fn: row_getGroupingValue },
     })
   },
 

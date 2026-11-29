@@ -11,7 +11,7 @@ import {
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
-import { SORT_FN_KIND, compareBasic, compareDatetime } from './sortFnKind'
+import { SORT_FN_KIND } from './sortFnKind'
 import { column_getCanSort, column_getSortFn } from './rowSortingFeature.utils'
 import type { BuiltInSortFnKind, CreatedSortFnMeta } from './sortFnKind'
 import type { Column_Internal } from '../../types/Column'
@@ -248,25 +248,13 @@ function comparePreparedValues<
   ia: number,
   ib: number,
 ): number {
-  const bk = entry.bk
-  const r =
-    bk === 'text'
+  const r = entry.c
+    ? entry.bk
       ? va === vb
         ? 0
-        : (va as string) > (vb as string)
-          ? 1
-          : -1
-      : bk === 'basic'
-        ? compareBasic(va, vb)
-        : bk === 'datetime'
-          ? compareDatetime(va, vb)
-          : bk === 'alphanumeric'
-            ? va === vb
-              ? 0
-              : (entry.s as (a: unknown, b: unknown) => number)(va, vb)
-            : entry.c
-              ? entry.s!(va, vb, rows[ia]!, rows[ib]!, entry.id)
-              : entry.fn(rows[ia]!, rows[ib]!, entry.id)
+        : (entry.s as (a: unknown, b: unknown) => number)(va, vb)
+      : entry.s!(va, vb, rows[ia]!, rows[ib]!, entry.id)
+    : entry.fn(rows[ia]!, rows[ib]!, entry.id)
   return r !== 0 ? r * entry.dir : 0
 }
 

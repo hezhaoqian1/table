@@ -188,15 +188,9 @@ function toDateSortValue(value: any) {
 
 function toString(a: any) {
   if (typeof a === 'number') {
-    if (isNaN(a) || a === Infinity || a === -Infinity) {
-      return ''
-    }
-    return String(a)
+    return Number.isFinite(a) ? String(a) : ''
   }
-  if (typeof a === 'string') {
-    return a
-  }
-  return ''
+  return typeof a === 'string' ? a : ''
 }
 
 function toLowerString(a: any) {
@@ -229,27 +223,16 @@ function compareAlphanumeric(aStr: string, bStr: string) {
 
     // Both are string chunks: compare char-by-char in a single lockstep pass
     if (!aIsNumeric) {
-      let aEnded = false
-      let bEnded = false
-      while (!aEnded && !bEnded) {
-        if (aCode !== bCode) {
-          return aCode > bCode ? 1 : -1
+      for (;;) {
+        if (aCode !== bCode) return aCode > bCode ? 1 : -1
+        const aEnd =
+          ++ai >= aLen || isDigit((aCode = aStr.charCodeAt(ai)))
+        const bEnd =
+          ++bi >= bLen || isDigit((bCode = bStr.charCodeAt(bi)))
+        if (aEnd || bEnd) {
+          if (aEnd !== bEnd) return aEnd ? -1 : 1
+          break
         }
-        ai++
-        bi++
-        aEnded = ai >= aLen
-        if (!aEnded) {
-          aCode = aStr.charCodeAt(ai)
-          aEnded = isDigit(aCode)
-        }
-        bEnded = bi >= bLen
-        if (!bEnded) {
-          bCode = bStr.charCodeAt(bi)
-          bEnded = isDigit(bCode)
-        }
-      }
-      if (aEnded !== bEnded) {
-        return aEnded ? -1 : 1
       }
       continue
     }

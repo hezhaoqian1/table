@@ -10,21 +10,17 @@ export interface CreatedSortFnMeta {
 }
 
 function basicTypeRank(type: string): number {
-  switch (type) {
-    case 'boolean':
-      return 0
-    case 'number':
-    case 'bigint':
-      return 1
-    case 'string':
-      return 2
-    case 'object':
-      return 3
-    case 'function':
-      return 4
-    default:
-      return 5
-  }
+  return type === 'boolean'
+    ? 0
+    : type === 'number' || type === 'bigint'
+      ? 1
+      : type === 'string'
+        ? 2
+        : type === 'object'
+          ? 3
+          : type === 'function'
+            ? 4
+            : 5
 }
 
 export function compareBasic(a: unknown, b: unknown): number {

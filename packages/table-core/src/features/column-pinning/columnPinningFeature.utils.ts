@@ -16,7 +16,6 @@ import {
   getLeafColumnIndexMap,
   getPinnedColumnMap,
 } from './orderByColumnPinning'
-import type { Header } from '../../types/Header'
 import type { HeaderGroup } from '../../types/HeaderGroup'
 import type { Cell } from '../../types/Cell'
 import type { Row } from '../../types/Row'
@@ -610,19 +609,11 @@ export function table_getStartFlatHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const leftHeaderGroups = callMemoOrStaticFn(
+  return callMemoOrStaticFn(
     table,
     'getStartHeaderGroups',
     table_getStartHeaderGroups,
-  )
-  const result: Array<Header<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < leftHeaderGroups.length; i++) {
-    const headers = leftHeaderGroups[i]!.headers
-    for (let j = 0; j < headers.length; j++) {
-      result.push(headers[j]!)
-    }
-  }
-  return result
+  ).flatMap((g) => g.headers)
 }
 
 /**
@@ -639,19 +630,11 @@ export function table_getEndFlatHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const rightHeaderGroups = callMemoOrStaticFn(
+  return callMemoOrStaticFn(
     table,
     'getEndHeaderGroups',
     table_getEndHeaderGroups,
-  )
-  const result: Array<Header<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < rightHeaderGroups.length; i++) {
-    const headers = rightHeaderGroups[i]!.headers
-    for (let j = 0; j < headers.length; j++) {
-      result.push(headers[j]!)
-    }
-  }
-  return result
+  ).flatMap((g) => g.headers)
 }
 
 /**
@@ -668,19 +651,11 @@ export function table_getCenterFlatHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const centerHeaderGroups = callMemoOrStaticFn(
+  return callMemoOrStaticFn(
     table,
     'getCenterHeaderGroups',
     table_getCenterHeaderGroups,
-  )
-  const result: Array<Header<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < centerHeaderGroups.length; i++) {
-    const headers = centerHeaderGroups[i]!.headers
-    for (let j = 0; j < headers.length; j++) {
-      result.push(headers[j]!)
-    }
-  }
-  return result
+  ).flatMap((g) => g.headers)
 }
 
 // leaf headers

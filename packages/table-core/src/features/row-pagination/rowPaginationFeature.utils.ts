@@ -209,16 +209,10 @@ export function table_setPageSize<
     }
     const pageSize = Math.max(1, rawSize)
     const topRowIndex =
-      !Number.isFinite(old.pageSize) ||
-      !(old.pageSize > 0) ||
-      !Number.isFinite(old.pageIndex) ||
-      !(old.pageIndex > 0)
-        ? 0
-        : old.pageSize * old.pageIndex
-    const pageIndex =
-      pageSize === Infinity || !Number.isFinite(topRowIndex)
-        ? 0
-        : Math.floor(topRowIndex / pageSize)
+      old.pageSize > 0 && old.pageIndex > 0 ? old.pageSize * old.pageIndex : 0
+    const pageIndex = Number.isFinite(topRowIndex)
+      ? Math.floor(topRowIndex / pageSize)
+      : 0
 
     return {
       ...old,
@@ -292,15 +286,7 @@ export function table_getCanNextPage<
 
   const pageCount = table_getPageCount(table)
 
-  if (pageCount === -1) {
-    return true
-  }
-
-  if (pageCount === 0) {
-    return false
-  }
-
-  return pageIndex < pageCount - 1
+  return pageCount === -1 || (pageCount !== 0 && pageIndex < pageCount - 1)
 }
 
 /**

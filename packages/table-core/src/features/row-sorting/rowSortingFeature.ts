@@ -53,42 +53,18 @@ export const rowSortingFeature: TableFeature = {
 
   assignColumnPrototype(prototype, table) {
     assignPrototypeAPIs('rowSortingFeature', prototype, table, {
-      column_getAutoSortFn: {
-        fn: (column) => column_getAutoSortFn(column),
-      },
-      column_getAutoSortDir: {
-        fn: (column) => column_getAutoSortDir(column),
-      },
-      column_getSortFn: {
-        fn: (column) => column_getSortFn(column),
-      },
-      column_toggleSorting: {
-        fn: (column, desc, multi) => column_toggleSorting(column, desc, multi),
-      },
-      column_getFirstSortDir: {
-        fn: (column) => column_getFirstSortDir(column),
-      },
-      column_getNextSortingOrder: {
-        fn: (column, multi) => column_getNextSortingOrder(column, multi),
-      },
-      column_getCanSort: {
-        fn: (column) => column_getCanSort(column),
-      },
-      column_getCanMultiSort: {
-        fn: (column) => column_getCanMultiSort(column),
-      },
-      column_getIsSorted: {
-        fn: (column) => column_getIsSorted(column),
-      },
-      column_getSortIndex: {
-        fn: (column) => column_getSortIndex(column),
-      },
-      column_clearSorting: {
-        fn: (column) => column_clearSorting(column),
-      },
-      column_getToggleSortingHandler: {
-        fn: (column) => column_getToggleSortingHandler(column),
-      },
+      column_getAutoSortFn: { fn: column_getAutoSortFn },
+      column_getAutoSortDir: { fn: column_getAutoSortDir },
+      column_getSortFn: { fn: column_getSortFn },
+      column_toggleSorting: { fn: column_toggleSorting },
+      column_getFirstSortDir: { fn: column_getFirstSortDir },
+      column_getNextSortingOrder: { fn: column_getNextSortingOrder },
+      column_getCanSort: { fn: column_getCanSort },
+      column_getCanMultiSort: { fn: column_getCanMultiSort },
+      column_getIsSorted: { fn: column_getIsSorted },
+      column_getSortIndex: { fn: column_getSortIndex },
+      column_clearSorting: { fn: column_clearSorting },
+      column_getToggleSortingHandler: { fn: column_getToggleSortingHandler },
     })
   },
 

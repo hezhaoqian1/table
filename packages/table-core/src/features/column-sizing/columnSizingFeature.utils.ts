@@ -68,7 +68,6 @@ export function column_getSize<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): number {
-  const defaultSizes = getDefaultColumnSizingColumnDef()
   const columnSizing = column.table.atoms.columnSizing?.get()
   const columnSize =
     columnSizing && hasOwn(columnSizing, column.id)
@@ -77,10 +76,10 @@ export function column_getSize<
 
   return Math.min(
     Math.max(
-      column.columnDef.minSize ?? defaultSizes.minSize,
-      columnSize ?? column.columnDef.size ?? defaultSizes.size,
+      column.columnDef.minSize ?? 20,
+      columnSize ?? column.columnDef.size ?? 150,
     ),
-    column.columnDef.maxSize ?? defaultSizes.maxSize,
+    column.columnDef.maxSize ?? Number.MAX_SAFE_INTEGER,
   )
 }
 
@@ -151,33 +150,6 @@ export function table_getColumnOffsets<
   }
 }
 
-function toOffsetsKey(
-  position: ColumnPinningPosition | 'center' | undefined,
-): keyof ColumnOffsetsByPosition {
-  return position === 'start'
-    ? 'start'
-    : position === 'end'
-      ? 'end'
-      : position === 'center'
-        ? 'center'
-        : 'all' // undefined | false use the full visible list
-}
-
-/**
- * Computes the offset from the start edge of a pinning region to this column.
- *
- * The value is the sum of all previous visible leaf column sizes in the
- * requested `'start'`, `'center'`, or `'end'` region.
- *
- * `start` and `end` are logical positions. In LTR languages/layouts, `start`
- * usually corresponds to left and `end` to right. In RTL languages/layouts,
- * `start` usually corresponds to right and `end` to left.
- *
- * @example
- * ```ts
- * const startOffset = column_getStart(column, 'start')
- * ```
- */
 export function column_getStart<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -191,7 +163,7 @@ export function column_getStart<
     'getColumnOffsets',
     table_getColumnOffsets,
   )
-  return offsets[toOffsetsKey(position)].starts[column.id] ?? 0
+  return offsets[position || 'all'].starts[column.id] ?? 0
 }
 
 /**
@@ -218,7 +190,7 @@ export function column_getAfter<
     'getColumnOffsets',
     table_getColumnOffsets,
   )
-  return offsets[toOffsetsKey(position)].afters[column.id] ?? 0
+  return offsets[position || 'all'].afters[column.id] ?? 0
 }
 
 /**
@@ -238,32 +210,10 @@ export function column_resetSize<
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
   table_setColumnSizing(column.table, (old) => {
-    const rest = makeObjectMap<number>()
-    const columnIds = Object.keys(old)
-    for (let i = 0; i < columnIds.length; i++) {
-      const columnId = columnIds[i]!
-      if (columnId !== column.id) {
-        rest[columnId] = old[columnId]!
-      }
-    }
+    const rest = Object.assign(makeObjectMap<number>(), old)
+    delete rest[column.id]
     return rest
   })
-}
-
-function sumHeaderSize<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
-  TValue extends CellData,
->(header: Header<TFeatures, TData, TValue>): number {
-  if (!header.subHeaders.length) {
-    return column_getSize(header.column)
-  }
-
-  let sum = 0
-  for (let i = 0; i < header.subHeaders.length; i++) {
-    sum += sumHeaderSize(header.subHeaders[i]!)
-  }
-  return sum
 }
 
 /**
@@ -281,8 +231,16 @@ export function header_getSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
   TValue extends CellData = CellData,
->(header: Header<TFeatures, TData, TValue>) {
-  return sumHeaderSize(header)
+>(header: Header<TFeatures, TData, TValue>): number {
+  if (!header.subHeaders.length) {
+    return column_getSize(header.column)
+  }
+
+  let sum = 0
+  for (let i = 0; i < header.subHeaders.length; i++) {
+    sum += header_getSize(header.subHeaders[i]!)
+  }
+  return sum
 }
 
 /**

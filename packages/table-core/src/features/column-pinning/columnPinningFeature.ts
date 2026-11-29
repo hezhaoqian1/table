@@ -1,7 +1,6 @@
 import {
   assignPrototypeAPIs,
   assignTableAPIs,
-  callMemoOrStaticFn,
   makeStateUpdater,
 } from '../../utils'
 import { getVisibleLeafColumns } from '../../core/featureStubs'
@@ -104,18 +103,10 @@ export const columnPinningFeature: TableFeature = {
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnPinningFeature', prototype, table, {
-      column_pin: {
-        fn: (column, position) => column_pin(column, position),
-      },
-      column_getCanPin: {
-        fn: (column) => column_getCanPin(column),
-      },
-      column_getPinnedIndex: {
-        fn: (column) => column_getPinnedIndex(column),
-      },
-      column_getIsPinned: {
-        fn: (column) => column_getIsPinned(column),
-      },
+      column_pin: { fn: column_pin },
+      column_getCanPin: { fn: column_getCanPin },
+      column_getPinnedIndex: { fn: column_getPinnedIndex },
+      column_getIsPinned: { fn: column_getIsPinned },
     })
   },
 
@@ -152,6 +143,17 @@ export const columnPinningFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
+    const t = table as typeof table & {
+      getStartHeaderGroups: () => unknown
+      getCenterHeaderGroups: () => unknown
+      getEndHeaderGroups: () => unknown
+      getStartLeafColumns: () => unknown
+      getCenterLeafColumns: () => unknown
+      getEndLeafColumns: () => unknown
+    }
+    const startH = () => [t.getStartHeaderGroups()]
+    const centerH = () => [t.getCenterHeaderGroups()]
+    const endH = () => [t.getEndHeaderGroups()]
     assignTableAPIs('columnPinningFeature', table, {
       table_setColumnPinning: {
         fn: (updater) => table_setColumnPinning(table, updater),
@@ -199,95 +201,41 @@ export const columnPinningFeature: TableFeature = {
       // footer groups
       table_getStartFooterGroups: {
         fn: () => table_getStartFooterGroups(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getStartHeaderGroups',
-            table_getStartHeaderGroups,
-          ),
-        ],
+        memoDeps: startH,
       },
       table_getCenterFooterGroups: {
         fn: () => table_getCenterFooterGroups(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getCenterHeaderGroups',
-            table_getCenterHeaderGroups,
-          ),
-        ],
+        memoDeps: centerH,
       },
       table_getEndFooterGroups: {
         fn: () => table_getEndFooterGroups(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getEndHeaderGroups',
-            table_getEndHeaderGroups,
-          ),
-        ],
+        memoDeps: endH,
       },
       // flat headers
       table_getStartFlatHeaders: {
         fn: () => table_getStartFlatHeaders(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getStartHeaderGroups',
-            table_getStartHeaderGroups,
-          ),
-        ],
+        memoDeps: startH,
       },
       table_getEndFlatHeaders: {
         fn: () => table_getEndFlatHeaders(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getEndHeaderGroups',
-            table_getEndHeaderGroups,
-          ),
-        ],
+        memoDeps: endH,
       },
       table_getCenterFlatHeaders: {
         fn: () => table_getCenterFlatHeaders(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getCenterHeaderGroups',
-            table_getCenterHeaderGroups,
-          ),
-        ],
+        memoDeps: centerH,
       },
       // leaf headers
       table_getStartLeafHeaders: {
         fn: () => table_getStartLeafHeaders(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getStartHeaderGroups',
-            table_getStartHeaderGroups,
-          ),
-        ],
+        memoDeps: startH,
       },
       table_getEndLeafHeaders: {
         fn: () => table_getEndLeafHeaders(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getEndHeaderGroups',
-            table_getEndHeaderGroups,
-          ),
-        ],
+        memoDeps: endH,
       },
       table_getCenterLeafHeaders: {
         fn: () => table_getCenterLeafHeaders(table),
-        memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getCenterHeaderGroups',
-            table_getCenterHeaderGroups,
-          ),
-        ],
+        memoDeps: centerH,
       },
       // leaf columns
       table_getStartLeafColumns: {
@@ -319,33 +267,21 @@ export const columnPinningFeature: TableFeature = {
       table_getStartVisibleLeafColumns: {
         fn: () => table_getStartVisibleLeafColumns(table),
         memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getStartLeafColumns',
-            table_getStartLeafColumns,
-          ),
+          t.getStartLeafColumns(),
           table.atoms.columnVisibility?.get(),
         ],
       },
       table_getCenterVisibleLeafColumns: {
         fn: () => table_getCenterVisibleLeafColumns(table),
         memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getCenterLeafColumns',
-            table_getCenterLeafColumns,
-          ),
+          t.getCenterLeafColumns(),
           table.atoms.columnVisibility?.get(),
         ],
       },
       table_getEndVisibleLeafColumns: {
         fn: () => table_getEndVisibleLeafColumns(table),
         memoDeps: () => [
-          callMemoOrStaticFn(
-            table,
-            'getEndLeafColumns',
-            table_getEndLeafColumns,
-          ),
+          t.getEndLeafColumns(),
           table.atoms.columnVisibility?.get(),
         ],
       },

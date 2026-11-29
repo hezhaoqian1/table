@@ -110,9 +110,10 @@ export function orderByColumnPinning<
 
   const lookup = providedById ?? pinnedItems!
   const ordered: Array<TItem> = []
-  if (start) {
-    for (let i = 0; i < start.length; i++) {
-      const colId = start[i]!
+  const pushPinned = (ids: ReadonlyArray<string> | undefined) => {
+    if (!ids) return
+    for (let i = 0; i < ids.length; i++) {
+      const colId = ids[i]!
       const item = providedById
         ? hasOwn(lookup, colId)
           ? lookup[colId]
@@ -121,19 +122,10 @@ export function orderByColumnPinning<
       if (item !== undefined) ordered.push(item)
     }
   }
+  pushPinned(start)
   for (let i = 0; i < center.length; i++) {
     ordered.push(center[i]!)
   }
-  if (end) {
-    for (let i = 0; i < end.length; i++) {
-      const colId = end[i]!
-      const item = providedById
-        ? hasOwn(lookup, colId)
-          ? lookup[colId]
-          : undefined
-        : lookup[colId]
-      if (item !== undefined) ordered.push(item)
-    }
-  }
+  pushPinned(end)
   return ordered
 }

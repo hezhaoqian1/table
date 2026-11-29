@@ -45,27 +45,13 @@ export const columnFilteringFeature: TableFeature = {
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnFilteringFeature', prototype, table, {
-      column_getAutoFilterFn: {
-        fn: (column) => column_getAutoFilterFn(column),
-      },
-      column_getFilterFn: {
-        fn: (column) => column_getFilterFn(column),
-      },
-      column_getCanFilter: {
-        fn: (column) => column_getCanFilter(column),
-      },
-      column_getIsFiltered: {
-        fn: (column) => column_getIsFiltered(column),
-      },
-      column_getFilterValue: {
-        fn: (column) => column_getFilterValue(column),
-      },
-      column_getFilterIndex: {
-        fn: (column) => column_getFilterIndex(column),
-      },
-      column_setFilterValue: {
-        fn: (column, value) => column_setFilterValue(column, value),
-      },
+      column_getAutoFilterFn: { fn: column_getAutoFilterFn },
+      column_getFilterFn: { fn: column_getFilterFn },
+      column_getCanFilter: { fn: column_getCanFilter },
+      column_getIsFiltered: { fn: column_getIsFiltered },
+      column_getFilterValue: { fn: column_getFilterValue },
+      column_getFilterIndex: { fn: column_getFilterIndex },
+      column_setFilterValue: { fn: column_setFilterValue },
     })
   },
 

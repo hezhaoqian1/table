@@ -26,20 +26,14 @@ export const rowAggregationFeature: TableFeature = {
 
   assignCellPrototype: (prototype, table) => {
     assignPrototypeAPIs('rowAggregationFeature', prototype, table, {
-      cell_getIsAggregated: {
-        fn: (cell) => cell_getIsAggregated(cell),
-      },
+      cell_getIsAggregated: { fn: cell_getIsAggregated },
     })
   },
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('rowAggregationFeature', prototype, table, {
-      column_getAggregationFns: {
-        fn: (column) => column_getAggregationFns(column),
-      },
-      column_getAggregationValue: {
-        fn: (column, options) => column_getAggregationValue(column, options),
-      },
+      column_getAggregationFns: { fn: column_getAggregationFns },
+      column_getAggregationValue: { fn: column_getAggregationValue },
       column_getAutoAggregationFn: {
         fn: (column) => column_getAutoAggregationFn(column),
         memoDeps: (column) => [

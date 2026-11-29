@@ -69,30 +69,14 @@ export const rowSelectionFeature: TableFeature = {
 
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('rowSelectionFeature', prototype, table, {
-      row_toggleSelected: {
-        fn: (row, value, opts) => row_toggleSelected(row, value, opts),
-      },
-      row_getIsSelected: {
-        fn: (row) => row_getIsSelected(row),
-      },
-      row_getIsSomeSelected: {
-        fn: (row) => row_getIsSomeSelected(row),
-      },
-      row_getIsAllSubRowsSelected: {
-        fn: (row) => row_getIsAllSubRowsSelected(row),
-      },
-      row_getCanSelect: {
-        fn: (row) => row_getCanSelect(row),
-      },
-      row_getCanSelectSubRows: {
-        fn: (row) => row_getCanSelectSubRows(row),
-      },
-      row_getCanMultiSelect: {
-        fn: (row) => row_getCanMultiSelect(row),
-      },
-      row_getToggleSelectedHandler: {
-        fn: (row, opts) => row_getToggleSelectedHandler(row, opts),
-      },
+      row_toggleSelected: { fn: row_toggleSelected },
+      row_getIsSelected: { fn: row_getIsSelected },
+      row_getIsSomeSelected: { fn: row_getIsSomeSelected },
+      row_getIsAllSubRowsSelected: { fn: row_getIsAllSubRowsSelected },
+      row_getCanSelect: { fn: row_getCanSelect },
+      row_getCanSelectSubRows: { fn: row_getCanSelectSubRows },
+      row_getCanMultiSelect: { fn: row_getCanMultiSelect },
+      row_getToggleSelectedHandler: { fn: row_getToggleSelectedHandler },
     })
   },
 

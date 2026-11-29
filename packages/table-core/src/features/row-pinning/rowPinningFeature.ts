@@ -39,19 +39,10 @@ export const rowPinningFeature: TableFeature = {
 
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('rowPinningFeature', prototype, table, {
-      row_getCanPin: {
-        fn: (row) => row_getCanPin(row),
-      },
-      row_getIsPinned: {
-        fn: (row) => row_getIsPinned(row),
-      },
-      row_getPinnedIndex: {
-        fn: (row) => row_getPinnedIndex(row),
-      },
-      row_pin: {
-        fn: (row, position, includeLeafRows, includeParentRows) =>
-          row_pin(row, position, includeLeafRows, includeParentRows),
-      },
+      row_getCanPin: { fn: row_getCanPin },
+      row_getIsPinned: { fn: row_getIsPinned },
+      row_getPinnedIndex: { fn: row_getPinnedIndex },
+      row_pin: { fn: row_pin },
     })
   },
 
