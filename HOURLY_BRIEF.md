@@ -1,11 +1,11 @@
 # Milestone Brief — 1,000,000-Row Virtualized Scrolling Overhaul (`main` vs `3036e5e8`): `-98% ~ -99.7%` Scroll Heap Leak & `4.9×–13.5×` Faster Core (`2026-11-29 07:48 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.80 kB / 30 kB`（余量 `200 B`）**、`constructTable` **`5.99 kB / 6 kB`**，全仓 **71/71 Vitest `1,566/1,566` 通过（0 个 `expected fail`）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.84 kB / 30 kB`（余量 `160 B`）**、`constructTable` **`5.99 kB / 6 kB`**，全仓 **72/72 Vitest `1,570/1,570` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **100 万行滚动 8/8 检查点 `DOM Parity: OK`** + 100k 6 场景 21/21 `Parity: OK`。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-3150`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 36 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 38 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -53,12 +53,14 @@
 34. `95fd31cf` — **PR-8a (`row-expanding` + `row-pagination`, `APPROVE`)**: Honored `options.getIsRowExpanded` across `createExpandedRowModel`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, `table_getExpandedDepth`, and `createPaginatedRowModel`; fixed custom dotted/UUID & stale IDs in `table_getExpandedDepth`, empty-string `parentId` + cycle guard in `row_getIsAllParentsExpanded`, `NaN`/non-finite/overflow guards in `table_setPageIndex`/`table_setPageSize`/`table_getPageOptions`/`table_getPageCount`, and lazy `flatRows` / zero `Set` allocation on flat pages (`71/71 Vitest 1,560/1,560`, `29.75 kB / 30 kB`, `constructTable 6.00 kB / 6 kB`).
 35. `84fa30b5` — `docs(lab)`: Synced `ROADMAP.md` and `HOURLY_BRIEF.md` with landed PR-8a.
 36. `ab841966` — **PR-8b (`filterFns` + `column-resizing` + `constructTable`, `APPROVE`)**: Fixed `compareBetween` `null` endpoints (`[null, 10]`/`[10, null]`), non-array/non-iterable guards across `between*`/`inNumberRange`/`inDateRange` (parity with `createFilteredRowModel` `kind === 3`), `Symbol` guards in `toNumberSafe`/`parseNumberEndpoint`/`toDateTimestamp`; removed shared mutable `newColumnSizing` updater race in `header_getResizeHandler` (React 18/19 StrictMode & deferred controlled updaters); added `try/finally` around `syncExternal` in `constructTable.ts` (`71/71 Vitest 1,566/1,566`, `29.80 kB / 30 kB`, `constructTable 5.99 kB / 6 kB`).
+37. `f2de156a` — `docs(lab)`: Synced `ROADMAP.md` and `HOURLY_BRIEF.md` with landed PR-8b.
+38. `aa8a3a3d` — **PR-9 (TypeScript Generics, Zero `@ts-ignore`, Feature Stubs & Type-Level Regression Suite, `APPROVE`)**: Tightened `DeepKeys<T>` built-in exclusions (`Date`/`RegExp`/`Map`/`Set`/`WeakMap`/`WeakSet`/`Promise`/`ArrayBuffer`/`ArrayBufferView`/functions) with `string extends keyof T` structural guard (preventing `{ id, name, message }` & `Record<string, any>` collapse), eliminated all **15/15 `@ts-ignore`** directives in `packages/table-core/src/`, consolidated `getCellSpanIndex` into `featureStubs.ts`, and added `tests/lab/type-safety-regressions.test.ts` (**72/72 Vitest `1,570/1,570`**, `29.84 kB / 30 kB`, `constructTable 5.99 kB / 6 kB`).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **71/71 `@tanstack/table-core` Vitest files passed** — **`1,566/1,566` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b regression suites); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS.
-- **`size-limit` (minified + brotli-11, `HEAD` `ab841966`)**:
-  - `@tanstack/table-core (everything)`: **`29.80 kB / 30 kB`** (`200 B` headroom)
+- **Tests**: **72/72 `@tanstack/table-core` Vitest files passed** — **`1,570/1,570` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 regression suites); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `aa8a3a3d`)**:
+  - `@tanstack/table-core (everything)`: **`29.84 kB / 30 kB`** (`160 B` headroom)
   - `constructTable (core features only)`: **`5.99 kB / 6 kB`** (`PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
@@ -235,8 +237,7 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线，当前根包余量 `200 B`、`constructTable` `5.99 kB`）
-- **已完成**：PR-1 / PR-2 / PR-2b / PR-3a / PR-3b / PR-4 / PR-4b / PR-5 / PR-6 / PR-7a / **1M-Row Scroll Overhaul** / PR-7b / PR-8a / **PR-8b** + 100k 6 场景 & 1M 滚动真实浏览器全量同窗口 E2E 闭环（`71/71` Vitest `1,566/1,566` 全绿、`0 expected fail`）。
-- **下一轮候选（一轮一个，小步快提）**：
-  1. **第二个百万行真实场景（先单做最小复现）**：百万行表格开启 `rowPinning` 切钉（`getCenterRows()` 每次复制百万元素数组）或百万行 `getDisplayIndex()`（`table_getRowsInDisplayOrder` 全量扫描），真实 Chromium 实测前后对比；
-  2. **PR-9（TypeScript `DeepKeys` + 内部类型去 `@ts-ignore` + `featureStubs` + 类型回归套件 — `+0 B` 运行时体积！）**：收紧 `DeepKeys<T>` 排除内建对象（`RegExp`/`Map`/`Set`/`WeakMap`/`WeakSet`/TypedArrays/函数）、清理内部 `@ts-ignore` 槽位与 `expectTypeOf` 回归测试。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线，当前根包余量 `160 B`、`constructTable` `5.99 kB`）
+- **路线图 100% 完成**：PR-0 / PR-1 / PR-2 / PR-2b / PR-3a / PR-3b / PR-4 / PR-4b / PR-5 / PR-6 / PR-7a / **1M-Row Scroll Overhaul** / PR-7b / PR-8a / PR-8b / **PR-9** + 100k 6 场景 & 1M 滚动真实浏览器全量同窗口 E2E 闭环（`72/72` Vitest `1,570/1,570` 全绿、`0 expected fail`、`0` `@ts-ignore`）。
+- **下一轮聚焦第二个百万行真实用户场景（一轮一个，先只做最小复现并单独提交）**：
+  - 百万行表格交互瓶颈最小复现（如百万行开启 `rowPinning` 切钉导致 `getCenterRows()` 每次复制百万数组、或百万行 `row.getDisplayIndex()` 全量扫描），真实 Chromium 实测前后对比。
