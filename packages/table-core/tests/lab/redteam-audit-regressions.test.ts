@@ -2280,4 +2280,83 @@ describe('red-team audit regressions', () => {
       }
     }
   })
+
+  it('33. lazy _valuesCache peek stays zero-alloc, resets on throwing getter, and Date range fast path matches generic semantics', () => {
+    interface AggDateRow {
+      id: string
+      grp: string
+      num: number
+      dt: Date | number | null
+      badFirst: Date | number
+    }
+    const d1 = new Date('2022-01-10T00:00:00Z')
+    const d2 = new Date('2024-06-15T00:00:00Z')
+    const d3 = new Date('2020-03-01T00:00:00Z')
+    const badDate = new Date(Number.NaN)
+    const rows: Array<AggDateRow> = [
+      { id: 'r0', grp: 'A', num: 10, dt: d1, badFirst: badDate },
+      { id: 'r1', grp: 'A', num: 20, dt: badDate, badFirst: 5 },
+      { id: 'r2', grp: 'A', num: 30, dt: 9999999999999, badFirst: d2 },
+      { id: 'r3', grp: 'A', num: 40, dt: d2, badFirst: 2 },
+      { id: 'r4', grp: 'A', num: 50, dt: null, badFirst: 9 },
+      { id: 'r5', grp: 'A', num: 60, dt: d3, badFirst: d3 },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { id: 'grp', accessorKey: 'grp' },
+        { id: 'num', accessorKey: 'num', aggregationFn: 'sum' },
+        { id: 'dtExt', accessorKey: 'dt', aggregationFn: 'extent' },
+        { id: 'dtMin', accessorKey: 'dt', aggregationFn: 'min' },
+        { id: 'dtMax', accessorKey: 'dt', aggregationFn: 'max' },
+        { id: 'badFirst', accessorKey: 'badFirst', aggregationFn: 'extent' },
+      ],
+      getRowId: (r) => r.id,
+    })
+    table.setGrouping(['grp'])
+    const gRow = table.getGroupedRowModel().rows[0]!
+    expect(gRow.getValue('num')).toBe(210)
+    // Date-first ignores invalid Date, numbers, and null
+    expect(gRow.getValue('dtExt')).toEqual([d3, d2])
+    expect(gRow.getValue('dtMin')).toBe(d3)
+    expect(gRow.getValue('dtMax')).toBe(d2)
+    // Leading invalid Date falls back to generic loop and seeds from first valid number (5..9), ignoring Dates
+    expect(gRow.getValue('badFirst')).toEqual([2, 9])
+
+    // Cold core rows must NEVER materialize own _valuesCache after peek scans
+    const coreRows = table.getCoreRowModel().rows
+    for (let i = 0; i < coreRows.length; i++) {
+      expect(Object.hasOwn(coreRows[i]!, '_valuesCache')).toBe(false)
+    }
+
+    // Throwing own _valuesCache getter must reset peekVC so sibling rows still materialize cleanly
+    const tThrow = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'a', g: 'G', v: 10 },
+        { id: 'b', g: 'G', v: 20 },
+      ],
+      columns: [
+        { id: 'g', accessorKey: 'g' },
+        { id: 'v', accessorKey: 'v', aggregationFn: 'sum' },
+      ],
+      getRowId: (r) => r.id,
+    })
+    const throwRow = tThrow.getCoreRowModel().rows[0]!
+    const siblingRow = tThrow.getCoreRowModel().rows[1]!
+    Object.defineProperty(throwRow, '_valuesCache', {
+      configurable: true,
+      get() {
+        throw new Error('spy-boom')
+      },
+    })
+    tThrow.setGrouping(['g'])
+    expect(() => tThrow.getGroupedRowModel().rows[0]!.getValue('v')).toThrow(
+      'spy-boom',
+    )
+    // peekVC must be false now: accessing siblingRow._valuesCache must materialize an object
+    expect(typeof siblingRow._valuesCache).toBe('object')
+    expect(Object.hasOwn(siblingRow, '_valuesCache')).toBe(true)
+  })
 })

@@ -39,18 +39,12 @@ export function constructAggregationFn<
 
 type RangeValue = Date | number
 
-function isValidDate(value: unknown): value is Date {
-  return value instanceof Date && !Number.isNaN(value.getTime())
-}
-
 function getRangeKind(value: unknown): 0 | 1 | 2 {
-  if (typeof value === 'number') return 1
-  if (isValidDate(value)) return 2
-  return 0
-}
-
-function compareRangeValues(left: RangeValue, right: RangeValue) {
-  return toRangeNumber(left) - toRangeNumber(right)
+  return typeof value === 'number'
+    ? 1
+    : value instanceof Date && !Number.isNaN(value.getTime())
+      ? 2
+      : 0
 }
 
 /** Comparable representation of a range value; `Date`s compare by time. */
@@ -58,16 +52,6 @@ function toRangeNumber(value: RangeValue): number {
   return value instanceof Date ? value.getTime() : value
 }
 
-function reduceRange(
-  context: AggregationContext<any, any, unknown>,
-  mode: 0,
-  key?: string,
-): [RangeValue | undefined, RangeValue | undefined]
-function reduceRange(
-  context: AggregationContext<any, any, unknown>,
-  mode: -1 | 1,
-  key?: string,
-): RangeValue | undefined
 function reduceRange(
   context: AggregationContext<any, any, unknown>,
   mode: -1 | 0 | 1,
@@ -79,26 +63,6 @@ function reduceRange(
       rows[0]!.original as Record<string, unknown> | null | undefined
     )?.[key]
     if (typeof v0 === 'number') {
-      if (mode > 0) {
-        let m = v0
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && v < m) m = v
-        }
-        return m
-      }
-      if (mode < 0) {
-        let m = v0
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && v > m) m = v
-        }
-        return m
-      }
       let lo = v0
       let hi = v0
       for (let i = 1; i < rows.length; i++) {
@@ -110,7 +74,7 @@ function reduceRange(
           if (v > hi) hi = v
         }
       }
-      return [lo, hi]
+      return mode === 0 ? [lo, hi] : mode > 0 ? lo : hi
     }
   }
   // 0=none, 1=number, 2=date
@@ -131,9 +95,10 @@ function reduceRange(
     if (typeof value === 'number') {
       vk = 1
       vn = value
-    } else if (kind !== 1 && isValidDate(value)) {
-      vk = 2
+    } else if (kind !== 1 && value instanceof Date) {
       vn = value.getTime()
+      if (Number.isNaN(vn)) continue
+      vk = 2
     } else {
       continue
     }
@@ -142,11 +107,11 @@ function reduceRange(
       min = max = value
       minNumber = maxNumber = vn
     } else if (kind === vk) {
-      if (mode >= 0 && vn < minNumber) {
+      if (vn < minNumber) {
         min = value
         minNumber = vn
       }
-      if (mode <= 0 && vn > maxNumber) {
+      if (vn > maxNumber) {
         max = value
         maxNumber = vn
       }
@@ -155,14 +120,6 @@ function reduceRange(
   return mode === 0 ? [min, max] : mode > 0 ? min : max
 }
 
-function mergeRange(
-  subRowResults: ReadonlyArray<unknown>,
-  mode: 0,
-): [RangeValue | undefined, RangeValue | undefined]
-function mergeRange(
-  subRowResults: ReadonlyArray<unknown>,
-  mode: -1 | 1,
-): RangeValue | undefined
 function mergeRange(
   subRowResults: ReadonlyArray<unknown>,
   mode: -1 | 0 | 1,
@@ -187,15 +144,31 @@ function mergeRange(
       lo = a as RangeValue
       hi = b as RangeValue
     } else {
-      if (mode >= 0 && compareRangeValues(a as RangeValue, lo) < 0) {
+      if (toRangeNumber(a as RangeValue) < toRangeNumber(lo)) {
         lo = a as RangeValue
       }
-      if (mode <= 0 && compareRangeValues(b as RangeValue, hi!) > 0) {
+      if (toRangeNumber(b as RangeValue) > toRangeNumber(hi!)) {
         hi = b as RangeValue
       }
     }
   }
   return mode === 0 ? [lo, hi] : mode > 0 ? lo : hi
+}
+
+/* @__NO_SIDE_EFFECTS__ */
+function makeRangeAggFn<TResult>(
+  mode: -1 | 0 | 1,
+): AggregationFnDef<any, any, unknown, TResult> {
+  return tagAggFn<AggregationFnDef<any, any, unknown, TResult>>(
+    {
+      aggregate: (
+        context: AggregationContext<any, any, unknown>,
+        key?: string,
+      ) => reduceRange(context, mode, key) as TResult,
+      merge: ({ subRowResults }) => mergeRange(subRowResults, mode) as TResult,
+    },
+    0,
+  )
 }
 
 function mergeSum(subRowResults: ReadonlyArray<unknown>): number {
@@ -222,8 +195,10 @@ function collectUnique(
  * Sums numeric selected-row values. Non-number values contribute zero. As in
  * the previous API, `NaN` is a number and therefore propagates through the sum.
  */
-export const aggregationFn_sum = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<any, any, unknown, number>({
+export const aggregationFn_sum = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, number>
+>(
+  {
     aggregate: (
       context: AggregationContext<any, any, unknown>,
       key?: string,
@@ -242,7 +217,7 @@ export const aggregationFn_sum = /* @__PURE__ */ tagAggFn(
       return sum
     },
     merge: ({ subRowResults }) => mergeSum(subRowResults),
-  }),
+  },
   0,
 )
 
@@ -250,68 +225,35 @@ export const aggregationFn_sum = /* @__PURE__ */ tagAggFn(
  * Finds the minimum numeric or Date value from the selected rows. Invalid value
  * types are ignored; `NaN` preserves the legacy numeric seeding behavior.
  */
-export const aggregationFn_min = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<
-    any,
-    any,
-    unknown,
-    RangeValue | undefined
-  >({
-    aggregate: (context: AggregationContext<any, any, unknown>, key?: string) =>
-      reduceRange(context, 1, key),
-    merge: ({ subRowResults }) => mergeRange(subRowResults, 1),
-  }),
-  0,
-)
+export const aggregationFn_min = /* @__PURE__ */ makeRangeAggFn<
+  RangeValue | undefined
+>(1)
 
 /**
  * Finds the maximum numeric or Date value from the selected rows. Invalid value
  * types are ignored; `NaN` preserves the legacy numeric seeding behavior.
  */
-export const aggregationFn_max = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<
-    any,
-    any,
-    unknown,
-    RangeValue | undefined
-  >({
-    aggregate: (context: AggregationContext<any, any, unknown>, key?: string) =>
-      reduceRange(context, -1, key),
-    merge: ({ subRowResults }) => mergeRange(subRowResults, -1),
-  }),
-  0,
-)
+export const aggregationFn_max = /* @__PURE__ */ makeRangeAggFn<
+  RangeValue | undefined
+>(-1)
 
 /**
  * Finds the minimum and maximum numeric or Date values from the selected rows.
  * Empty inputs return
  * `[undefined, undefined]`, preserving the previous built-in result shape.
  */
-export const aggregationFn_extent = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<
-    any,
-    any,
-    unknown,
-    [RangeValue | undefined, RangeValue | undefined]
-  >({
-    aggregate: (context: AggregationContext<any, any, unknown>, key?: string) =>
-      reduceRange(context, 0, key),
-    merge: ({ subRowResults }) => mergeRange(subRowResults, 0),
-  }),
-  0,
-)
+export const aggregationFn_extent = /* @__PURE__ */ makeRangeAggFn<
+  [RangeValue | undefined, RangeValue | undefined]
+>(0)
 
 /**
  * Averages number and number-like row values. Nullish and non-numeric values
  * are ignored; other values retain the legacy unary-plus coercion behavior.
  */
-export const aggregationFn_mean = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<
-    any,
-    any,
-    unknown,
-    number | undefined
-  >({
+export const aggregationFn_mean = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, number | undefined>
+>(
+  {
     aggregate: (context) => {
       const rows = context.rows
       let count = 0
@@ -325,7 +267,7 @@ export const aggregationFn_mean = /* @__PURE__ */ tagAggFn(
       }
       return count ? sum / count : undefined
     },
-  }),
+  },
   1,
 )
 
@@ -365,13 +307,10 @@ function quickselect(arr: Float64Array, right: number, k: number): void {
  * ignored, matching the `sum`/`min`/`max`/`mean` aggregations. Returns
  * `undefined` when no numeric values remain.
  */
-export const aggregationFn_median = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<
-    any,
-    any,
-    unknown,
-    number | undefined
-  >({
+export const aggregationFn_median = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, number | undefined>
+>(
+  {
     aggregate: (
       context: AggregationContext<any, any, unknown>,
       key?: string,
@@ -402,59 +341,64 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn(
       }
       return (maxLeft + values[mid]!) / 2
     },
-  }),
+  },
   0,
 )
 
 /** Collects distinct row values using JavaScript `Set` semantics. */
-export const aggregationFn_unique = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<
-    any,
-    any,
-    unknown,
-    Array<unknown>
-  >({
+export const aggregationFn_unique = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, Array<unknown>>
+>(
+  {
     aggregate: (context) => Array.from(collectUnique(context)),
-  }),
+  },
   4,
 )
 
 /** Counts distinct row values using JavaScript `Set` semantics. */
-export const aggregationFn_uniqueCount = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<any, any, unknown, number>({
+export const aggregationFn_uniqueCount = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, number>
+>(
+  {
     aggregate: (context) => collectUnique(context).size,
-  }),
+  },
   2,
 )
 
 /** Counts rows, independently of the column's values. */
-export const aggregationFn_count = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<any, any, unknown, number>({
+export const aggregationFn_count = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, number>
+>(
+  {
     aggregate: ({ rows }) => rows.length,
     merge: ({ subRowResults }) => mergeSum(subRowResults),
-  }),
+  },
   3,
 )
 
 /** Returns the first row's value, including a nullish value. */
-export const aggregationFn_first = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<any, any, unknown, unknown>({
+export const aggregationFn_first = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, unknown>
+>(
+  {
     aggregate: (context) =>
       context.rows[0] ? context.getValue(context.rows[0]) : undefined,
     merge: ({ subRowResults }) => subRowResults[0],
-  }),
+  },
   3,
 )
 
 /** Returns the last row's value, including a nullish value. */
-export const aggregationFn_last = /* @__PURE__ */ tagAggFn(
-  /* @__PURE__ */ constructAggregationFn<any, any, unknown, unknown>({
+export const aggregationFn_last = /* @__PURE__ */ tagAggFn<
+  AggregationFnDef<any, any, unknown, unknown>
+>(
+  {
     aggregate: (context) => {
       const row = context.rows[context.rows.length - 1]
       return row ? context.getValue(row) : undefined
     },
     merge: ({ subRowResults }) => subRowResults[subRowResults.length - 1],
-  }),
+  },
   3,
 )
 

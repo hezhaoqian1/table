@@ -180,6 +180,14 @@ export function readRowGroupingValue<
   return value
 }
 
+let peekVC = false
+
+export function setPeekValuesCache(v: boolean): boolean {
+  const prev = peekVC
+  peekVC = v
+  return prev
+}
+
 function defineOwnProp<T>(obj: object, key: string, value: T): void {
   Object.defineProperty(obj, key, {
     configurable: true,
@@ -194,11 +202,13 @@ export function defineLazyProp<T>(
   key: string,
   compute: () => T,
   onSet?: () => void,
+  peekable?: boolean,
 ): void {
   Object.defineProperty(target, key, {
     configurable: true,
     enumerable: true,
     get(this: object) {
+      if (peekable && peekVC) return undefined as T
       const value = compute()
       defineOwnProp(this, key, value)
       return value
@@ -374,15 +384,18 @@ export function getOwnValuesCache(
     : undefined
 }
 
-export function isRowValuesCacheValid<
+export function getValidValuesCache<
   TFeatures extends TableFeatures,
   TData extends RowData,
->(row: Row<TFeatures, TData>, columnsVersion: number): boolean {
+>(
+  row: Row<TFeatures, TData>,
+  columnsVersion: number,
+): Record<string, unknown> | undefined {
   const vc = getOwnValuesCache(row)
-  if (!vc) return false
+  if (!vc) return undefined
   const ver = (row as unknown as { _valuesCacheVersion?: number })
     ._valuesCacheVersion
-  return ver === columnsVersion || ver === undefined
+  return ver === columnsVersion || ver === undefined ? vc : undefined
 }
 
 export const ROW_CELL_CACHE_GEN_CAP = 2048
@@ -530,13 +543,8 @@ export function readRowPlainOrCachedValue<
     protoGetValue !== undefined &&
     row.getValue === protoGetValue
   ) {
-    const vc = getOwnValuesCache(row)
-    if (
-      vc &&
-      (row._valuesCacheVersion === columnsVersion ||
-        row._valuesCacheVersion === undefined) &&
-      hasOwn(vc, colId)
-    ) {
+    const vc = getValidValuesCache(row, columnsVersion)
+    if (vc && hasOwn(vc, colId)) {
       return vc[colId]
     }
     return (row.original as Record<string, unknown> | null | undefined)?.[

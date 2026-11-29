@@ -27,7 +27,7 @@ export function getRowPrototype<
     'assignRowPrototype',
     (proto) => {
       defineLazyProp(proto, '_uniqueValuesCache', makeObjectMap)
-      defineLazyProp(proto, '_valuesCache', makeObjectMap)
+      defineLazyProp(proto, '_valuesCache', makeObjectMap, undefined, true)
     },
   )
 }

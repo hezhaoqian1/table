@@ -10,12 +10,11 @@ import {
   createRevisionedRowModelMemo,
   defineLazyProp,
   getGroupedRowRawRows,
-  getOwnValuesCache,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
   getTableFlatRowFilters,
-  isRowValuesCacheValid,
+  getValidValuesCache,
   isStockFlatRowModel,
   markGroupedGetValue,
   readRowGroupingValue,
@@ -147,12 +146,7 @@ function _createGroupedRowModel<
       Partial<Row_ColumnGrouping>
     const isPlainRow =
       protoGetValue !== undefined && row.getValue === protoGetValue
-    const vc =
-      isPlainRow &&
-      hasOwn(row, '_valuesCache') &&
-      isRowValuesCacheValid(row, columnsVersion)
-        ? getOwnValuesCache(row)
-        : undefined
+    const vc = isPlainRow ? getValidValuesCache(row, columnsVersion) : undefined
     const orig = isPlainRow
       ? (row.original as Record<string, unknown> | null | undefined)
       : undefined
@@ -327,23 +321,20 @@ function _createGroupedRowModel<
         // their inherited grouping values. Columns grouped at deeper
         // levels are still eligible for aggregation here.
         if (groupingIndex !== -1 && groupingIndex <= depth) {
-          const thisValid = isRowValuesCacheValid(this, curColsVer)
-          const thisVc = thisValid ? getOwnValuesCache(this) : undefined
+          const thisVc = getValidValuesCache(this, curColsVer)
           if (thisVc && hasOwn(thisVc, colId)) {
             return thisVc[colId]
           }
 
           const origVc =
-            this !== row && isRowValuesCacheValid(row, curColsVer)
-              ? getOwnValuesCache(row)
-              : undefined
+            this !== row ? getValidValuesCache(row, curColsVer) : undefined
           if (origVc && hasOwn(origVc, colId)) {
             return origVc[colId]
           }
 
           if (groupedRows[0]) {
             const val = groupedRows[0].getValue(colId) ?? undefined
-            if (!thisValid || (this !== row && thisVc === origVc)) {
+            if (!thisVc || (this !== row && thisVc === origVc)) {
               this._valuesCache = thisVc
                 ? Object.assign(makeObjectMap(), origVc)
                 : makeObjectMap()
@@ -358,11 +349,11 @@ function _createGroupedRowModel<
 
         const aggHost = this as unknown as {
           _aggregationValuesCache?: Record<string, unknown>
-          _aggregationValuesCacheVersion?: number
+          _agcv?: number
         }
         if (
-          aggHost._aggregationValuesCacheVersion !== undefined &&
-          aggHost._aggregationValuesCacheVersion !== curColsVer
+          aggHost._agcv !== undefined &&
+          aggHost._agcv !== curColsVer
         ) {
           aggHost._aggregationValuesCache = undefined
         }
@@ -373,17 +364,16 @@ function _createGroupedRowModel<
 
         if (this !== row) {
           const orig = row as unknown as typeof aggHost
+          const origCache = orig._aggregationValuesCache
           if (
-            orig._aggregationValuesCache &&
-            (orig._aggregationValuesCacheVersion === undefined ||
-              orig._aggregationValuesCacheVersion === curColsVer) &&
-            hasOwn(orig._aggregationValuesCache, colId)
+            origCache &&
+            (orig._agcv === undefined || orig._agcv === curColsVer) &&
+            hasOwn(origCache, colId)
           ) {
-            const val = orig._aggregationValuesCache[colId]
-            aggHost._aggregationValuesCacheVersion = curColsVer
+            aggHost._agcv = curColsVer
             return ((aggHost._aggregationValuesCache ??= makeObjectMap())[
               colId
-            ] = val)
+            ] = origCache[colId])
           }
         }
 
@@ -400,7 +390,7 @@ function _createGroupedRowModel<
         }
 
         const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
-        aggHost._aggregationValuesCacheVersion = curColsVer
+        aggHost._agcv = curColsVer
         const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
         cache[colId] = aggregate({
           subRows: rawRows ? undefined : row.subRows,
