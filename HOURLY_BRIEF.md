@@ -1,6 +1,6 @@
-# Milestone Brief — Red-Team Quality Audit Pass 4 + O(N×K) Tree-Selection Fix (`969×`) + Lazy Filter Parity (`2026-11-30 02:54 +08:00`)
+# Milestone Brief — Red-Team Quality Audit Pass 4 + Full 6-Scenario 100k Real Chrome Pass (`2026-11-30 03:12 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`30.00 kB / 30 kB`**（精确 `29,997 B`，PASS）、`constructTable` **`5.96 kB / 6 kB`**（`40 B` 余量）、`filterFn_includesString` **`232 B / 300 B`**、`sortFn_text` **`247 B / 300 B`**（`-2 B`）、`aggregationFn_sum` **`223 B / 300 B`**，全仓 **73/73 Vitest `1,605/1,605` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**。本轮暂停新优化、启动两路只读质量严审（缓存失效/语义一致性 + 排序稳定性/非 ASCII/相对 `main` 回归）与全量 10k/100k `HEAD` vs `main` 回归排查，确认 **非 ASCII / Unicode 与排序稳定性均 100% 干净**，同时抓出并按 TDD（先补失败复现测试 30 & 31 再修）根治了 5 项真实 P0/P1 问题（`dd9e2232` + `94b42d46`，`table-core-reviewer` **APPROVE**）：① P0 回归 `isSubRowSelected` 在大选择集上每行触发 `for..in` 枚举，**`tree_selection_subrows` 10k `6,289.46 → 6.49 ms`（`969×`，比 `main` `22.39 ms` 快 `3.45×`）、100k 卡死 `>180 s → 110.90 ms`（比 `main` `173.25 ms` 快 `1.56×`）**；② P0/P1 分组叶子克隆与 `canFuseFlat` 子行回退克隆不再丢失惰性 bitset `row.columnFilters`；③ P1 自定义 `filterFn`/`globalFilterFn` 恢复同步可见前置 `row.columnFilters`；④ P1 `getPlainAccessorKey` 补齐重复列 ID last-wins 与自定义 `table.getColumn` 守卫；⑤ P1 收紧 `canHoistOrig` 避免 `accessorFn` 过滤每行空跑 `hasOwn`。在 `94b42d46` 上复跑真实 Chrome（`selection,grouping,colFilterFacet`，`DOM Parity: OK` 100%；期间宿主机 66% CPU 负载锁定 1.9 GHz 基频），下一轮将恢复已暂存的多列 LSD 基数 + `<prefix><int>` 排序 WIP 继续压当前最差 100k Chrome 场景 **Header Sorting**（`sort_multi_3col_total` `173.60 ms`、`sort_name_cold_asc` `148.80 ms`）。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`30.00 kB / 30 kB`**（精确 `29,997 B`，PASS）、`constructTable` **`5.96 kB / 6 kB`**（`40 B` 余量）、`filterFn_includesString` **`232 B / 300 B`**、`sortFn_text` **`247 B / 300 B`**（`-2 B`）、`aggregationFn_sum` **`223 B / 300 B`**，全仓 **73/73 Vitest `1,605/1,605` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**。质量严审 Pass 4（`dd9e2232` + `94b42d46`，`table-core-reviewer` **APPROVE**）根治了 5 项 P0/P1 真问题并补齐测试 30 & 31（`tree_selection_subrows` 10k **`6,289.46 → 6.49 ms` `969×`**、100k **卡死 `>180 s → 110.90 ms`**，分组/回退克隆惰性 `columnFilters` 保真、自定义 `filterFn` 同步 `columnFilters`、重复列 ID & 自定义 `table.getColumn` 守卫）。最新在干净 `94b42d46` 上跑完 **6 大 100k 真实 Chrome 场景全量复测（21/21 `DOM Parity: OK`）**（即使在宿主机 90% CPU 负载、锁定 1.9 GHz 基频条件下，全线 TableCore 仍比 `main` 快 **`2.11×–746×`**）：`search_auto` **`9.12×` Paint / `15.72×` Core**（`2,658 → 291.6 ms`）、`col_filter_self_edit` **`6.58×` Paint / `11.91×` Core**（最差按键 Core `12.30 ms`、`16.09×`）、`selection_deselect_all_100k` **`9.29×` Paint / `746×` Core**（`0.10 ms`）、`group_3level_enable` **`3.34×` Paint / `3.56×` Core**；全盘最差场景明确为 **Header Sorting**（`sort_multi_3col_total` **`328.30 ms`** / Core `280.20 ms`，`sort_name_cold_asc` **`236.70 ms`**，`sort_name_warm_desc` **`226.90 ms`**）。下一轮将恢复已暂存的多列 LSD 基数 + `<prefix><int>` 排序 WIP 攻坚排序。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-6208`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
@@ -103,7 +103,7 @@
 - **Quality Audit Pass 4 (`2026-11-30 01:45–02:54`, 2 parallel read-only auditors `7d9fa46a` + `d7731c3a` + full 10k/100k `HEAD` vs `main` bench + real Chrome parity check on `94b42d46`)**:
   - **Non-ASCII / Unicode parity vs `main`**: 100% clean (zero ASCII-only shortcuts; standard `toLowerCase()` & UTF-16 semantics across sort/filter/global search).
   - **Sorting stability (`06ae019d` + `6a73212d`)**: 100% clean (strict equivalence-class ranks, stable LSD radix, monotonic `row.index` & `subRows` bailout).
-  - **Real Chrome post-fix verification (`94b42d46`, `--only=selection,grouping,colFilterFacet`, 100% `DOM Parity: OK`)**: `selection_select_all_100k` `43.70 ms` (`Core 33.80 ms`), `selection_deselect_all_100k` `13.70 ms` (`Core 0.20 ms`), `col_filter_facet_enable` `40.20 ms` (`Core 19.20 ms`), `col_filter_self_edit_typing_total` `73.70 ms` (`Core 41.70 ms`, worst key `33.80 ms` / `Core 12.70 ms`), `group_3level_enable` `162.10 ms` *(note: host machine was under 66% CPU load locked at 1.9 GHz base clock without Turbo during this pass; `React+Virt`/`BrowserPaint` scaled proportionally by ~2.5×; zero code regression confirmed via `getPlainAccessorKey` & 10k scaling parity)*.
+  - **Real Chrome full 6-scenario verification (`94b42d46`, `2026-11-30 03:11 +08:00`, 21/21 `DOM Parity: OK`, host 90% CPU @ 1.9 GHz base clock)**: see Section 4.B below (`search_auto 9.12×`, `col_filter_self_edit 6.58×`, `selection_deselect_all 9.29× / 746× Core`, `group_3level_enable 3.34×`, `sort_multi_3col_total 3.66×`).
 - **`size-limit` (minified + brotli-11, `HEAD` `94b42d46`)**:
   - `@tanstack/table-core (everything)`: **`30.00 kB / 30 kB`** (exact `29,997 B`, `3 B` headroom, `PASS`)
   - `constructTable (core features only)`: **`5.96 kB / 6 kB`** (`40 B` headroom, `PASS`)
@@ -267,6 +267,31 @@ _Below: 100k 6-scenario interactive suite (Production Vite 8 + React 19 + `@tans
 
 _\*Transparency note: Run 3 of `col_filter_self_edit_typing` hit one isolated Chromium major-GC pause (`rawPaintMs: [131.3, 136.0, 1303.7]`, worst key `[51.0, 46.3, 1062.3]`); median stays crisp at `136.0 ms` total (`51.0 ms` worst key). Meanwhile `sort_name_cold_asc` p95 dropped `11.34×` (`2,126.8 -> 187.6 ms`) and `selection_select_all_100k` p95 dropped `21.49×` (`507.1 -> 23.6 ms`)._
 
+### B. Latest Full 6-Scenario Real Chromium E2E (`main` `6d48b56f` vs `ai-lab` `94b42d46`, 2026-11-30 03:11 +08:00 — 21/21 `Parity: OK`)
+
+_Measured on clean `94b42d46` (`100,000` rows, seed `20260401`, 1 warmup + 3 measured runs, viewport `1400×900`, **21/21 `DOM Parity: OK`**; saved JSON: `scratch/e2e-94b42d46-full.json`). Host telemetry during run: **90% CPU load locked at 1.9 GHz base clock** (no Turbo boost, vs quiet-Turbo `7e0399d8` where `group_3level_enable` measured `77.90 ms` Paint / `68.50 ms` Core). Even under 1.9 GHz throttling, every single TableCore metric beats `main` (`results-main.json`) by `2.11×–746×`:_
+
+| Scenario | Metric (`100,000` rows) | `main` p50 Paint | `94b42d46` p50 Paint _(p95)_ | Paint Speedup | Core (`main -> 94b42d46`) | Core Speedup | Split: Core / React+Virt / Paint |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Search (Auto)** | `search_auto_10char_total` (`"alice chen"`) | 2,658.30 ms | **291.60 ms** _(310.20)_ | **9.12×** | `2,582.30 -> 164.30 ms` | **15.72×** | `164.30 / 52.90 / 87.10 ms` |
+| **Search (Auto)** | `search_auto_worst_key` (`"al"`) | 590.40 ms | **80.10 ms** _(83.80)_ | **7.37×** | `584.00 -> 57.60 ms` | **10.14×** | `57.60 / 8.60 / 17.60 ms` |
+| **Search (Explicit)** | `search_explicit_10char_total` (`"alice chen"`) | 1,389.80 ms | **284.60 ms** _(286.10)_ | **4.88×** | `1,289.60 -> 149.00 ms` | **8.66×** | `149.00 / 53.30 / 69.00 ms` |
+| **Search (Explicit)** | `search_explicit_worst_key` (`"al"`) | 212.10 ms | **79.50 ms** _(90.80)_ | **2.67×** | `189.10 -> 59.50 ms` | **3.18×** | `59.50 / 7.80 / 12.50 ms` |
+| **Header Sort** | `sort_name_cold_asc` | 657.90 ms | **236.70 ms** _(275.30)_ | **2.78×** | `632.60 -> 218.00 ms` | **2.90×** | `218.00 / 6.50 / 12.30 ms` |
+| **Header Sort** | `sort_name_warm_desc` | 621.90 ms | **226.90 ms** _(236.70)_ | **2.74×** | `599.30 -> 202.70 ms` | **2.96×** | `202.70 / 8.20 / 15.40 ms` |
+| **Header Sort** | `sort_multi_step1_dept` | 188.90 ms | **38.90 ms** _(47.70)_ | **4.86×** | `169.40 -> 21.20 ms` | **7.99×** | `21.20 / 6.30 / 13.30 ms` |
+| **Header Sort** | `sort_multi_step2_salary` | 519.50 ms | **140.20 ms** _(170.20)_ | **3.71×** | `505.70 -> 116.80 ms` | **4.33×** | `116.80 / 7.30 / 15.90 ms` |
+| **Header Sort** | `sort_multi_step3_name` | 493.40 ms | **143.90 ms** _(148.60)_ | **3.43×** | `487.80 -> 136.30 ms` | **3.58×** | `136.30 / 3.70 / 3.80 ms` |
+| **Header Sort** | `sort_multi_3col_total` (`dept+salary+name`) | 1,201.80 ms | **328.30 ms** _(352.70)_ | **3.66×** | `1,162.90 -> 280.20 ms` | **4.15×** | `280.20 / 16.40 / 32.90 ms` |
+| **Header Sort** | `sort_datetime_cold` | 344.90 ms | **102.00 ms** _(127.60)_ | **3.38×** | `332.40 -> 80.10 ms` | **4.15×** | `80.10 / 6.70 / 15.60 ms` |
+| **3-Level Group** | `group_3level_enable` | 542.20 ms | **162.50 ms** _(168.10)_ | **3.34×** | `527.70 -> 148.20 ms` | **3.56×** | `148.20 / 8.00 / 6.30 ms` |
+| **3-Level Group** | Expand L0 / L1 / L2 / Collapse L0 | 27.7 / 16.3 / 17.7 / 12.5 ms | **14.2 / 19.7 / 17.3 / 11.3 ms** | **1.95×** L0 | `15.3 -> 2.3 ms` L0 (`6.65×`) | **2.11–6.65×** | Core `0.10–2.30 ms` |
+| **Bulk Selection** | `selection_select_all_100k` | 123.20 ms | **46.50 ms** _(51.80)_ | **2.65×** | `114.60 -> 37.00 ms` | **3.10×** | `37.00 / 4.80 / 3.70 ms` |
+| **Bulk Selection** | `selection_deselect_all_100k` | 79.90 ms | **8.60 ms** _(13.40)_ | **9.29×** | `74.60 -> 0.10 ms` | **746.00×** | `0.10 / 2.80 / 5.80 ms` |
+| **Col Filter + Facet** | `col_filter_facet_enable` | 292.20 ms | **45.90 ms** _(167.00)_ | **6.37×** | `267.10 -> 20.30 ms` | **13.16×** | `20.30 / 12.10 / 13.50 ms` |
+| **Col Filter + Facet** | `col_filter_self_edit_typing_total` (`"eng"`) | 529.40 ms | **80.40 ms** _(235.60)_ | **6.58×** | `496.70 -> 41.70 ms` | **11.91×** | `41.70 / 15.30 / 17.40 ms` |
+| **Col Filter + Facet** | `col_filter_self_edit_typing_worst_key` | 204.90 ms | **38.20 ms** _(111.60)_ | **5.36×** | `197.90 -> 12.30 ms` | **16.09×** | `12.30 / 7.10 / 10.90 ms` |
+
 ## 5. 30 kB 包体归因与按需加载拆分选项（实测 Brotli-11，2026-11-28 21:58 +08:00）
 
 ### 核心事实：真实按需导入早已远低于 30 kB，卡在 30 kB 的是全量根入口（含 `stockFeatures`）
@@ -368,10 +393,10 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.99 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）
-- **路线图 & 独立审计 P0/P1 & 五个百万行真实浏览器场景 + 自定义 `getRowId` + 编译单态过滤 + 单态 3 级聚合全部落地**：
-  - PR-0..PR-9 + 红队质量加固 Passes 1–3 + 独立审计 P0 #4.1 / #4.2 + P1 #4.4 + 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ `07f1867a`（自定义 `getRowId` 懒位图）+ `7380ccb1` + `df1fe278`（编译单态列过滤 + 扁平位图分面）+ `7e0399d8`（单态纯键聚合 `group_3level_enable 191.1 → 77.9 ms` `2.45×`）全部合入；
-  - 全仓 **73/73 Vitest `1,603/1,603` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全过（`29.99 kB / 30 kB`，精确 `29,995 B`；`constructTable 5.92 kB / 6 kB`；`aggregationFn_sum 223 B / 300 B`）。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `30.00 kB / 30 kB` 精确 `29,997 B`、`constructTable 5.96 kB / 6 kB`）
+- **路线图 & 红队质量严审 Passes 1–4 & 五个百万行真实浏览器场景全部落地**：
+  - PR-0..PR-9 + 红队质量加固 Passes 1–4（含 `dd9e2232` + `94b42d46` 根治 `tree_selection_subrows` O(N×K) 退化 `969×` 与惰性 bitset 克隆/自定义过滤/重复列 ID 语义一致性）+ 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ 100k 6 场景全量真实 Chrome 复测（21/21 `DOM Parity: OK`）全部合入；
+  - 全仓 **73/73 Vitest `1,605/1,605` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全 5 项通过（`29,997 B / 30,000 B`、`constructTable 5.96 kB / 6 kB`、`filterFn_includesString 232 B`、`sortFn_text 247 B`、`aggregationFn_sum 223 B`）。
 - **当前推进方向（紧盯真实 Chrome 最差场景）**：
-  1. **新的 #1 最差 100k 真实 Chrome 场景 — Header Sorting**（`sort_multi_3col_total` **`173.60 ms`** / Core `148.60 ms`，`sort_name_cold_asc` **`148.80 ms`**，`sort_name_warm_desc` **`132.30 ms`**）：正在剖析同列 `asc↔desc` 稳定 O(N) 翻转、多列增量并列组细分、高基数 `alphanumeric` 排序路径及 `row-sorting` 内部无损体积回收。
+  1. **#1 最差 100k 真实 Chrome 场景 — Header Sorting**（`sort_multi_3col_total` **`328.30 ms`** / Core `280.20 ms`，`sort_name_cold_asc` **`236.70 ms`**，`sort_name_warm_desc` **`226.90 ms`**；此前无降频基线 `173.60 / 148.80 / 132.30 ms`）：恢复已暂存的多列 LSD 基数 + `<prefix><int>` 懒分裂排序 WIP（前期实测已把 `sort_name_warm_desc` Core 压快 `4.19×`、`sort_multi_step2_salary` Core 压快 `3.61×`），配合已梳理的剩余 Brotli-11 无损去重项压回 `<= 30,000 B` 并补齐回归测试后提交。
   2. 待本机刷新 GitHub token 后推送 `ai-lab/table-core-perf` 增量提交至个人 fork（严禁推送上游或触碰 `main`）。
