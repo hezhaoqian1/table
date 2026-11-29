@@ -1,4 +1,5 @@
 import { cloneState, isFunction, setStateSlice } from '../../utils'
+import { isStockFlatRowModel } from '../../core/internalCache'
 import { sortFn_basic } from './sortFns'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -95,6 +96,15 @@ export function table_autoResetSorting<
 
 // Column Utils
 
+function getAutoSampleRows<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData,
+>(column: Column_Internal<TFeatures, TData, TValue>) {
+  const rowModel = column.table.getFilteredRowModel()
+  return isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows
+}
+
 /**
  * Chooses a built-in sorting function from sampled filtered row values.
  *
@@ -115,12 +125,12 @@ export function column_getAutoSortFn<
   const sortFns: Record<string, SortFn<TFeatures, TData>> | undefined =
     column.table._rowModelFns.sortFns
 
-  const firstRows = column.table.getFilteredRowModel().flatRows.slice(0, 10)
+  const firstRows = getAutoSampleRows(column)
 
   let sortFnName: string | undefined
   let isString = false
 
-  for (let i = 0; i < firstRows.length; i++) {
+  for (let i = 0; i < firstRows.length && i < 10; i++) {
     const value = firstRows[i]!.getValue(column.id)
 
     if (Object.prototype.toString.call(value) === '[object Date]') {
@@ -185,9 +195,9 @@ export function column_getAutoSortDir<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  const firstRows = column.table.getFilteredRowModel().flatRows.slice(0, 10)
+  const firstRows = getAutoSampleRows(column)
 
-  for (let i = 0; i < firstRows.length; i++) {
+  for (let i = 0; i < firstRows.length && i < 10; i++) {
     const value = firstRows[i]!.getValue(column.id)
 
     if (value == null) {
@@ -268,89 +278,34 @@ export function column_toggleSorting<
   const hasManualValue = typeof desc !== 'undefined'
 
   table_setSorting(column.table, (old) => {
-    // Find any existing sorting for this column
-    const existingIndex = old.findIndex((d) => d.id === column.id)
-    const existingSorting =
-      existingIndex === -1 ? undefined : old[existingIndex]
-
-    let newSorting: SortingState = []
-
-    // What should we do with this sort action?
-    let sortAction: 'add' | 'remove' | 'toggle' | 'replace'
     const nextDesc = hasManualValue ? desc : nextSortingOrder === 'desc'
-
     const isMultiMode = !!(
       old.length &&
       column_getCanMultiSort(column) &&
       multi
     )
 
-    // Multi-mode
+    if (old.some((d) => d.id === column.id)) {
+      if (!hasManualValue && !nextSortingOrder) {
+        return isMultiMode ? old.filter((d) => d.id !== column.id) : []
+      }
+      return isMultiMode
+        ? old.map((d) => (d.id === column.id ? { ...d, desc: nextDesc } : d))
+        : [{ id: column.id, desc: nextDesc }]
+    }
+
     if (isMultiMode) {
-      if (existingSorting) {
-        sortAction = 'toggle'
-      } else {
-        sortAction = 'add'
-      }
-    } else {
-      if (existingSorting) {
-        sortAction = 'toggle'
-      } else {
-        sortAction = 'replace'
-      }
-    }
-
-    // Handle toggle states that will remove the sorting
-    if (sortAction === 'toggle') {
-      // If we are "actually" toggling (not a manual set value), should we remove the sorting?
-      if (!hasManualValue) {
-        // Is our intention to remove?
-        if (!nextSortingOrder) {
-          sortAction = 'remove'
-        }
-      }
-    }
-
-    if (sortAction === 'add') {
-      newSorting = [
-        ...old,
-        {
-          id: column.id,
-          desc: nextDesc,
-        },
-      ]
-      // Take latest n columns
-      newSorting.splice(
+      const next = [...old, { id: column.id, desc: nextDesc }]
+      next.splice(
         0,
-        newSorting.length -
+        next.length -
           (column.table.options.maxMultiSortColCount ??
             Number.MAX_SAFE_INTEGER),
       )
-    } else if (sortAction === 'toggle') {
-      // This flips (or sets) the
-      newSorting = isMultiMode
-        ? old.map((d) => {
-            if (d.id === column.id) {
-              return {
-                ...d,
-                desc: nextDesc,
-              }
-            }
-            return d
-          })
-        : [{ id: column.id, desc: nextDesc }]
-    } else if (sortAction === 'remove') {
-      newSorting = isMultiMode ? old.filter((d) => d.id !== column.id) : []
-    } else {
-      newSorting = [
-        {
-          id: column.id,
-          desc: nextDesc,
-        },
-      ]
+      return next
     }
 
-    return newSorting
+    return [{ id: column.id, desc: nextDesc }]
   })
 }
 

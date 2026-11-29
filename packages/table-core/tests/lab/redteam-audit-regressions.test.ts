@@ -1036,4 +1036,49 @@ describe('red-team audit regressions', () => {
     }))
     expect(filterTable.getIsAllRowsSelected()).toBe(true)
   })
+
+  it('21. column auto-sort resolution & toggleSorting keep coreRowModel.flatRows/rowsById lazy', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(20),
+      columns,
+    })
+
+    const core = table.getCoreRowModel()
+    const isFlatLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get ===
+      'function'
+    const isByIdLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get ===
+      'function'
+
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    const scoreCol = table.getColumn('score')!
+    const groupCol = table.getColumn('groupA')!
+    expect(scoreCol.getAutoSortDir()).toBe('desc')
+    expect(groupCol.getAutoSortDir()).toBe('asc')
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    // Full toggleSorting -> sortedRowModel -> flip -> clear must keep core lazy
+    scoreCol.toggleSorting()
+    expect(table.getSortedRowModel().rows).toHaveLength(20)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    scoreCol.toggleSorting()
+    expect(table.getSortedRowModel().rows).toHaveLength(20)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+
+    table.resetSorting(true)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+  })
 })
