@@ -1456,4 +1456,176 @@ describe('red-team audit regressions', () => {
       typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get,
     ).toBe('function')
   })
+
+  it('26. custom getRowId flat tables unlock lazy bitset filtering, lazy flatRows, and selection while keeping row-pinning index fast path strictly default-ID only', () => {
+    interface UidRow {
+      uid: string
+      dept: string
+      salary: number
+    }
+    // Deliberately include swapped numeric-looking IDs ('2' at index 0, '0' at index 2)
+    // to prove row pinning does NOT mistakenly index core.rows[+rowId].
+    const data: Array<UidRow> = [
+      { uid: '2', dept: 'Engineering', salary: 150000 },
+      { uid: 'uuid-beta', dept: 'Sales', salary: 90000 },
+      { uid: '0', dept: 'Engineering', salary: 110000 },
+      { uid: 'uuid-delta', dept: 'Finance', salary: 170000 },
+    ]
+    const uidFeatures = testFeatures({
+      ...fullFeatures,
+      columnFacetingFeature,
+      facetedRowModel: createFacetedRowModel(),
+    })
+    const table = constructTable({
+      features: uidFeatures,
+      data,
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'salary', accessorKey: 'salary' },
+      ],
+      getRowId: (r) => r.uid,
+    })
+
+    const core = table.getCoreRowModel()
+    expect(typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get).toBe(
+      'function',
+    )
+
+    // Column filtering + faceting on custom getRowId uses lazy Uint32Array bitset (zero own columnFilters)
+    table.setColumnFilters([
+      { id: 'dept', value: 'eng' },
+      { id: 'salary', value: [120000, 180000] },
+    ])
+    const filtered = table.getFilteredRowModel()
+    expect(filtered.rows.map((r) => r.id)).toEqual(['2'])
+    expect(
+      core.rows.every(
+        (r) => !Object.prototype.hasOwnProperty.call(r, 'columnFilters'),
+      ),
+    ).toBe(true)
+    // Faceting excludes self filter cleanly via bitset
+    expect(
+      table
+        .getColumn('dept')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.id),
+    ).toEqual(['2', 'uuid-delta'])
+    expect(core.rows[0]!.columnFilters).toEqual({ dept: true, salary: true })
+    expect(core.rows[2]!.columnFilters).toEqual({ dept: true, salary: false })
+
+    // Global search + clear keeps core.flatRows lazy
+    table.setColumnFilters([])
+    table.setGlobalFilter('fin')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'uuid-delta',
+    ])
+    table.setGlobalFilter('')
+    expect(table.getFilteredRowModel().rows).toHaveLength(4)
+    expect(core.rows[0]!.columnFilters).toEqual({})
+
+    // Auto-sort & row selection preserve lazy core.flatRows
+    table.setSorting([{ id: 'salary', desc: true }])
+    expect(table.getSortedRowModel().rows.map((r) => r.id)).toEqual([
+      'uuid-delta',
+      '2',
+      '0',
+      'uuid-beta',
+    ])
+    table.setSorting([])
+
+    // Selection: single -> Select All -> uncheck -> recheck -> Clear All + foreign key preservation
+    table.setRowSelection({ 'uuid-beta': true })
+    table.toggleAllRowsSelected(true)
+    expect(table.getIsAllRowsSelected()).toBe(true)
+    expect(table.getIsSomeRowsSelected()).toBe(true)
+    core.rows[1]!.toggleSelected(false)
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(table.getIsSomeRowsSelected()).toBe(true)
+    core.rows[1]!.toggleSelected(true)
+    expect(table.getIsAllRowsSelected()).toBe(true)
+    expect(table.getIsSomeRowsSelected()).toBe(true)
+    table.toggleAllRowsSelected(false)
+    expect(table.getIsAllRowsSelected()).toBe(false)
+    expect(table.getIsSomeRowsSelected()).toBe(false)
+
+    // Foreign key in prior rowSelection is preserved on Select All
+    table.setRowSelection({
+      'foreign-id': true,
+      'foreign-false': false as unknown as true,
+    })
+    table.toggleAllRowsSelected(true)
+    expect(table.store.state.rowSelection).toEqual({
+      '2': true,
+      'uuid-beta': true,
+      '0': true,
+      'uuid-delta': true,
+      'foreign-id': true,
+      'foreign-false': false,
+    })
+    expect(table.getIsAllRowsSelected()).toBe(true)
+    expect(typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get).toBe(
+      'function',
+    )
+
+    // Row pinning MUST resolve '0' to index 2 (salary 110000), NOT index 0 (salary 150000)
+    table.setRowPinning({ top: ['0'], bottom: [] })
+    expect(table.getTopRows().map((r) => r.original.salary)).toEqual([110000])
+    expect(table.getCenterRows().map((r) => r.id)).toEqual([
+      '2',
+      'uuid-beta',
+      'uuid-delta',
+    ])
+  })
+
+  it('27. duplicate custom getRowId stays accurate across Select All -> uncheck to empty and bitset filtering', () => {
+    interface DupRow {
+      uid: string
+      name: string
+    }
+    const twoDup: Array<DupRow> = [
+      { uid: 'dup', name: 'Alice' },
+      { uid: 'dup', name: 'Bob' },
+    ]
+    const t2 = constructTable({
+      features: fullFeatures,
+      data: twoDup,
+      columns: [{ id: 'name', accessorKey: 'name' }],
+      getRowId: (r) => r.uid,
+    })
+
+    // Select All -> uncheck row 0 empties selection completely (must NOT keep stale allSelectedRowModelMap entry)
+    t2.toggleAllRowsSelected(true)
+    expect(t2.getIsAllRowsSelected()).toBe(true)
+    t2.getCoreRowModel().rows[0]!.toggleSelected(false)
+    expect(t2.store.state.rowSelection).toEqual({})
+    expect(t2.getIsAllRowsSelected()).toBe(false)
+    expect(t2.getIsSomeRowsSelected()).toBe(false)
+
+    // Bitset filtering indexes strictly by row.index, keeping duplicate-ID rows isolated
+    t2.setColumnFilters([{ id: 'name', value: 'ali' }])
+    expect(t2.getFilteredRowModel().rows.map((r) => r.original.name)).toEqual([
+      'Alice',
+    ])
+    expect(t2.getCoreRowModel().rows[0]!.columnFilters).toEqual({ name: true })
+    expect(t2.getCoreRowModel().rows[1]!.columnFilters).toEqual({ name: false })
+
+    // 3 rows ('dup', 'dup', 'uniq'): Select All -> uncheck 'dup' -> still has 'uniq' selected -> recheck 'dup' -> all selected
+    const t3 = constructTable({
+      features: fullFeatures,
+      data: [
+        { uid: 'dup', name: 'Alice' },
+        { uid: 'dup', name: 'Bob' },
+        { uid: 'uniq', name: 'Carol' },
+      ],
+      columns: [{ id: 'name', accessorKey: 'name' }],
+      getRowId: (r) => r.uid,
+    })
+    t3.toggleAllRowsSelected(true)
+    t3.getCoreRowModel().rows[0]!.toggleSelected(false)
+    expect(t3.getIsAllRowsSelected()).toBe(false)
+    expect(t3.getIsSomeRowsSelected()).toBe(true)
+    t3.getCoreRowModel().rows[0]!.toggleSelected(true)
+    expect(t3.getIsAllRowsSelected()).toBe(true)
+    expect(t3.getIsSomeRowsSelected()).toBe(true)
+  })
 })

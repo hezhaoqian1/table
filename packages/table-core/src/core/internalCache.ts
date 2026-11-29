@@ -36,7 +36,7 @@ const groupedRowClonedResolvers = /* @__PURE__ */ new WeakMap<
 
 const groupedGetValues = /* @__PURE__ */ new WeakSet<object>()
 const stockFns = /* @__PURE__ */ new WeakSet<object>()
-const stockFlatRowModels = /* @__PURE__ */ new WeakSet<object>()
+const stockFlatRowModels = /* @__PURE__ */ new WeakMap<object, number>()
 const plainAccessorKeys = /* @__PURE__ */ new WeakMap<
   object,
   readonly [string, number]
@@ -58,12 +58,18 @@ export function isStockFn(fn: unknown): boolean {
   return typeof fn === 'function' && stockFns.has(fn)
 }
 
-export function markStockFlatRowModel(rowModel: object): void {
-  stockFlatRowModels.add(rowModel)
+export function markStockFlatRowModel(
+  rowModel: object,
+  defaultIds?: boolean,
+): void {
+  stockFlatRowModels.set(rowModel, defaultIds ? 2 : 1)
 }
 
-export function isStockFlatRowModel(rowModel: object): boolean {
-  return stockFlatRowModels.has(rowModel)
+export function isStockFlatRowModel(
+  rowModel: object,
+  defaultIds?: boolean,
+): boolean {
+  return (stockFlatRowModels.get(rowModel) || 0) > (defaultIds ? 1 : 0)
 }
 
 export function getEntityPrototype<

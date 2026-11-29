@@ -116,8 +116,8 @@ function _createCoreRowModel<
     }
     return map
   })
-  if (fastDefaultId) {
-    markStockFlatRowModel(rowModel)
+  if (!getSubRows) {
+    markStockFlatRowModel(rowModel, fastDefaultId)
   }
   return rowModel
 }

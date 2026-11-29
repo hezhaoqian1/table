@@ -299,33 +299,23 @@ export function table_toggleAllRowsSelected<
       isAlwaysTrue(enableRowSelection) &&
       isAlwaysTrue(enableSubRowSelection)
     ) {
-      const isStockFlat = isStockFlatRowModel(preGroupedRowModel)
+      const isFlat =
+        isStockFlatRowModel(preGroupedRowModel) ||
+        (preGroupedRowModel.rows.length === len &&
+          !preGroupedFlatRows.some((r) => r.subRows.length))
+      const rowSelection = makeObjectMap<true>()
+      for (let i = 0; i < len; i++) {
+        rowSelection[preGroupedFlatRows[i]!.id] = true
+      }
       let extraKeys = false
       if (!isSameAll) {
         const nullOld = isNullProto(old)
         for (const k in old) {
-          if (
-            (nullOld || hasOwn(old, k)) &&
-            (!isStockFlat ||
-              (
-                preGroupedFlatRows as unknown as Record<
-                  string,
-                  Row<TFeatures, TData> | undefined
-                >
-              )[k]?.id !== k)
-          ) {
+          if ((nullOld || hasOwn(old, k)) && !(k in rowSelection)) {
             extraKeys = true
-            break
+            rowSelection[k] = old[k]!
           }
         }
-      }
-      const isFlat =
-        isStockFlat ||
-        (preGroupedRowModel.rows.length === len &&
-          !preGroupedFlatRows.some((r) => r.subRows.length))
-      const rowSelection = extraKeys ? cloneMap(old) : makeObjectMap<true>()
-      for (let i = 0; i < len; i++) {
-        rowSelection[preGroupedFlatRows[i]!.id] = true
       }
       if (len > 0 && !extraKeys) {
         allSelectedRowModelMap.set(rowSelection, {
@@ -760,7 +750,7 @@ export function row_toggleSelected<
         rowSelection[modelRows[i]!.id] = true
       }
       for (const id of nextD) delete rowSelection[id]
-      if (nextD.size < modelRows.length) {
+      if (modelRows.some((r) => rowSelection[r.id])) {
         allSelectedRowModelMap.set(rowSelection, {
           r: oldEntry.r,
           f: true,
