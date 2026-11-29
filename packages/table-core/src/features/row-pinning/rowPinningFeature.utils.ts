@@ -1,4 +1,5 @@
 import { getIsAllParentsExpanded } from '../../core/featureStubs'
+import { isStockFn } from '../../core/internalCache'
 import {
   callMemoOrStaticFn,
   cloneState,
@@ -157,6 +158,14 @@ export function table_getIsSomeRowsPinned<
   return Boolean(rowPinning?.[position]?.length)
 }
 
+function stockRowIndex<TFeatures extends TableFeatures, TData extends RowData>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+  id: string,
+): number {
+  const idx = +id
+  return idx >= 0 && rows[idx]?.id === id ? idx : -1
+}
+
 function table_getPinnedRows<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -167,28 +176,34 @@ function table_getPinnedRows<
   const pinnedRowIds = table.atoms.rowPinning?.get()?.[position]
   if (!pinnedRowIds?.length) return []
 
-  const keepPinnedRows = table.options.keepPinnedRows ?? true
   const result: Array<Row<TFeatures, TData>> = []
 
-  if (keepPinnedRows) {
+  if (table.options.keepPinnedRows ?? true) {
     // get all rows that are pinned even if they would not be otherwise
     // visible; account for expanded parent rows, but not pagination/filtering
-    const prePaginatedById = table.getPrePaginatedRowModel().rowsById
+    const prePaginated = table.getPrePaginatedRowModel()
+    const core = table.getCoreRowModel()
+    const flatStock =
+      prePaginated === core &&
+      !table.options.getRowId &&
+      isStockFn(table.getRowId)
+    let preById: Record<string, Row<TFeatures, TData>> | undefined
     let coreById: Record<string, Row<TFeatures, TData>> | undefined
 
     for (let i = 0; i < pinnedRowIds.length; i++) {
       const rowId = pinnedRowIds[i]!
-      let fullRow = hasOwn(prePaginatedById, rowId)
-        ? prePaginatedById[rowId]
-        : undefined
-      if (!fullRow) {
-        coreById ??= table.getCoreRowModel().rowsById
-        if (hasOwn(coreById, rowId)) {
-          fullRow = coreById[rowId]
+      let fullRow: Row<TFeatures, TData> | undefined
+      if (flatStock && !rowId.includes('.')) {
+        fullRow = core.rows[stockRowIndex(core.rows, rowId)]
+      } else {
+        preById ??= prePaginated.rowsById
+        if (hasOwn(preById, rowId)) fullRow = preById[rowId]
+        if (!fullRow && core !== prePaginated) {
+          coreById ??= core.rowsById
+          if (hasOwn(coreById, rowId)) fullRow = coreById[rowId]
         }
       }
       if (!fullRow || !getIsAllParentsExpanded(fullRow)) continue
-      // Assign position property directly to preserve prototype chain
       ;(
         fullRow as Row<TFeatures, TData> & { position?: RowPinningPosition }
       ).position = position
@@ -220,7 +235,6 @@ function table_getPinnedRows<
   for (let i = 0; i < pinnedRowIds.length; i++) {
     const row = wanted[pinnedRowIds[i]!]
     if (!row) continue
-    // Assign position property directly to preserve prototype chain
     ;(row as Row<TFeatures, TData> & { position?: RowPinningPosition }).position =
       position
     result.push(row)
@@ -284,6 +298,30 @@ export function table_getCenterRows<
   if (!pinnedMap) return allRows
 
   const len = allRows.length
+  if (
+    len > 256 &&
+    !table.options.getRowId &&
+    isStockFn(table.getRowId) &&
+    allRows === table.getCoreRowModel().rows &&
+    allRows[0]!.id === '0'
+  ) {
+    const ids = Object.keys(pinnedMap)
+    if (ids.length <= 16) {
+      const excluded: Array<number> = []
+      for (let i = 0; i < ids.length; i++) {
+        const idx = stockRowIndex(allRows, ids[i]!)
+        if (idx >= 0) excluded.push(idx)
+      }
+      if (!excluded.length) return allRows
+      excluded.sort((a, b) => b - a)
+      const result = allRows.slice()
+      for (let i = 0; i < excluded.length; i++) {
+        result.splice(excluded[i]!, 1)
+      }
+      return result
+    }
+  }
+
   const result = new Array<Row<TFeatures, TData>>(len)
   let outLen = 0
   for (let i = 0; i < len; i++) {

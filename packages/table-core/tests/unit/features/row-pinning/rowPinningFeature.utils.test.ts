@@ -647,3 +647,117 @@ describe('row_pin', () => {
     })
   })
 })
+
+describe('lazy CoreRowModel & large-table center-row fast paths', () => {
+  it('does not materialize lazy coreRowModel.rowsById or flatRows on stock-ID pin lookups (including missing IDs)', () => {
+    const stockTable = makeTable(320, {
+      initialState: {
+        rowPinning: { top: ['0', '319', 'missing'], bottom: ['150'] },
+      },
+    })
+    const stockCore = stockTable.getCoreRowModel()
+
+    expect(
+      typeof Object.getOwnPropertyDescriptor(stockCore, 'rowsById')?.get,
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(stockCore, 'flatRows')?.get,
+    ).toBe('function')
+
+    expect(table_getTopRows(stockTable).map((r) => r.id)).toEqual(['0', '319'])
+    expect(table_getBottomRows(stockTable).map((r) => r.id)).toEqual(['150'])
+    expect(table_getCenterRows(stockTable)).toHaveLength(317)
+
+    // Both lazy descriptors must remain unmaterialized for stock IDs
+    expect(
+      typeof Object.getOwnPropertyDescriptor(stockCore, 'rowsById')?.get,
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(stockCore, 'flatRows')?.get,
+    ).toBe('function')
+
+    // Dotted sub-row IDs resolve cleanly through the tree fallback
+    interface TreeNode {
+      id: string
+      subRows?: Array<TreeNode>
+    }
+    const treeTable = constructTable({
+      features,
+      data: [
+        { id: 'p0', subRows: [{ id: 'c0' }, { id: 'c1' }] },
+        { id: 'p1' },
+      ] as Array<TreeNode>,
+      columns: [{ id: 'id', accessorKey: 'id' }],
+      getSubRows: (r) => r.subRows,
+      initialState: {
+        rowPinning: { top: ['0.1'], bottom: ['0'] },
+      },
+    })
+    // Parent '0' is not expanded (rowExpandingFeature not registered -> getIsAllParentsExpanded returns !parentId)
+    expect(table_getTopRows(treeTable)).toEqual([])
+    expect(table_getBottomRows(treeTable).map((r) => r.id)).toEqual(['0'])
+  })
+
+  it('matches exact row order and count in getCenterRows fast path across head/mid/tail, adjacent, unsorted/duplicate, and non-existent pins', () => {
+    const rowCount = 320
+    const table = makeTable(rowCount)
+    const allRows = table.getCoreRowModel().rows
+
+    // Single head pin
+    table.setRowPinning({ top: ['0'], bottom: [] })
+    expect(table_getCenterRows(table)).toEqual(allRows.slice(1))
+
+    // Single mid pin
+    table.setRowPinning({ top: ['160'], bottom: [] })
+    const midCenter = table_getCenterRows(table)
+    expect(midCenter).toHaveLength(rowCount - 1)
+    expect(midCenter[159]!.id).toBe('159')
+    expect(midCenter[160]!.id).toBe('161')
+
+    // Single tail pin
+    table.setRowPinning({ top: [], bottom: ['319'] })
+    expect(table_getCenterRows(table)).toEqual(allRows.slice(0, 319))
+
+    // Adjacent head + tail pins
+    table.setRowPinning({ top: ['0', '1'], bottom: ['318', '319'] })
+    expect(table_getCenterRows(table)).toEqual(allRows.slice(2, 318))
+
+    // Multiple unsorted & duplicate IDs across top and bottom + invalid/dotted IDs
+    table.setRowPinning({
+      top: ['300', '10', '300'],
+      bottom: ['10', '299', 'missing', '0.0'],
+    })
+    const multiCenter = table_getCenterRows(table)
+    const expectedIds = allRows
+      .filter((r) => r.id !== '10' && r.id !== '299' && r.id !== '300')
+      .map((r) => r.id)
+    expect(multiCenter.map((r) => r.id)).toEqual(expectedIds)
+
+    // Non-existent & non-canonical pins return allRows directly by reference
+    table.setRowPinning({
+      top: ['missing', '0.0', '', '00'],
+      bottom: ['99999', '-0', '1e2'],
+    })
+    expect(table_getCenterRows(table)).toBe(allRows)
+  })
+
+  it('preserves last-wins rowsById semantics on duplicate custom getRowId and excludes all duplicates from center rows', () => {
+    const table = makeTable(6, {
+      getRowId: (_row, index) =>
+        index === 1 || index === 4 ? 'dup' : `r-${index}`,
+      initialState: {
+        rowPinning: { top: ['dup'], bottom: [] },
+      },
+    })
+
+    const core = table.getCoreRowModel()
+    const topRows = table_getTopRows(table)
+    expect(topRows).toHaveLength(1)
+    // Last occurrence (index 4) wins, matching rowsById[row.id] = row
+    expect(topRows[0]).toBe(core.rows[4])
+    expect((topRows[0] as { position?: unknown }).position).toBe('top')
+
+    const centerRows = table_getCenterRows(table)
+    expect(centerRows.map((r) => r.index)).toEqual([0, 2, 3, 5])
+  })
+})
