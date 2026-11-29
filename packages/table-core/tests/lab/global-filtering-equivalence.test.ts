@@ -2309,33 +2309,46 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
 
   function captureLowerCacheMaps<TResult>(run: () => TResult): {
     result: TResult
-    maps: Array<Map<unknown, unknown>>
+    maps: Array<Map<string, boolean>>
     setCalls: number
   } {
-    const origDesc = Object.getOwnPropertyDescriptor(Map.prototype, 'set')!
-    const origSet = Map.prototype.set
-    const observed = new Set<Map<unknown, unknown>>()
+    const origCreate = Object.create
+    const tracked = new Map<object, Map<string, boolean>>()
     let setCalls = 0
-    function trackedSet(
-      this: Map<unknown, unknown>,
-      key: unknown,
-      value: unknown,
-    ): Map<unknown, unknown> {
-      if (typeof key === 'string' && typeof value === 'boolean') {
-        observed.add(this)
-        setCalls++
-      }
-      return origSet.call(this, key, value)
-    }
-    Object.defineProperty(Map.prototype, 'set', {
-      ...origDesc,
-      value: trackedSet,
-    })
+    Object.create = function (
+      proto: object | null,
+      propertiesObject?: PropertyDescriptorMap & ThisType<unknown>,
+    ): unknown {
+      const obj = (
+        arguments.length >= 2
+          ? origCreate(proto, propertiesObject!)
+          : origCreate(proto)
+      ) as Record<PropertyKey, unknown>
+      if (proto !== null) return obj
+      let mirror: Map<string, boolean> | undefined
+      return new Proxy(obj, {
+        set(target, prop, value, receiver) {
+          if (
+            typeof prop === 'string' &&
+            prop !== '__global__' &&
+            typeof value === 'boolean'
+          ) {
+            if (!mirror) {
+              mirror = new Map<string, boolean>()
+              tracked.set(target, mirror)
+            }
+            mirror.set(prop, value)
+            setCalls++
+          }
+          return Reflect.set(target, prop, value, receiver)
+        },
+      })
+    } as typeof Object.create
     try {
       const result = run()
-      return { result, maps: Array.from(observed), setCalls }
+      return { result, maps: Array.from(tracked.values()), setCalls }
     } finally {
-      Object.defineProperty(Map.prototype, 'set', origDesc)
+      Object.create = origCreate
     }
   }
 
@@ -3682,5 +3695,128 @@ describe('Audit P1-1.2: createFilteredRowModel non-causal autoReset & React inli
 
     expect(treeTable.atoms.pagination.get().pageIndex).toBe(1)
     expect(treeTable.atoms.expanded.get()).toEqual({ t0: true })
+  })
+
+  it('unrolled 16-slot global matcher + tail loop (>16 plain columns), prototype-key dict values, and column-order short-circuit match brute force', () => {
+    type WideRow = Record<string, unknown> & { id: string }
+    const colNames = Array.from({ length: 20 }, (_, i) => `c${i}`)
+    const data: Array<WideRow> = [
+      // Matches on slot 0, slot 15 (last unrolled), slot 16 (first tail), slot 19 (last tail)
+      Object.assign(
+        { id: 'r-slot0' },
+        Object.fromEntries(colNames.map((c, i) => [c, i === 0 ? 'NeedleZero' : 'miss'])),
+      ),
+      Object.assign(
+        { id: 'r-slot15' },
+        Object.fromEntries(colNames.map((c, i) => [c, i === 15 ? 'NeedleFifteen' : 'miss'])),
+      ),
+      Object.assign(
+        { id: 'r-slot16' },
+        Object.fromEntries(colNames.map((c, i) => [c, i === 16 ? 'NeedleSixteen' : 'miss'])),
+      ),
+      Object.assign(
+        { id: 'r-slot19' },
+        Object.fromEntries(colNames.map((c, i) => [c, i === 19 ? 'NeedleNineteen' : 'miss'])),
+      ),
+      // Prototype-key string values exercised by null-proto match dicts (global + column filter)
+      Object.assign(
+        { id: 'r-proto' },
+        Object.fromEntries(
+          colNames.map((c, i) => [
+            c,
+            i === 0
+              ? '__proto__'
+              : i === 1
+                ? 'constructor'
+                : i === 2
+                  ? 'toString'
+                  : i === 17
+                    ? 'valueOf'
+                    : 'miss',
+          ]),
+        ),
+      ),
+      // Short-circuit: slot 0 matches BEFORE slot 17's null-prototype object could throw in String()
+      Object.assign(
+        { id: 'r-shortcircuit' },
+        Object.fromEntries(
+          colNames.map((c, i) => [
+            c,
+            i === 0 ? 'NeedleSafe' : i === 17 ? Object.create(null) : 'miss',
+          ]),
+        ),
+      ),
+    ]
+
+    const wideFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      coreRowModel: createCoreRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      filterFns,
+    })
+
+    const table = constructTable({
+      features: wideFeatures,
+      data,
+      columns: colNames.map((c) => ({
+        id: c,
+        accessorKey: c,
+        enableGlobalFilter: true,
+      })),
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+
+    table.setGlobalFilter('needle')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r-slot0',
+      'r-slot15',
+      'r-slot16',
+      'r-slot19',
+      'r-shortcircuit',
+    ])
+
+    // Narrowing misses slot 0 on r-shortcircuit -> must traverse tail slot 17 and throw on Object.create(null)
+    table.setGlobalFilter('needlesixteen')
+    expect(() => table.getFilteredRowModel()).toThrow(TypeError)
+
+    // Verify tail-only match works cleanly when no throwing row is present
+    const safeTable = constructTable({
+      features: wideFeatures,
+      data: data.filter((r) => r.id !== 'r-shortcircuit'),
+      columns: colNames.map((c) => ({
+        id: c,
+        accessorKey: c,
+        enableGlobalFilter: true,
+      })),
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+
+    for (const [q, expected] of [
+      ['needle', ['r-slot0', 'r-slot15', 'r-slot16', 'r-slot19']],
+      ['needlesixteen', ['r-slot16']],
+      ['needlenineteen', ['r-slot19']],
+      ['__proto__', ['r-proto']],
+      ['constructor', ['r-proto']],
+      ['tostring', ['r-proto']],
+      ['valueof', ['r-proto']],
+    ] as const) {
+      safeTable.setGlobalFilter(q)
+      expect(
+        safeTable.getFilteredRowModel().rows.map((r) => r.id),
+        `query=${q}`,
+      ).toEqual(expected)
+    }
+
+    // Column filter null-proto dict safety on prototype keys
+    safeTable.setGlobalFilter('')
+    safeTable.setColumnFilters([{ id: 'c0', value: '__proto__' }])
+    expect(safeTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r-proto',
+    ])
+    safeTable.setColumnFilters([{ id: 'c0', value: 'toString' }])
+    expect(safeTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([])
   })
 })
