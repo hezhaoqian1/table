@@ -80,13 +80,13 @@ function isValidSortCache<
   len: number,
   entry: ResolvedSortEntry<TFeatures, TData>,
 ): cached is CachedSortKeys {
-  return Boolean(
-    cached &&
-      cached.v === columnsVersion &&
-      cached.n === len &&
-      cached.c === entry.c &&
-      cached.r === entry.r &&
-      cached.t === (entry.uo !== 0),
+  return (
+    cached !== undefined &&
+    cached.v === columnsVersion &&
+    cached.n === len &&
+    cached.c === entry.c &&
+    cached.r === entry.r &&
+    cached.t === (entry.uo !== 0)
   )
 }
 
@@ -136,7 +136,8 @@ function tryFastFlatSort<
   columnsVersion: number,
   protoGetValue: unknown,
 ): Array<Row<TFeatures, TData>> | undefined {
-  if (col0.bk !== 'basic') return undefined
+  const bk = col0.bk
+  if (!bk || bk === 'datetime') return undefined
 
   const len = rows.length
   const keys = new Uint32Array(len)
@@ -144,6 +145,8 @@ function tryFastFlatSort<
   let minU = 0xffffffff
   let maxU = 0
   let prevIndex = -Infinity
+  let dict: Map<string, number> | undefined
+  const unique: Array<string> = []
 
   for (let i = 0; i < len; i++) {
     const row = rows[i]!
@@ -157,11 +160,46 @@ function tryFastFlatSort<
       columnsVersion,
       protoGetValue,
     )
-    if (typeof raw !== 'number' || (raw | 0) !== raw) return undefined
-    const u = (raw ^ xorMask) >>> 0
-    keys[i] = u
-    if (u < minU) minU = u
-    if (u > maxU) maxU = u
+    if (i === 0 && typeof raw === 'string') dict = new Map()
+    if (dict) {
+      if (typeof raw !== 'string') return undefined
+      let id = dict.get(raw)
+      if (id === undefined) {
+        id = unique.length
+        if (id === 2048) return undefined
+        dict.set(raw, id)
+        unique.push(col0.lc ? raw.toLowerCase() : raw)
+      }
+      keys[i] = id
+    } else {
+      if (bk !== 'basic' || typeof raw !== 'number' || (raw | 0) !== raw) {
+        return undefined
+      }
+      const u = (raw ^ xorMask) >>> 0
+      keys[i] = u
+      if (u < minU) minU = u
+      if (u > maxU) maxU = u
+    }
+  }
+
+  if (dict) {
+    const k = unique.length
+    const order = new Array<number>(k)
+    for (let i = 0; i < k; i++) order[i] = i
+    const cmp = (a: number, b: number) =>
+      comparePreparedValues(col0, unique[a], unique[b], rows, 0, 0)
+    order.sort(cmp)
+    const rank = new Uint32Array(k)
+    let r = 0
+    for (let i = 0; i < k; i++) {
+      if (i > 0 && cmp(order[i - 1]!, order[i]!) !== 0) r++
+      rank[order[i]!] = r
+    }
+    minU = 0
+    maxU = r
+    if (r > 0) {
+      for (let i = 0; i < len; i++) keys[i] = rank[keys[i]!]!
+    }
   }
 
   if (minU === maxU) return rows.slice()
@@ -478,11 +516,11 @@ function _createSortedRowModel<
     )
 
     const needResolve0 = col0NeedsKeys && !validCached?.d
-    const keys0 = needResolve0
-      ? validCached
-        ? validCached.k
-        : new Array<unknown>(len)
-      : validCached?.k
+    const keys0 = validCached
+      ? validCached.k
+      : needResolve0
+        ? new Array<unknown>(len)
+        : undefined
     let hasPrimaryUndefined = validCached ? validCached.u : false
 
     for (let i = 0; i < len; i++) {
@@ -522,25 +560,12 @@ function _createSortedRowModel<
       }
     }
 
-    let onTie: (ia: number, ib: number) => number
-    if (sortCount === 1) {
-      onTie = strictlyIncreasingIndex
-        ? (ia, ib) => ia - ib
-        : (ia, ib) => rows[ia]!.index - rows[ib]!.index
-    } else {
+    const tieBreak = strictlyIncreasingIndex
+      ? (ia: number, ib: number) => ia - ib
+      : (ia: number, ib: number) => rows[ia]!.index - rows[ib]!.index
+    let onTie = tieBreak
+    if (sortCount > 1) {
       const secondaryCaches = new Array<CachedSortKeys | undefined>(sortCount)
-
-      if (rowCache) {
-        for (let k = 1; k < sortCount; k++) {
-          const entry = resolvedSorting[k]!
-          if (entry.bk && (entry.c || entry.uo !== 0)) {
-            const cached = rowCache.get(entry.col)
-            if (isValidSortCache(cached, columnsVersion, len, entry)) {
-              secondaryCaches[k] = cached
-            }
-          }
-        }
-      }
 
       const getSecondaryKey = (
         k: number,
@@ -549,9 +574,20 @@ function _createSortedRowModel<
       ): unknown => {
         let cache = secondaryCaches[k]
         if (!cache) {
-          const keys = new Array<unknown>(len)
-          keys.fill(UNRESOLVED_KEY)
-          cache = secondaryCaches[k] = saveCache(entry, keys, false, false)
+          const cached = entry.bk ? rowCache?.get(entry.col) : undefined
+          cache = secondaryCaches[k] = isValidSortCache(
+            cached,
+            columnsVersion,
+            len,
+            entry,
+          )
+            ? cached
+            : saveCache(
+                entry,
+                new Array<unknown>(len).fill(UNRESOLVED_KEY),
+                false,
+                false,
+              )
         }
         let val = cache.k[rowIdx]
         if (val === UNRESOLVED_KEY) {
@@ -595,9 +631,7 @@ function _createSortedRowModel<
           }
         }
 
-        return strictlyIncreasingIndex
-          ? ia - ib
-          : rows[ia]!.index - rows[ib]!.index
+        return tieBreak(ia, ib)
       }
     }
 

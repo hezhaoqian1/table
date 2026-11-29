@@ -1154,10 +1154,13 @@ describe('red-team audit regressions', () => {
     expect(mixedAsc[399]!.original.mixed).toBeUndefined()
   })
 
-  it('23. alphanumeric & text sort preserve tie stability ("item01" vs "item1") and high-cardinality order', () => {
+  it('23. small-dict string counting sort preserves alphanumeric/text/basic tie stability, prototype safety, case sensitivity, and bailouts', () => {
     interface StrRow {
       id: number
       label: string
+      proto: string
+      sameCi: string
+      mixed: string | number | null | undefined
       uniq: string
     }
 
@@ -1171,18 +1174,37 @@ describe('red-team audit regressions', () => {
       'BETA',
       'item02',
     ]
+    const protos = ['__proto__', 'constructor', 'toString', '', 'valueOf']
     const rows: Array<StrRow> = []
     for (let i = 0; i < 2300; i++) {
       rows.push({
         id: i,
         label: labels[i % labels.length]!,
+        proto: protos[i % protos.length]!,
+        sameCi: i % 2 === 0 ? 'Alpha' : 'alpha',
+        mixed:
+          i === 400
+            ? undefined
+            : i === 401
+              ? null
+              : i === 402
+                ? 42
+                : labels[i % labels.length]!,
         uniq: `u-${(i * 131) % 2300}`,
       })
     }
 
     const columns: Array<ColumnDef<typeof fullFeatures, StrRow, unknown>> = [
       { id: 'label', accessorKey: 'label', sortFn: 'alphanumeric' },
+      {
+        id: 'labelCs',
+        accessorKey: 'label',
+        sortFn: 'alphanumericCaseSensitive',
+      },
       { id: 'labelText', accessorKey: 'label', sortFn: 'text' },
+      { id: 'protoBasic', accessorKey: 'proto', sortFn: 'basic' },
+      { id: 'sameCi', accessorKey: 'sameCi', sortFn: 'alphanumeric' },
+      { id: 'mixed', accessorKey: 'mixed', sortFn: 'alphanumeric' },
       { id: 'uniq', accessorKey: 'uniq', sortFn: 'alphanumeric' },
     ]
     const table = constructTable({
@@ -1197,24 +1219,64 @@ describe('red-team audit regressions', () => {
       table.setSorting([{ id: 'label', desc }])
       const sorted = table.getSortedRowModel().rows
       const eqRun = sorted
-        .filter((r) => r.original.label.toLowerCase().replace(/^item0+/, 'item') === 'item1')
+        .filter(
+          (r) =>
+            r.original.label.toLowerCase().replace(/^item0+/, 'item') ===
+            'item1',
+        )
         .map((r) => r.original.id)
-      // Must be strictly increasing original id (stable tie order!)
       for (let i = 1; i < eqRun.length; i++) {
         expect(eqRun[i]!).toBeGreaterThan(eqRun[i - 1]!)
       }
-      // Check item2 comes before item10 in asc, after in desc
       const first2 = sorted.findIndex((r) => r.original.label === 'item2')
       const first10 = sorted.findIndex((r) => r.original.label === 'item10')
       expect(desc ? first10 < first2 : first2 < first10).toBe(true)
     }
 
+    // Case-sensitive alphanumeric separates "Item01" ('I' < 'i') from "item1"/"item01",
+    // while keeping "item1" and "item01" tie-stable!
+    table.setSorting([{ id: 'labelCs', desc: false }])
+    const csRows = table.getSortedRowModel().rows
+    expect(
+      csRows.findIndex((r) => r.original.label === 'Item01'),
+    ).toBeLessThan(csRows.findIndex((r) => r.original.label === 'item1'))
+    const csEqRun = csRows
+      .filter(
+        (r) => r.original.label === 'item1' || r.original.label === 'item01',
+      )
+      .map((r) => r.original.id)
+    for (let i = 1; i < csEqRun.length; i++) {
+      expect(csEqRun[i]!).toBeGreaterThan(csEqRun[i - 1]!)
+    }
+
     // Text sort (lexicographical case-insensitive: "item01" < "item1" < "item10" < "item2")
     table.setSorting([{ id: 'labelText', desc: false }])
     const textRows = table.getSortedRowModel().rows
-    expect(textRows.findIndex((r) => r.original.label === 'item10')).toBeLessThan(
-      textRows.findIndex((r) => r.original.label === 'item2'),
-    )
+    expect(
+      textRows.findIndex((r) => r.original.label === 'item10'),
+    ).toBeLessThan(textRows.findIndex((r) => r.original.label === 'item2'))
+
+    // Prototype-polluting keys under basic string sort
+    table.setSorting([{ id: 'protoBasic', desc: false }])
+    const protoVals = table
+      .getSortedRowModel()
+      .rows.map((r) => r.original.proto)
+    expect(protoVals[0]).toBe('')
+    expect(protoVals[protoVals.length - 1]).toBe('valueOf')
+
+    // All-equal equivalence class under CI sort preserves original order
+    table.setSorting([{ id: 'sameCi', desc: true }])
+    const sameIds = table.getSortedRowModel().rows.map((r) => r.original.id)
+    expect(sameIds[0]).toBe(0)
+    expect(sameIds[1]).toBe(1)
+    expect(sameIds[sameIds.length - 1]).toBe(2299)
+
+    // Mixed non-string values cleanly bail out to full sort with sortUndefined: 1
+    table.setSorting([{ id: 'mixed', desc: false }])
+    const mixedRows = table.getSortedRowModel().rows
+    expect(mixedRows).toHaveLength(2300)
+    expect(mixedRows[mixedRows.length - 1]!.original.id).toBe(400)
+    expect(mixedRows[0]!.original.id).toBe(401)
 
     // >2048 unique strings must cleanly bail out to full TimSort with exact order
     table.setSorting([{ id: 'uniq', desc: false }])
