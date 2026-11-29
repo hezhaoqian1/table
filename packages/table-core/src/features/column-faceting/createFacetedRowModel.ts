@@ -1,13 +1,9 @@
 import { tableMemo } from '../../utils'
-import { filterRows } from '../column-filtering/filterRowsUtils'
+import { filterRowsByFlags } from '../column-filtering/filterRowsUtils'
 import type { Table, Table_Internal } from '../../types/Table'
-import type {
-  ColumnFiltersState,
-  Row_ColumnFiltering,
-} from '../column-filtering/columnFilteringFeature.types'
+import type { ColumnFiltersState } from '../column-filtering/columnFilteringFeature.types'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
-import type { Row } from '../../types/Row'
 import type { RowData } from '../../types/type-utils'
 
 interface FilterSnapshot {
@@ -72,10 +68,7 @@ export function createFacetedRowModel<
         const preRowModel = table.getPreFilteredRowModel()
         const columnFilters = table.atoms.columnFilters?.get()
         const globalFilter = table.atoms.globalFilter?.get()
-        const hasGlobalFilter =
-          globalFilter !== undefined &&
-          globalFilter !== null &&
-          globalFilter !== ''
+        const hasGlobalFilter = globalFilter != null && globalFilter !== ''
 
         // Always read filteredRowModel so `row.columnFilters` flags on
         // preRowModel rows are up to date before `_createFacetedRowModel` runs.
@@ -98,29 +91,37 @@ export function createFacetedRowModel<
           otherFiltersRev++
         }
 
-        const hasOtherColumnFilters = prevOtherFilters.length > 0
         const hasEffectiveGlobal = !isGlobal && hasGlobalFilter
-        const hasOtherFilters = hasOtherColumnFilters || hasEffectiveGlobal
+        if (!prevOtherFilters.length && !hasEffectiveGlobal) {
+          return [preRowModel, otherFiltersRev] as [
+            RowModel<TFeatures, TData>,
+            ...Array<unknown>,
+          ]
+        }
 
-        return [
+        const o = table.options
+        const deps: [RowModel<TFeatures, TData>, ...Array<unknown>] = [
           preRowModel,
           otherFiltersRev,
-          hasEffectiveGlobal ? globalFilter : undefined,
-          hasOtherFilters ? table.options.manualFiltering : undefined,
-          hasOtherFilters ? table.options.filterFromLeafRows : undefined,
-          hasOtherFilters ? table.options.maxLeafRowFilterDepth : undefined,
-          hasOtherFilters ? table.options.columns : undefined,
-          hasOtherFilters ? table.options.defaultColumn : undefined,
-          hasOtherFilters ? table.options.enableFilters : undefined,
-          hasOtherFilters ? table.options.enableColumnFilters : undefined,
-          hasOtherFilters ? table._rowModelFns.filterFns : undefined,
-          hasEffectiveGlobal ? table.options.enableGlobalFilter : undefined,
-          hasEffectiveGlobal ? table.options.globalFilterFn : undefined,
-          hasEffectiveGlobal
-            ? table.options.getColumnCanGlobalFilter
-            : undefined,
-          hasEffectiveGlobal ? table.getAllLeafColumns() : undefined,
+          o.manualFiltering,
+          o.filterFromLeafRows,
+          o.maxLeafRowFilterDepth,
+          o.columns,
+          o.defaultColumn,
+          o.enableFilters,
+          o.enableColumnFilters,
+          table._rowModelFns.filterFns,
         ]
+        if (hasEffectiveGlobal) {
+          deps.push(
+            globalFilter,
+            o.enableGlobalFilter,
+            o.globalFilterFn,
+            o.getColumnCanGlobalFilter,
+            table.getAllLeafColumns(),
+          )
+        }
+        return deps
       },
       fn: (preRowModel) =>
         _createFacetedRowModel(
@@ -144,8 +145,7 @@ function _createFacetedRowModel<
   columnFilters?: ColumnFiltersState,
   globalFilter?: unknown,
 ): RowModel<TFeatures, TData> {
-  const hasGlobalFilter =
-    globalFilter !== undefined && globalFilter !== null && globalFilter !== ''
+  const hasGlobalFilter = globalFilter != null && globalFilter !== ''
 
   if (
     !preRowModel.rows.length ||
@@ -183,27 +183,5 @@ function _createFacetedRowModel<
     return table.getFilteredRowModel()
   }
 
-  const filterRowsImpl =
-    filterableIds.length === 1
-      ? (() => {
-          const id = filterableIds[0]!
-          return (
-            row: Row<TFeatures, TData> &
-              Partial<Row_ColumnFiltering<TFeatures, TData>>,
-          ) => row.columnFilters?.[id] !== false
-        })()
-      : (
-          row: Row<TFeatures, TData> &
-            Partial<Row_ColumnFiltering<TFeatures, TData>>,
-        ) => {
-          // Horizontally filter rows through each column
-          for (let i = 0; i < filterableIds.length; i++) {
-            if (row.columnFilters?.[filterableIds[i]!] === false) {
-              return false
-            }
-          }
-          return true
-        }
-
-  return filterRows(preRowModel.rows, filterRowsImpl, table)
+  return filterRowsByFlags(table, preRowModel.rows, filterableIds)
 }

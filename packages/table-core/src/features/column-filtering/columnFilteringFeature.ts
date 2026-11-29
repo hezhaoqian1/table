@@ -1,9 +1,9 @@
 import {
   assignPrototypeAPIs,
   assignTableAPIs,
-  makeObjectMap,
   makeStateUpdater,
 } from '../../utils'
+import { defineLazyRowColumnFilters } from '../../core/internalCache'
 import {
   column_getAutoFilterFn,
   column_getCanFilter,
@@ -69,9 +69,8 @@ export const columnFilteringFeature: TableFeature = {
     })
   },
 
-  initRowInstanceData: (row) => {
-    ;(row as any).columnFilters = makeObjectMap()
-    ;(row as any).columnFiltersMeta = makeObjectMap()
+  assignRowPrototype: (prototype, table) => {
+    defineLazyRowColumnFilters(prototype, table)
   },
 
   constructTableAPIs: (table) => {

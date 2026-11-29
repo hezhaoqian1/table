@@ -4,6 +4,7 @@ import {
   isFunction,
   setStateSlice,
 } from '../../utils'
+import { isStockFlatRowModel } from '../../core/internalCache'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -52,7 +53,10 @@ export function column_getAutoFilterFn<
   const filterFns: Record<string, FilterFn<TFeatures, TData>> | undefined =
     column.table._rowModelFns.filterFns
 
-  const rows = column.table.getCoreRowModel().flatRows
+  const coreRowModel = column.table.getCoreRowModel()
+  const rows = isStockFlatRowModel(coreRowModel)
+    ? coreRowModel.rows
+    : coreRowModel.flatRows
   let value: unknown
 
   // Nullable columns should be inferred from their first available value,
@@ -65,23 +69,21 @@ export function column_getAutoFilterFn<
     }
   }
 
-  let filterFnName: string
-
-  if (typeof value === 'string') {
-    filterFnName = 'includesString'
-  } else if (typeof value === 'number') {
-    filterFnName = 'inNumberRange'
-  } else if (typeof value === 'boolean') {
-    filterFnName = 'equals'
-  } else if (Array.isArray(value)) {
-    filterFnName = 'arrIncludes'
-  } else if (Object.prototype.toString.call(value) === '[object Date]') {
-    filterFnName = 'inDateRange'
-  } else if (value !== null && typeof value === 'object') {
-    filterFnName = 'equals'
-  } else {
-    filterFnName = 'weakEquals'
-  }
+  const t = typeof value
+  const filterFnName =
+    t === 'string'
+      ? 'includesString'
+      : t === 'number'
+        ? 'inNumberRange'
+        : t === 'boolean'
+          ? 'equals'
+          : Array.isArray(value)
+            ? 'arrIncludes'
+            : Object.prototype.toString.call(value) === '[object Date]'
+              ? 'inDateRange'
+              : value !== null && t === 'object'
+                ? 'equals'
+                : 'weakEquals'
 
   const filterFn = filterFns?.[filterFnName]
 
@@ -113,10 +115,9 @@ export function column_getFilterFn<
 >(
   column: Column_Internal<TFeatures, TData, TValue>,
 ): FilterFn<TFeatures, TData> | undefined {
-  let filterFn = null
   const filterFns: Record<string, FilterFn<TFeatures, TData>> | undefined =
     column.table._rowModelFns.filterFns
-  filterFn = isFunction(column.columnDef.filterFn)
+  const filterFn = isFunction(column.columnDef.filterFn)
     ? column.columnDef.filterFn
     : column.columnDef.filterFn === 'auto'
       ? column_getAutoFilterFn(column)
@@ -251,20 +252,9 @@ export function column_setFilterValue<
 
     const newFilterObj = { id: column.id, value: newFilter }
 
-    if (previousFilter) {
-      return old.map((d) => {
-        if (d.id === column.id) {
-          return newFilterObj
-        }
-        return d
-      })
-    }
-
-    if (old.length) {
-      return [...old, newFilterObj]
-    }
-
-    return [newFilterObj]
+    return previousFilter
+      ? old.map((d) => (d.id === column.id ? newFilterObj : d))
+      : [...old, newFilterObj]
   })
 }
 

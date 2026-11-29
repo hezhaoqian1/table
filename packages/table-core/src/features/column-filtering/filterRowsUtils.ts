@@ -1,4 +1,8 @@
-import { defineLazyProp, getOwnValuesCache } from '../../core/internalCache'
+import {
+  defineLazyProp,
+  getOwnValuesCache,
+  getTableFlatRowFilters,
+} from '../../core/internalCache'
 import { hasOwn, makeObjectMap } from '../../utils'
 import type { Row_ColumnFiltering } from './columnFilteringFeature.types'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -7,9 +11,9 @@ import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowData } from '../../types/type-utils'
 
-function sameRowArray<TFeatures extends TableFeatures, TData extends RowData>(
-  a: ReadonlyArray<Row<TFeatures, TData>>,
-  b: ReadonlyArray<Row<TFeatures, TData>>,
+export function sameArray(
+  a: ReadonlyArray<unknown>,
+  b: ReadonlyArray<unknown>,
 ): boolean {
   const len = a.length
   if (len !== b.length) return false
@@ -17,18 +21,6 @@ function sameRowArray<TFeatures extends TableFeatures, TData extends RowData>(
     if (a[i] !== b[i]) return false
   }
   return true
-}
-
-function hasExtraRowInitFns<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(table: Table_Internal<TFeatures, TData>): boolean {
-  const initFns = table._rowInstanceInitFns
-  return (
-    initFns.length > 1 ||
-    (initFns.length === 1 &&
-      !table._features.columnFilteringFeature?.initRowInstanceData)
-  )
 }
 
 function cloneRowWithSubRows<
@@ -62,17 +54,20 @@ function cloneRowWithSubRows<
       initFns[i]!(newRow)
     }
   }
-  newRow.columnFilters = row.columnFilters
-  newRow.columnFiltersMeta = row.columnFiltersMeta
+  if (hasOwn(row, 'columnFilters')) newRow.columnFilters = row.columnFilters
+  if (hasOwn(row, 'columnFiltersMeta')) {
+    newRow.columnFiltersMeta = row.columnFiltersMeta
+  }
   return newRow
 }
 
-function buildFilteredRowModel<
+export function buildFilteredRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
   rows: Array<Row<TFeatures, TData>>,
   isFlat: boolean,
+  sourceRowModel?: RowModel<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
   const out = { rows } as RowModel<TFeatures, TData>
   defineLazyProp(out, 'flatRows', () => {
@@ -82,6 +77,7 @@ function buildFilteredRowModel<
     return flat
   })
   defineLazyProp(out, 'rowsById', () => {
+    if (sourceRowModel) return sourceRowModel.rowsById
     const flat = isFlat ? rows : out.flatRows
     const map = makeObjectMap<Row<TFeatures, TData>>()
     for (let i = 0; i < flat.length; i++) {
@@ -91,6 +87,39 @@ function buildFilteredRowModel<
     return map
   })
   return out
+}
+
+export function filterRowsByFlags<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  rows: Array<Row<TFeatures, TData>>,
+  filterableIds: ReadonlyArray<string>,
+): RowModel<TFeatures, TData> {
+  const rf = getTableFlatRowFilters(table)
+  if (rf?.r === rows) {
+    let mask = 0
+    for (let i = 0; i < filterableIds.length; i++) {
+      const bit = rf.k!.indexOf(filterableIds[i]!)
+      if (bit !== -1) mask |= 1 << bit
+    }
+    const bits = rf.b!
+    return filterRows(rows, (row) => (bits[row.index]! & mask) === mask, table)
+  }
+
+  return filterRows(
+    rows,
+    (row) => {
+      const cf = (row as Partial<Row_ColumnFiltering<TFeatures, TData>>)
+        .columnFilters
+      for (let i = 0; i < filterableIds.length; i++) {
+        if (cf?.[filterableIds[i]!] === false) return false
+      }
+      return true
+    },
+    table,
+  )
 }
 
 /**
@@ -105,109 +134,41 @@ export function filterRows<
   rows: Array<Row<TFeatures, TData>>,
   filterRowImpl: (row: Row<TFeatures, TData>) => any,
   table: Table_Internal<TFeatures, TData>,
-) {
-  if (table.options.filterFromLeafRows) {
-    return filterRowModelFromLeafs(rows, filterRowImpl, table)
-  }
-
-  return filterRowModelFromRoot(rows, filterRowImpl, table)
-}
-
-function filterRowModelFromLeafs<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  rowsToFilter: Array<Row<TFeatures, TData>>,
-  filterRow: (row: Row<TFeatures, TData>) => unknown,
-  table: Table_Internal<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
+  const fromLeafs = Boolean(table.options.filterFromLeafRows)
   const maxDepth = table.options.maxLeafRowFilterDepth ?? 100
-  const hasExtraInitFns = hasExtraRowInitFns(table)
+  const hasExtraInitFns = table._rowInstanceInitFns.length > 0
   let hasSubRows = false
 
-  const recurseFilterRows = (
-    rowsToFilter: Array<
+  const recurse = (
+    list: Array<
       Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
     >,
     depth = 0,
   ) => {
-    const filteredRows: Array<Row<TFeatures, TData>> = []
-
-    // Filter from children up first; only clone parent rows whose subRows changed
-    for (let i = 0; i < rowsToFilter.length; i++) {
-      const row = rowsToFilter[i]!
-
+    const out: Array<Row<TFeatures, TData>> = []
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i]!
+      if (!fromLeafs && !filterRowImpl(row)) continue
       if (row.subRows.length && depth < maxDepth) {
-        const origSubRows = row.subRows
-        const subRows = recurseFilterRows(origSubRows, depth + 1)
-
-        if (subRows.length || filterRow(row)) {
+        const subRows = recurse(row.subRows, depth + 1)
+        if (!fromLeafs || subRows.length || filterRowImpl(row)) {
           if (depth === 0 && subRows.length) hasSubRows = true
-          filteredRows.push(
-            sameRowArray(origSubRows, subRows)
+          out.push(
+            sameArray(row.subRows, subRows)
               ? row
               : cloneRowWithSubRows(row, subRows, table, hasExtraInitFns),
           )
         }
-      } else if (filterRow(row)) {
+      } else if (!fromLeafs || filterRowImpl(row)) {
         if (depth === 0 && row.subRows.length) hasSubRows = true
-        filteredRows.push(row)
+        out.push(row)
       }
     }
-
-    return filteredRows
+    return out
   }
 
-  return buildFilteredRowModel(recurseFilterRows(rowsToFilter), !hasSubRows)
-}
-
-function filterRowModelFromRoot<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  rowsToFilter: Array<Row<TFeatures, TData>>,
-  filterRow: (row: Row<TFeatures, TData>) => unknown,
-  table: Table_Internal<TFeatures, TData>,
-): RowModel<TFeatures, TData> {
-  const maxDepth = table.options.maxLeafRowFilterDepth ?? 100
-  const hasExtraInitFns = hasExtraRowInitFns(table)
-  let hasSubRows = false
-
-  // Filters top level and nested rows
-  const recurseFilterRows = (
-    rowsToFilter: Array<
-      Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
-    >,
-    depth = 0,
-  ) => {
-    // Filter from parents downward first
-    const filteredRows: Array<Row<TFeatures, TData>> = []
-
-    // Apply the filter to any subRows
-    for (let i = 0; i < rowsToFilter.length; i++) {
-      const row = rowsToFilter[i]!
-
-      if (filterRow(row)) {
-        if (row.subRows.length && depth < maxDepth) {
-          const origSubRows = row.subRows
-          const subRows = recurseFilterRows(origSubRows, depth + 1)
-          if (depth === 0 && subRows.length) hasSubRows = true
-          filteredRows.push(
-            sameRowArray(origSubRows, subRows)
-              ? row
-              : cloneRowWithSubRows(row, subRows, table, hasExtraInitFns),
-          )
-        } else {
-          if (depth === 0 && row.subRows.length) hasSubRows = true
-          filteredRows.push(row)
-        }
-      }
-    }
-
-    return filteredRows
-  }
-
-  return buildFilteredRowModel(recurseFilterRows(rowsToFilter), !hasSubRows)
+  return buildFilteredRowModel(recurse(rows), !hasSubRows)
 }
 
 function addSubRowsToFlatArray<

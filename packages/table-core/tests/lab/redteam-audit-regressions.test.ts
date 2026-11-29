@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   aggregationFns,
+  columnFacetingFeature,
   columnFilteringFeature,
   columnGroupingFeature,
   columnPinningFeature,
@@ -8,6 +9,7 @@ import {
   constructSortFn,
   constructTable,
   createExpandedRowModel,
+  createFacetedRowModel,
   createFilteredRowModel,
   createGroupedRowModel,
   createPaginatedRowModel,
@@ -1285,5 +1287,173 @@ describe('red-team audit regressions', () => {
     expect(uniqIds[1]).toBe('u-1')
     expect(uniqIds[2]).toBe('u-2')
     expect(uniqIds[uniqIds.length - 1]).toBe('u-2299')
+  })
+
+  it('24. lazy row columnFilters/columnFiltersMeta keep coreRowModel flatRows/rowsById lazy and match faceted/clear/throw semantics', () => {
+    interface FiltRow {
+      id: number
+      dept: string
+      salary: number
+    }
+    const data: Array<FiltRow> = [
+      { id: 0, dept: 'Engineering', salary: 150_000 },
+      { id: 1, dept: 'Sales', salary: 130_000 },
+      { id: 2, dept: 'Engineering', salary: 90_000 },
+      { id: 3, dept: 'Design', salary: 160_000 },
+    ]
+    const facetFeatures = testFeatures({
+      ...fullFeatures,
+      columnFacetingFeature,
+      facetedRowModel: createFacetedRowModel(),
+    })
+    const table = constructTable({
+      features: facetFeatures,
+      data,
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'salary', accessorKey: 'salary' },
+      ],
+    })
+
+    const core = table.getCoreRowModel()
+    const isFlatLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get ===
+      'function'
+    const isByIdLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get ===
+      'function'
+
+    for (const row of core.rows) {
+      expect(Object.prototype.hasOwnProperty.call(row, 'columnFilters')).toBe(
+        false,
+      )
+      expect(
+        Object.prototype.hasOwnProperty.call(row, 'columnFiltersMeta'),
+      ).toBe(false)
+    }
+
+    table.setColumnFilters([
+      { id: 'dept', value: 'eng' },
+      { id: 'salary', value: [120_000, 180_000] },
+    ])
+    const filtered = table.getFilteredRowModel()
+    expect(filtered.rows.map((r) => r.original.id)).toEqual([0])
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+    expect(
+      Object.prototype.hasOwnProperty.call(core.rows[0]!, 'columnFilters'),
+    ).toBe(false)
+    expect(
+      Object.prototype.hasOwnProperty.call(core.rows[0]!, 'columnFiltersMeta'),
+    ).toBe(false)
+
+    expect(
+      table
+        .getColumn('dept')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.id),
+    ).toEqual([0, 1, 3])
+    expect(
+      table
+        .getColumn('salary')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.id),
+    ).toEqual([0, 2])
+
+    expect(core.rows[0]!.columnFilters).toEqual({ dept: true, salary: true })
+    expect(core.rows[1]!.columnFilters).toEqual({ dept: false, salary: true })
+    expect(core.rows[2]!.columnFilters).toEqual({ dept: true, salary: false })
+    expect(core.rows[3]!.columnFilters).toEqual({ dept: false, salary: true })
+    expect(core.rows[0]!.columnFilters).toBe(core.rows[0]!.columnFilters)
+
+    table.resetColumnFilters(true)
+    expect(table.getFilteredRowModel().rows).toHaveLength(4)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+    expect(core.rows[0]!.columnFilters).toEqual({})
+    expect(core.rows[1]!.columnFilters).toEqual({})
+
+    table.setGlobalFilter('e')
+    const allMatch = table.getFilteredRowModel()
+    expect(allMatch.rows).toHaveLength(4)
+    expect(isFlatLazy()).toBe(true)
+    expect(isByIdLazy()).toBe(true)
+    expect(
+      typeof Object.getOwnPropertyDescriptor(allMatch, 'rowsById')?.get,
+    ).toBe('function')
+  })
+
+  it('25. streaming >200k global search preserves text narrowing, numeric/NaN/Infinity matching, and lazy core', () => {
+    interface BigRow {
+      id: number
+      name: string
+      num: number
+    }
+    const count = 200_005
+    const data = new Array<BigRow>(count)
+    for (let i = 0; i < count; i++) {
+      data[i] = {
+        id: i,
+        name:
+          i === 10
+            ? 'Alice Chen'
+            : i === 20
+              ? 'Alina Park'
+              : i === 30
+                ? 'Bob'
+                : 'Zed',
+        num:
+          i === 40
+            ? Number.NaN
+            : i === 50
+              ? Number.POSITIVE_INFINITY
+              : i === 60
+                ? -987654
+                : 100 + (i % 50),
+      }
+    }
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: [
+        { id: 'name', accessorKey: 'name' },
+        { id: 'num', accessorKey: 'num' },
+      ],
+    })
+
+    // Non-numeric text query skips numeric cells & supports monotonic narrowing
+    table.setGlobalFilter('ali')
+    expect(
+      table.getFilteredRowModel().rows.map((r) => r.original.id),
+    ).toEqual([10, 20])
+    table.setGlobalFilter('alice c')
+    expect(
+      table.getFilteredRowModel().rows.map((r) => r.original.id),
+    ).toEqual([10])
+
+    // Numeric, NaN, and Infinity queries still match exact rows in streaming mode
+    table.setGlobalFilter('-987654')
+    expect(
+      table.getFilteredRowModel().rows.map((r) => r.original.id),
+    ).toEqual([60])
+    table.setGlobalFilter('nan')
+    expect(
+      table.getFilteredRowModel().rows.map((r) => r.original.id),
+    ).toEqual([40])
+    table.setGlobalFilter('inf')
+    expect(
+      table.getFilteredRowModel().rows.map((r) => r.original.id),
+    ).toEqual([50])
+
+    // Clear resets O(1) while keeping core.flatRows & core.rowsById lazy
+    table.setGlobalFilter('')
+    const core = table.getCoreRowModel()
+    expect(table.getFilteredRowModel().rows).toHaveLength(count)
+    expect(
+      typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get,
+    ).toBe('function')
+    expect(
+      typeof Object.getOwnPropertyDescriptor(core, 'rowsById')?.get,
+    ).toBe('function')
   })
 })

@@ -4,6 +4,7 @@ import {
   makeStateUpdater,
 } from '../../utils'
 import {
+  defineLazyRowColumnFilters,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -98,6 +99,10 @@ export const globalFilteringFeature: TableFeature = {
         fn: (column) => column_getCanGlobalFilter(column),
       },
     })
+  },
+
+  assignRowPrototype: (prototype, table) => {
+    defineLazyRowColumnFilters(prototype, table)
   },
 
   constructTableAPIs: (table) => {

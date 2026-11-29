@@ -7,16 +7,20 @@ import {
 } from '../../core/featureStubs'
 import {
   createRevisionedRowModelMemo,
-  defineLazyProp,
-  getOwnValuesCache,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
-  isRowValuesCacheValid,
+  getTableFlatRowFilters,
+  isStockFlatRowModel,
   readRowPlainOrCachedValue,
+  setTableFlatRowFilters,
 } from '../../core/internalCache'
 import { FILTER_FN_KIND } from './filterFnKind'
-import { filterRows } from './filterRowsUtils'
+import {
+  buildFilteredRowModel,
+  filterRowsByFlags,
+  sameArray,
+} from './filterRowsUtils'
 import { column_getFilterFn } from './columnFilteringFeature.utils'
 import type { BuiltInFilterFnKind, BuiltInFilterMeta } from './filterFnKind'
 import type { RowData } from '../../types/type-utils'
@@ -50,36 +54,23 @@ interface CompiledColumnFilter<
   readonly s: string
   readonly a: ReadonlyArray<unknown> | undefined
   readonly vs: Set<unknown> | undefined
-  lc: Map<string, string> | null | undefined
+  lc: Map<string, boolean> | null | undefined
 }
 
-/** Module-private filter flags: `f` hadFilters, `m` hadMeta, `k` filterKeys. */
+/** Module-private filter flags: `f` hadFilters, `m` hadMeta. */
 interface RowModelFilterFlags {
   f: boolean
   m: boolean
-  k: Array<string> | undefined
 }
 
-/** Module-private global text cache: `v` columnsVersion, `c` columns, `t` texts, `s` scannedCols, `l` lowerCaches. */
-interface GlobalSearchCache {
+/** Module-private narrowing state: `r` rows, `v` columnsVersion, `c` cols, `f` globalFilterFn, `q` query, `u` usedBitset, `a` allMatched, `m` matchedIndices. */
+interface GlobalNarrowingState {
+  readonly r: ReadonlyArray<unknown>
   readonly v: number
   readonly c: ReadonlyArray<unknown>
-  readonly t: Array<string>
-  readonly s: Uint16Array | Uint32Array
-  readonly l: Array<Map<string, string> | null | undefined> | undefined
-}
-
-/** Module-private global cache slots: `l` lower, `s` sensitive. */
-interface GlobalSearchCacheSlots {
-  l?: GlobalSearchCache
-  s?: GlobalSearchCache
-}
-
-/** Module-private narrowing state: `c` cache, `f` globalFilterFn, `q` query, `a` allMatched, `m` matchedIndices. */
-interface GlobalNarrowingState {
-  readonly c: GlobalSearchCache
   readonly f: unknown
   readonly q: string
+  readonly u: boolean
   readonly a?: boolean
   readonly m?: Array<number>
 }
@@ -87,6 +78,8 @@ interface GlobalNarrowingState {
 interface GlobalNarrowingRef {
   c: GlobalNarrowingState | undefined
 }
+
+const NUM_QUERY_RE = /^[\d.+einafty-]+$/i
 
 function getTrustedFilterKind<
   TFeatures extends TableFeatures,
@@ -108,10 +101,6 @@ const rowModelFilterFlags = /* @__PURE__ */ new WeakMap<
   object,
   RowModelFilterFlags
 >()
-const globalSearchCaches = /* @__PURE__ */ new WeakMap<
-  object,
-  GlobalSearchCacheSlots
->()
 
 function makeSequentialIndices(len: number): Array<number> {
   const indices = new Array<number>(len)
@@ -119,31 +108,6 @@ function makeSequentialIndices(len: number): Array<number> {
     indices[i] = i
   }
   return indices
-}
-
-function buildFlatRowModel<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  matchedRows: Array<Row<TFeatures, TData>> | undefined,
-  rowModel: RowModel<TFeatures, TData>,
-): RowModel<TFeatures, TData> {
-  const rows = matchedRows ?? rowModel.rows.slice()
-  const out = { rows } as RowModel<TFeatures, TData>
-  defineLazyProp(out, 'flatRows', () => rows.slice())
-  if (!matchedRows) {
-    out.rowsById = rowModel.rowsById
-    return out
-  }
-  defineLazyProp(out, 'rowsById', () => {
-    const map = makeObjectMap<Row<TFeatures, TData>>()
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i]!
-      map[r.id] = r
-    }
-    return map
-  })
-  return out
 }
 
 function evalFastColumnFilter<
@@ -177,36 +141,25 @@ function evalFastColumnFilter<
     return false
   }
 
-  if (kind === 1 || kind === 6) {
+  if (kind === 1 || kind === 6 || kind === 2 || kind === 7) {
     if (raw == null) return false
     const str = typeof raw === 'string' ? raw : String(raw)
-    let lower: string
+    if (kind === 2 || kind === 7) {
+      return kind === 2 ? str.includes(cf.s) : str === cf.s
+    }
     let cache = cf.lc
     if (cache !== null) {
       const cached = cache?.get(str)
-      if (cached !== undefined) {
-        lower = cached
-      } else {
-        lower = str.toLowerCase()
-        if (!cache) {
-          cache = cf.lc = new Map<string, string>()
-        }
-        if (cache.size < 256) {
-          cache.set(str, lower)
-        } else {
-          cf.lc = null
-        }
-      }
-    } else {
-      lower = str.toLowerCase()
+      if (cached !== undefined) return cached
     }
-    return kind === 1 ? lower.includes(cf.s) : lower === cf.s
-  }
-
-  if (kind === 2 || kind === 7) {
-    if (raw == null) return false
-    const str = typeof raw === 'string' ? raw : String(raw)
-    return kind === 2 ? str.includes(cf.s) : str === cf.s
+    const lower = str.toLowerCase()
+    const res = kind === 1 ? lower.includes(cf.s) : lower === cf.s
+    if (cache !== null) {
+      if (!cache) cache = cf.lc = new Map()
+      if (cache.size < 256) cache.set(str, res)
+      else cf.lc = null
+    }
+    return res
   }
 
   if (kind === 5) {
@@ -233,114 +186,45 @@ function matchRowGlobalFast<
   TData extends RowData,
 >(
   row: Row<TFeatures, TData>,
-  rowIndex: number,
-  cache: GlobalSearchCache,
+  matchCaches: Array<Map<string, boolean> | null | undefined>,
+  caseSensitive: boolean,
+  canMatchNum: boolean,
   globalColIds: ReadonlyArray<string>,
   globalPlainKeys: ReadonlyArray<string | undefined>,
   fastGlobalQuery: string,
   columnsVersion: number,
   protoGetValue: unknown,
 ): boolean {
-  const fastTexts = cache.t
-  const fastScannedCols = cache.s
-  let scanned = fastScannedCols[rowIndex]!
-  let text = fastTexts[rowIndex]!
-
-  if (scanned > 0 && text.length > 0 && text.includes(fastGlobalQuery)) {
-    return true
-  }
-
   const fastColCount = globalColIds.length
-  if (scanned < fastColCount) {
-    const lowerCaches = cache.l
-    const canUsePlainGetValue =
-      protoGetValue !== undefined && row.getValue === protoGetValue
-    const original = row.original as Record<string, unknown> | null | undefined
-    const valuesCache = isRowValuesCacheValid(row, columnsVersion)
-      ? getOwnValuesCache(row)
-      : undefined
-
-    while (scanned < fastColCount) {
-      const colIdx = scanned++
-      const colId = globalColIds[colIdx]!
-      const plainKey = globalPlainKeys[colIdx]
-
-      let raw: unknown
-      if (plainKey !== undefined && canUsePlainGetValue) {
-        if (valuesCache && colId in valuesCache && hasOwn(valuesCache, colId)) {
-          raw = valuesCache[colId]
-        } else {
-          raw = original?.[plainKey]
-        }
-      } else {
-        raw = row.getValue(colId)
-      }
-
-      if (raw != null) {
-        let norm = typeof raw === 'string' ? raw : String(raw)
-        if (lowerCaches) {
-          let colCache = lowerCaches[colIdx]
-          const cached = colCache ? colCache.get(norm) : undefined
-          if (cached !== undefined) {
-            norm = cached
-          } else {
-            const lower = norm.toLowerCase()
-            if (colCache !== null) {
-              if (!colCache) {
-                colCache = lowerCaches[colIdx] = new Map<string, string>()
-              }
-              if (colCache.size < 256) {
-                colCache.set(norm, lower)
-              } else {
-                lowerCaches[colIdx] = null
-              }
-            }
-            norm = lower
-          }
-        }
-        if (norm.length > 0) {
-          text = text.length > 0 ? text + '\0' + norm : norm
-          if (norm.includes(fastGlobalQuery)) {
-            fastTexts[rowIndex] = text
-            fastScannedCols[rowIndex] = scanned
-            return true
-          }
-        }
+  for (let colIdx = 0; colIdx < fastColCount; colIdx++) {
+    const raw = readRowPlainOrCachedValue(
+      row,
+      globalColIds[colIdx]!,
+      globalPlainKeys[colIdx],
+      columnsVersion,
+      protoGetValue,
+    )
+    if (raw == null || (typeof raw === 'number' && !canMatchNum)) continue
+    const norm = typeof raw === 'string' ? raw : String(raw)
+    let colCache = matchCaches[colIdx]
+    if (colCache !== null) {
+      const hit = colCache?.get(norm)
+      if (hit !== undefined) {
+        if (hit) return true
+        continue
       }
     }
-
-    fastTexts[rowIndex] = text
-    fastScannedCols[rowIndex] = scanned
+    const hit = (caseSensitive ? norm : norm.toLowerCase()).includes(
+      fastGlobalQuery,
+    )
+    if (colCache !== null) {
+      if (!colCache) colCache = matchCaches[colIdx] = new Map()
+      if (colCache.size < 2048) colCache.set(norm, hit)
+      else matchCaches[colIdx] = null
+    }
+    if (hit) return true
   }
-
   return false
-}
-
-function sameColumns(
-  a: ReadonlyArray<unknown>,
-  b: ReadonlyArray<unknown>,
-): boolean {
-  if (a.length !== b.length) {
-    return false
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false
-    }
-  }
-  return true
-}
-
-function everyKeyPresent(
-  prevKeys: ReadonlyArray<string>,
-  nextKeys: ReadonlyArray<string>,
-): boolean {
-  for (let i = 0; i < prevKeys.length; i++) {
-    if (!nextKeys.includes(prevKeys[i]!)) {
-      return false
-    }
-  }
-  return true
 }
 
 function hasUniqueColumnFilterIds(
@@ -390,10 +274,7 @@ export function createFilteredRowModel<
         const pre = table.getPreFilteredRowModel()
         const columnFilters = table.atoms.columnFilters?.get()
         const globalFilter = table.atoms.globalFilter?.get()
-        const hasGlobalFilter =
-          globalFilter !== undefined &&
-          globalFilter !== null &&
-          globalFilter !== ''
+        const hasGlobalFilter = globalFilter != null && globalFilter !== ''
         if (!columnFilters?.length && !hasGlobalFilter) {
           return [pre, columnFilters, globalFilter]
         }
@@ -454,32 +335,39 @@ function _createFilteredRowModel<
   const rowModel = table.getPreFilteredRowModel()
   const columnFilters = table.atoms.columnFilters?.get()
   const globalFilter = table.atoms.globalFilter?.get()
-  const hasGlobalFilter =
-    globalFilter !== undefined && globalFilter !== null && globalFilter !== ''
+  const hasGlobalFilter = globalFilter != null && globalFilter !== ''
 
   let flags = rowModelFilterFlags.get(rowModel)
+  const hasOwnFilters = Boolean(getTableFlatRowFilters(table)?.o)
 
   if (!rowModel.rows.length || (!columnFilters?.length && !hasGlobalFilter)) {
-    if (flags && (flags.f || flags.m)) {
-      const flatRows = rowModel.flatRows as Array<
+    setTableFlatRowFilters(table)
+    const resetFilters = Boolean(flags?.f && hasOwnFilters)
+    const resetMeta = Boolean(flags?.m)
+    if (flags && (resetFilters || resetMeta)) {
+      const flatRows = (
+        isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows
+      ) as Array<
         Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
       >
-      const resetMeta = flags.m
       for (let i = 0; i < flatRows.length; i++) {
         const row = flatRows[i]!
-        row.columnFilters = makeObjectMap()
-        if (resetMeta) {
+        if (resetFilters && hasOwn(row, 'columnFilters')) {
+          row.columnFilters = makeObjectMap()
+        }
+        if (resetMeta && hasOwn(row, 'columnFiltersMeta')) {
           row.columnFiltersMeta = makeObjectMap()
         }
       }
       flags.f = false
       flags.m = false
-      flags.k = []
     }
     return rowModel
   }
 
-  const flatRows = rowModel.flatRows as Array<
+  const flatRows = (
+    isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows
+  ) as Array<
     Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
   >
 
@@ -488,7 +376,6 @@ function _createFilteredRowModel<
   const resolvedGlobalFilters: Array<ResolvedColumnFilter<TFeatures, TData>> =
     []
   const activeFilterKeys: Array<string> = []
-  let hasFastColFilter = false
 
   if (columnFilters) {
     for (let i = 0; i < columnFilters.length; i++) {
@@ -550,10 +437,6 @@ function _createFilteredRowModel<
         }
       }
 
-      if (kind > 0) {
-        hasFastColFilter = true
-      }
-
       resolvedColumnFilters.push({
         id: columnFilter.id,
         fn: filterFn,
@@ -575,15 +458,17 @@ function _createFilteredRowModel<
 
   let hasActiveGlobalFilter = false
   let activeGlobalFilterFn: unknown
-  let fastGlobalCache: GlobalSearchCache | undefined
+  let streamMatchCaches:
+    | Array<Map<string, boolean> | null | undefined>
+    | undefined
   let fastGlobalQuery = ''
   let fastGlobalCaseSensitive = false
+  let fastGlobalCanMatchNum = true
+  let globalCols: Array<unknown> | undefined
   let globalColIds: Array<string> | undefined
   let globalPlainKeys: Array<string | undefined> | undefined
-  let columnsVersion = hasFastColFilter ? getTableColumnsVersion(table) : 0
-  let protoGetValue: unknown = hasFastColFilter
-    ? getRowProtoGetValue(table)
-    : undefined
+  const columnsVersion = getTableColumnsVersion(table)
+  const protoGetValue: unknown = getRowProtoGetValue(table)
 
   // A global filter value only exists when globalFilteringFeature is
   // registered, so its global filter fn is resolved only when one is set
@@ -607,15 +492,11 @@ function _createFilteredRowModel<
       if (
         (globalKind === 1 || globalKind === 2) &&
         typeof resolvedGlobalValue === 'string' &&
-        resolvedGlobalValue.length > 0 &&
-        !resolvedGlobalValue.includes('\0')
+        resolvedGlobalValue.length > 0
       ) {
         fastGlobalQuery = resolvedGlobalValue
         fastGlobalCaseSensitive = globalKind === 2
-        if (!hasFastColFilter) {
-          columnsVersion = getTableColumnsVersion(table)
-          protoGetValue = getRowProtoGetValue(table)
-        }
+        globalCols = globallyFilterableColumns
 
         const numCols = globallyFilterableColumns.length
         globalColIds = new Array<string>(numCols)
@@ -625,42 +506,10 @@ function _createFilteredRowModel<
           globalColIds[c] = col.id
           globalPlainKeys[c] = getPlainAccessorKey(col)
         }
-
-        let slots = globalSearchCaches.get(rowModel)
-        let cache = fastGlobalCaseSensitive ? slots?.s : slots?.l
-        if (
-          !cache ||
-          cache.v !== columnsVersion ||
-          cache.t.length !== flatRows.length ||
-          !sameColumns(cache.c, globallyFilterableColumns)
-        ) {
-          const texts = new Array<string>(flatRows.length)
-          texts.fill('')
-          cache = {
-            v: columnsVersion,
-            c: globallyFilterableColumns.slice(),
-            t: texts,
-            s:
-              numCols > 65535
-                ? new Uint32Array(flatRows.length)
-                : new Uint16Array(flatRows.length),
-            l: fastGlobalCaseSensitive
-              ? undefined
-              : new Array<Map<string, string> | null | undefined>(numCols).fill(
-                  undefined,
-                ),
-          }
-          if (!slots) {
-            slots = {}
-            globalSearchCaches.set(rowModel, slots)
-          }
-          if (fastGlobalCaseSensitive) {
-            slots.s = cache
-          } else {
-            slots.l = cache
-          }
-        }
-        fastGlobalCache = cache
+        streamMatchCaches = new Array<Map<string, boolean> | null | undefined>(
+          numCols,
+        )
+        fastGlobalCanMatchNum = NUM_QUERY_RE.test(fastGlobalQuery)
       } else {
         for (let c = 0; c < globallyFilterableColumns.length; c++) {
           resolvedGlobalFilters.push({
@@ -676,98 +525,41 @@ function _createFilteredRowModel<
   const isFlat = flatRows.length === rowModel.rows.length
   const isGlobalOnly =
     !columnFilters?.length && resolvedColumnFilters.length === 0
+  const rootRows = rowModel.rows
+  const useFastGlobal = Boolean(globalColIds && globalPlainKeys)
+  const canUseLazyBitset =
+    isStockFlatRowModel(rowModel) &&
+    activeFilterKeys.length > 0 &&
+    activeFilterKeys.length <= 32 &&
+    !hasOwnFilters &&
+    hasOwn(Object.getPrototypeOf(rootRows[0]!), 'columnFilters')
 
-  const saveNarrowing = (
-    cache: GlobalSearchCache,
-    matchedIndices?: Array<number>,
-  ) => {
-    narrowingRef.c = {
-      c: cache,
-      f: activeGlobalFilterFn,
-      q: fastGlobalQuery,
-      a: !matchedIndices,
-      m: matchedIndices,
-    }
-  }
-
-  // Incremental monotonic subset narrowing: when typing further characters
-  // (nextQ.includes(prevQ)) for built-in includesString / includesStringSensitive
-  // on a flat global-only table, new matches are guaranteed to be a subset of
-  // prevNarrowing (all rows when allMatched, or prevNarrowing.m).
-  if (
+  const isNarrowing = Boolean(
     isFlat &&
-    isGlobalOnly &&
-    fastGlobalCache &&
-    globalColIds &&
-    globalPlainKeys &&
-    prevNarrowing &&
-    prevNarrowing.c === fastGlobalCache &&
-    prevNarrowing.f === activeGlobalFilterFn &&
-    fastGlobalQuery.includes(prevNarrowing.q) &&
-    flags?.f &&
-    !flags.m &&
-    flags.k?.length === 1 &&
-    flags.k[0] === '__global__'
-  ) {
-    // Mark filterKeys undefined before mutating rows so an exception forces a
-    // clean full reset on the next run.
-    flags.k = undefined
-    const prevMatched = prevNarrowing.a ? undefined : prevNarrowing.m
-    let nextMatched: Array<number> | undefined = prevMatched ? [] : undefined
-    let narrowedRows: Array<Row<TFeatures, TData>> | undefined = prevMatched
-      ? []
-      : undefined
-    const count = prevMatched ? prevMatched.length : flatRows.length
+      isGlobalOnly &&
+      useFastGlobal &&
+      prevNarrowing &&
+      prevNarrowing.r === rootRows &&
+      prevNarrowing.v === columnsVersion &&
+      prevNarrowing.f === activeGlobalFilterFn &&
+      prevNarrowing.u === canUseLazyBitset &&
+      fastGlobalQuery.includes(prevNarrowing.q) &&
+      sameArray(prevNarrowing.c, globalCols!) &&
+      flags?.f &&
+      !flags.m,
+  )
 
-    for (let k = 0; k < count; k++) {
-      const rowIndex = prevMatched ? prevMatched[k]! : k
-      const row = flatRows[rowIndex]!
-      const matched = matchRowGlobalFast(
-        row,
-        rowIndex,
-        fastGlobalCache,
-        globalColIds,
-        globalPlainKeys,
-        fastGlobalQuery,
-        columnsVersion,
-        protoGetValue,
-      )
-      const rowColumnFilters =
-        row.columnFilters ?? (row.columnFilters = makeObjectMap())
-      rowColumnFilters.__global__ = matched
-      if (matched) {
-        if (narrowedRows && nextMatched) {
-          nextMatched.push(rowIndex)
-          narrowedRows.push(row)
-        }
-      } else if (!narrowedRows) {
-        narrowedRows = rowModel.rows.slice(0, k)
-        nextMatched = makeSequentialIndices(k)
-      }
-    }
-
-    flags.k = activeFilterKeys
-    saveNarrowing(fastGlobalCache, nextMatched)
-
-    return buildFlatRowModel(narrowedRows, rowModel)
-  }
-
-  const canReuseColumnFilters =
-    !flags?.f ||
-    (isFlat &&
-      flags.k !== undefined &&
-      everyKeyPresent(flags.k, activeFilterKeys))
   const canReuseColumnFiltersMeta = !flags?.m
 
-  // Conservatively mark dirty before mutating rows so an exception inside a
-  // custom filterFn forces a clean reset on the next run.
+  // Conservatively mark dirty & invalidate previous lazy bitset before mutating
+  // rows so an exception inside a custom filterFn leaves zero stale keys.
+  setTableFlatRowFilters(table)
   if (!flags) {
-    flags = { f: true, m: true, k: undefined }
+    flags = { f: true, m: true }
     rowModelFilterFlags.set(rowModel, flags)
   } else {
     flags.f = true
     flags.m = true
-    flags.k = undefined
   }
 
   let canFuseFlat =
@@ -775,9 +567,16 @@ function _createFilteredRowModel<
     (resolvedColumnFilters.length > 0 || hasActiveGlobalFilter) &&
     hasUniqueColumnFilterIds(resolvedColumnFilters)
 
-  const trackNarrowing = Boolean(canFuseFlat && isGlobalOnly && fastGlobalCache)
-  let fusedRows: Array<Row<TFeatures, TData>> | undefined
-  let matchedIndices: Array<number> | undefined
+  const trackNarrowing = Boolean(canFuseFlat && isGlobalOnly && useFastGlobal)
+  const prevMatched =
+    isNarrowing && !prevNarrowing!.a ? prevNarrowing!.m : undefined
+  let fusedRows: Array<Row<TFeatures, TData>> | undefined = prevMatched
+    ? []
+    : undefined
+  let matchedIndices: Array<number> | undefined = prevMatched ? [] : undefined
+
+  const useBitset = canFuseFlat && canUseLazyBitset
+  const filterBits = useBitset ? new Uint32Array(flatRows.length) : undefined
 
   let activeRow:
     | (Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>)
@@ -790,7 +589,9 @@ function _createFilteredRowModel<
     const target = activeRow as unknown as {
       columnFiltersMeta?: Record<string, unknown>
     }
-    let meta = target.columnFiltersMeta
+    let meta = hasOwn(target, 'columnFiltersMeta')
+      ? target.columnFiltersMeta
+      : undefined
     if (!activeRowHasFreshMeta || !meta) {
       meta = target.columnFiltersMeta = makeObjectMap()
       activeRowHasFreshMeta = true
@@ -798,98 +599,107 @@ function _createFilteredRowModel<
     meta[activeFilterId] = filterMeta
   }
 
-  const rootRows = rowModel.rows
   const colFilterCount = resolvedColumnFilters.length
   const globalFilterCount = resolvedGlobalFilters.length
+  const loopCount = prevMatched ? prevMatched.length : flatRows.length
 
   // Flag the pre-filtered row model with each filter state
-  for (let i = 0; i < flatRows.length; i++) {
+  for (let k = 0; k < loopCount; k++) {
+    const i = prevMatched ? prevMatched[k]! : k
     const row = flatRows[i]!
-    const rowColumnFilters =
-      canReuseColumnFilters && row.columnFilters
-        ? row.columnFilters
+    const rowColumnFilters = useBitset
+      ? undefined
+      : isNarrowing && hasOwn(row, 'columnFilters')
+        ? row.columnFilters!
         : (row.columnFilters = makeObjectMap())
-    if (!canReuseColumnFiltersMeta || !row.columnFiltersMeta) {
+    if (!canReuseColumnFiltersMeta && hasOwn(row, 'columnFiltersMeta')) {
       row.columnFiltersMeta = makeObjectMap()
       activeRowHasFreshMeta = true
     } else {
-      activeRowHasFreshMeta = false
+      activeRowHasFreshMeta = canReuseColumnFiltersMeta
     }
 
     let rowPasses = true
+    let rowBits = 0
 
-    if (colFilterCount > 0) {
-      for (let j = 0; j < colFilterCount; j++) {
-        const currentColumnFilter = resolvedColumnFilters[j]!
-        const id = currentColumnFilter.id
+    for (let j = 0; j < colFilterCount; j++) {
+      const currentColumnFilter = resolvedColumnFilters[j]!
+      const id = currentColumnFilter.id
 
-        // Tag the row with the column filter state
-        let passed: boolean
-        if (currentColumnFilter.k > 0) {
-          passed = evalFastColumnFilter(
-            currentColumnFilter,
-            row,
-            columnsVersion,
-            protoGetValue,
-          )
-        } else {
-          activeRow = row
-          activeFilterId = id
-          passed = currentColumnFilter.fn(
-            row,
-            id,
-            currentColumnFilter.rv,
-            addMeta,
-          )
-        }
+      // Tag the row with the column filter state
+      let passed: boolean
+      if (currentColumnFilter.k > 0) {
+        passed = evalFastColumnFilter(
+          currentColumnFilter,
+          row,
+          columnsVersion,
+          protoGetValue,
+        )
+      } else {
+        activeRow = row
+        activeFilterId = id
+        passed = currentColumnFilter.fn(
+          row,
+          id,
+          currentColumnFilter.rv,
+          addMeta,
+        )
+      }
+      if (rowColumnFilters) {
         rowColumnFilters[id] = passed
-        if (passed === false) {
-          rowPasses = false
-        }
+      } else if (passed !== false) {
+        rowBits |= 1 << j
+      }
+      if (passed === false) {
+        rowPasses = false
       }
     }
 
-    if (fastGlobalCache && globalColIds && globalPlainKeys) {
-      const matched = matchRowGlobalFast(
-        row,
-        i,
-        fastGlobalCache,
-        globalColIds,
-        globalPlainKeys,
-        fastGlobalQuery,
-        columnsVersion,
-        protoGetValue,
-      )
-
-      rowColumnFilters.__global__ = matched
-      if (!matched) {
-        rowPasses = false
-      }
-    } else if (globalFilterCount > 0) {
-      activeRow = row
+    if (hasActiveGlobalFilter) {
       let matched = false
-      for (let j = 0; j < globalFilterCount; j++) {
-        const currentGlobalFilter = resolvedGlobalFilters[j]!
-        const id = currentGlobalFilter.id
-        activeFilterId = id
-        // Tag the row with the first truthy global filter state
-        if (
-          currentGlobalFilter.filterFn(
-            row,
-            id,
-            currentGlobalFilter.resolvedValue,
-            addMeta,
-          )
-        ) {
-          matched = true
-          break
+      if (useFastGlobal) {
+        matched = matchRowGlobalFast(
+          row,
+          streamMatchCaches!,
+          fastGlobalCaseSensitive,
+          fastGlobalCanMatchNum,
+          globalColIds!,
+          globalPlainKeys!,
+          fastGlobalQuery,
+          columnsVersion,
+          protoGetValue,
+        )
+      } else {
+        activeRow = row
+        for (let j = 0; j < globalFilterCount; j++) {
+          const currentGlobalFilter = resolvedGlobalFilters[j]!
+          const id = currentGlobalFilter.id
+          activeFilterId = id
+          if (
+            currentGlobalFilter.filterFn(
+              row,
+              id,
+              currentGlobalFilter.resolvedValue,
+              addMeta,
+            )
+          ) {
+            matched = true
+            break
+          }
         }
       }
-
-      rowColumnFilters.__global__ = matched
+      if (rowColumnFilters) {
+        rowColumnFilters.__global__ = matched
+      } else if (matched) {
+        rowBits |= 1 << colFilterCount
+      }
       if (!matched) {
         rowPasses = false
       }
+    }
+
+    if (filterBits) {
+      filterBits[i] = rowBits
     }
 
     if (canFuseFlat) {
@@ -912,35 +722,30 @@ function _createFilteredRowModel<
   activeRow = undefined
   flags.f = activeFilterKeys.length > 0
   flags.m = hadMetaThisRun
-  flags.k = activeFilterKeys
-
-  if (canFuseFlat) {
-    if (trackNarrowing && fastGlobalCache) {
-      saveNarrowing(fastGlobalCache, matchedIndices)
-    }
-    return buildFlatRowModel(fusedRows, rowModel)
+  if (filterBits) {
+    setTableFlatRowFilters(table, rootRows, activeFilterKeys, filterBits)
   }
 
-  const filterRowsImpl =
-    filterableIds.length === 1
-      ? (() => {
-          const id = filterableIds[0]!
-          return (
-            row: Row<TFeatures, TData> & Row_ColumnFiltering<TFeatures, TData>,
-          ) => row.columnFilters[id] !== false
-        })()
-      : (
-          row: Row<TFeatures, TData> & Row_ColumnFiltering<TFeatures, TData>,
-        ) => {
-          // Horizontally filter rows through each column
-          for (let i = 0; i < filterableIds.length; i++) {
-            if (row.columnFilters[filterableIds[i]!] === false) {
-              return false
-            }
-          }
-          return true
-        }
+  if (canFuseFlat) {
+    if (trackNarrowing) {
+      narrowingRef.c = {
+        r: rootRows,
+        v: columnsVersion,
+        c: globalCols!.slice(),
+        f: activeGlobalFilterFn,
+        q: fastGlobalQuery,
+        u: Boolean(filterBits),
+        a: !matchedIndices,
+        m: matchedIndices,
+      }
+    }
+    return buildFilteredRowModel(
+      fusedRows ?? rootRows.slice(),
+      true,
+      fusedRows ? undefined : rowModel,
+    )
+  }
 
   // Filter final rows using all of the active filters
-  return filterRows(rowModel.rows, filterRowsImpl as any, table)
+  return filterRowsByFlags(table, rowModel.rows, filterableIds)
 }

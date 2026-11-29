@@ -174,31 +174,32 @@ export function readRowGroupingValue<
   return value
 }
 
+function defineOwnProp<T>(obj: object, key: string, value: T): void {
+  Object.defineProperty(obj, key, {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value,
+  })
+}
+
 export function defineLazyProp<T>(
   target: object,
   key: string,
   compute: () => T,
   onSet?: () => void,
 ): void {
-  const setValue = (obj: object, value: T) => {
-    Object.defineProperty(obj, key, {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value,
-    })
-  }
   Object.defineProperty(target, key, {
     configurable: true,
     enumerable: true,
     get(this: object) {
       const value = compute()
-      setValue(this, value)
+      defineOwnProp(this, key, value)
       return value
     },
     set(this: object, value: T) {
       onSet?.()
-      setValue(this, value)
+      defineOwnProp(this, key, value)
     },
   })
 }
@@ -521,4 +522,72 @@ export function readRowPlainOrCachedValue<
     ]
   }
   return row.getValue(colId)
+}
+
+export interface FlatRowFilterState {
+  g: number
+  o?: boolean
+  r?: ReadonlyArray<object>
+  k?: ReadonlyArray<string>
+  b?: Uint32Array
+}
+
+const tableFlatRowFilters = /* @__PURE__ */ new WeakMap<
+  object,
+  FlatRowFilterState
+>()
+const rowFilterMapCache = /* @__PURE__ */ new WeakMap<
+  object,
+  readonly [number, Record<string, boolean>]
+>()
+
+export function getTableFlatRowFilters(
+  table: object,
+): FlatRowFilterState | undefined {
+  return tableFlatRowFilters.get(table)
+}
+
+export function setTableFlatRowFilters(
+  table: object,
+  r?: ReadonlyArray<object>,
+  k?: ReadonlyArray<string>,
+  b?: Uint32Array,
+): void {
+  const prev = tableFlatRowFilters.get(table)
+  const g = (prev?.g ?? 0) + 1
+  tableFlatRowFilters.set(table, { g, o: prev?.o, r, k, b })
+}
+
+export function defineLazyRowColumnFilters<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(proto: object, table: Table_Internal<TFeatures, TData>): void {
+  if (hasOwn(proto, 'columnFilters')) return
+  Object.defineProperty(proto, 'columnFilters', {
+    configurable: true,
+    enumerable: true,
+    get(this: Row<TFeatures, TData>) {
+      const rf = tableFlatRowFilters.get(table)
+      const g = rf?.g ?? 0
+      const cached = rowFilterMapCache.get(this)
+      if (cached && cached[0] === g) return cached[1]
+      const map = makeObjectMap<boolean>()
+      if (rf?.r && rf.r[this.index] === this) {
+        const bits = rf.b![this.index]!
+        const keys = rf.k!
+        for (let j = 0; j < keys.length; j++) {
+          map[keys[j]!] = Boolean((bits >>> j) & 1)
+        }
+      }
+      rowFilterMapCache.set(this, [g, map])
+      return map
+    },
+    set(this: Row<TFeatures, TData>, value: Record<string, boolean>) {
+      const prev = tableFlatRowFilters.get(table)
+      if (prev) prev.o = true
+      else tableFlatRowFilters.set(table, { g: 0, o: true })
+      defineOwnProp(this, 'columnFilters', value)
+    },
+  })
+  defineLazyProp(proto, 'columnFiltersMeta', makeObjectMap)
 }

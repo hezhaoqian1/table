@@ -2321,7 +2321,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
       key: unknown,
       value: unknown,
     ): Map<unknown, unknown> {
-      if (typeof key === 'string' && typeof value === 'string') {
+      if (typeof key === 'string' && typeof value === 'boolean') {
         observed.add(this)
         setCalls++
       }
@@ -2339,7 +2339,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     }
   }
 
-  it('enforces lowerCache 256 hard cap + saturation and invalidates cleanly on data, columns, and defaultColumn mutations', () => {
+  it('enforces bounded per-column match cache hard cap + saturation and invalidates cleanly on data, columns, and defaultColumn mutations', () => {
     interface CacheRow {
       id: string
       dept: string
@@ -2355,7 +2355,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
 
     const buildRows = (version: 1 | 2): Array<CacheRow> => {
       const rows: Array<CacheRow> = []
-      for (let i = 0; i < 400; i++) {
+      for (let i = 0; i < 2700; i++) {
         let dept: string
         let note: string
         if (version === 1) {
@@ -2457,14 +2457,14 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     }
 
     const data1 = buildRows(1)
-    // Guarantee cardinality profile: 5 distinct dept values (hits lowerCache),
-    // 400 unique mixed-case note strings (> 256 cap), and 320 rows missing 'a'
-    // in dept so note's lowerCache is forced to saturate beyond 256 entries.
+    // Guarantee cardinality profile: 5 distinct dept values (hits matchCache),
+    // 2700 unique mixed-case note strings (> 2048 cap), and 2160 rows missing 'a'
+    // in dept so note's matchCache is forced to saturate beyond 2048 entries.
     expect(new Set(data1.map((r) => r.dept)).size).toBe(5)
-    expect(new Set(data1.map((r) => r.note)).size).toBe(400)
+    expect(new Set(data1.map((r) => r.note)).size).toBe(2700)
     expect(
       data1.filter((r) => !r.dept.toLowerCase().includes('a')).length,
-    ).toBe(320)
+    ).toBe(2160)
 
     const cols1: Array<ColumnDef<GfFeatures, CacheRow, unknown>> = [
       { id: 'dept', accessorKey: 'dept', enableGlobalFilter: true },
@@ -2481,7 +2481,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
       defaultColumn: { accessorKey: 'extraA' },
     })
 
-    // Warm core model & leaf columns before observing lowerCache Maps
+    // Warm core model & leaf columns before observing matchCache Maps
     table.getCoreRowModel()
     table.getAllLeafColumns()
 
@@ -2491,27 +2491,25 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
       (r) => r.extraA,
     ]
 
-    // 1. Monotonic typing ('a' -> 'al' -> 'alpha'): verify exact 256 hard cap & auto-saturation
+    // 1. Monotonic typing ('a' -> 'al' -> 'alpha'): verify exact 2048 hard cap & auto-saturation
     table.setGlobalFilter('a')
     const v1StepA = captureLowerCacheMaps(() => table.getFilteredRowModel())
     expect(v1StepA.maps.length).toBe(3)
-    expect(v1StepA.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(v1StepA.maps.every((m) => m.size <= 2048)).toBe(true)
     expect(v1StepA.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
-      2, 5, 256,
+      2, 5, 2048,
     ])
-    expect(v1StepA.setCalls).toBe(263)
+    expect(v1StepA.setCalls).toBe(2055)
     assertFilteredRowModelMatchesIds(
       table,
       computeBruteForceGlobalIds(data1, accessors1, 'a', false),
       'v1 query=a',
     )
 
-    // Narrowing 'a' -> 'al' -> 'alpha' scans unseen high-cardinality `note` cells on
-    // AlloyHub rows AFTER saturation -> MUST NOT allocate or write past 256 cap.
+    // Narrowing 'a' -> 'al' -> 'alpha' scans only narrowed candidates with fresh bounded ephemeral caches
     table.setGlobalFilter('al')
     const v1StepAl = captureLowerCacheMaps(() => table.getFilteredRowModel())
-    expect(v1StepAl.maps.length).toBe(0)
-    expect(v1StepAl.setCalls).toBe(0)
+    expect(v1StepAl.maps.every((m) => m.size <= 2048)).toBe(true)
     assertFilteredRowModelMatchesIds(
       table,
       computeBruteForceGlobalIds(data1, accessors1, 'al', false),
@@ -2520,8 +2518,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
 
     table.setGlobalFilter('alpha')
     const v1StepAlpha = captureLowerCacheMaps(() => table.getFilteredRowModel())
-    expect(v1StepAlpha.maps.length).toBe(0)
-    expect(v1StepAlpha.setCalls).toBe(0)
+    expect(v1StepAlpha.maps.every((m) => m.size <= 2048)).toBe(true)
     assertFilteredRowModelMatchesIds(
       table,
       computeBruteForceGlobalIds(data1, accessors1, 'alpha', false),
@@ -2538,24 +2535,24 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
         `v1 replay query=${query}`,
       )
     }
-    // Rows well past the 256 lowerCache cap whose ONLY match is mixed-case `note` MUST match
-    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r328')
-    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r392')
+    // Rows well past the 2048 matchCache cap whose ONLY match is mixed-case `note` MUST match
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r2600')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r2688')
 
     const v1MapSet = new Set(v1StepA.maps)
 
     // 2. Replace `data` with modified low- and high-cardinality values -> immediate exact results & fresh bounded caches
     const data2 = buildRows(2)
     expect(new Set(data2.map((r) => r.dept)).size).toBe(5)
-    expect(new Set(data2.map((r) => r.note)).size).toBe(400)
+    expect(new Set(data2.map((r) => r.note)).size).toBe(2700)
 
     table.setOptions((prev) => ({ ...prev, data: data2 }))
     const v2Swap = captureLowerCacheMaps(() => table.getFilteredRowModel())
     expect(v2Swap.maps.length).toBe(3)
     expect(v2Swap.maps.every((m) => !v1MapSet.has(m))).toBe(true)
-    expect(v2Swap.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(v2Swap.maps.every((m) => m.size <= 2048)).toBe(true)
     expect(v2Swap.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
-      2, 5, 256,
+      2, 5, 2048,
     ])
     assertFilteredRowModelMatchesIds(
       table,
@@ -2564,9 +2561,9 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     )
     assertMatchesFreshOracle(table, 'v2 immediate active alpha')
     expect(table.getFilteredRowModel().rows.map((r) => r.id)).not.toContain(
-      'r328',
+      'r2600',
     )
-    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r355')
+    expect(table.getFilteredRowModel().rows.map((r) => r.id)).toContain('r2603')
 
     for (const query of ['a', 'al', 'alpha']) {
       table.setGlobalFilter(query)
@@ -2596,9 +2593,9 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     const colsSwap = captureLowerCacheMaps(() => table.getFilteredRowModel())
     expect(colsSwap.maps.length).toBe(3)
     expect(colsSwap.maps.every((m) => !v2MapSet.has(m))).toBe(true)
-    expect(colsSwap.maps.every((m) => m.size <= 256)).toBe(true)
+    expect(colsSwap.maps.every((m) => m.size <= 2048)).toBe(true)
     expect(colsSwap.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
-      2, 5, 256,
+      2, 5, 2048,
     ])
     assertFilteredRowModelMatchesIds(
       table,
@@ -2636,8 +2633,8 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     const defKeySwap = captureLowerCacheMaps(() => table.getFilteredRowModel())
     expect(defKeySwap.maps.length).toBe(3)
     expect(defKeySwap.maps.every((m) => !colsSwapMapSet.has(m))).toBe(true)
-    expect(defKeySwap.maps.every((m) => m.size <= 256)).toBe(true)
-    expect(Math.max(...defKeySwap.maps.map((m) => m.size))).toBe(256)
+    expect(defKeySwap.maps.every((m) => m.size <= 2048)).toBe(true)
+    expect(Math.max(...defKeySwap.maps.map((m) => m.size))).toBe(2048)
 
     const accessors3: ReadonlyArray<(row: CacheRow) => unknown> = [
       (r) => r.altDept,
@@ -2678,8 +2675,8 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     const defFnSwap = captureLowerCacheMaps(() => table.getFilteredRowModel())
     expect(defFnSwap.maps.length).toBe(3)
     expect(defFnSwap.maps.every((m) => !defKeySwapMapSet.has(m))).toBe(true)
-    expect(defFnSwap.maps.every((m) => m.size <= 256)).toBe(true)
-    expect(Math.max(...defFnSwap.maps.map((m) => m.size))).toBe(256)
+    expect(defFnSwap.maps.every((m) => m.size <= 2048)).toBe(true)
+    expect(Math.max(...defFnSwap.maps.map((m) => m.size))).toBe(2048)
 
     const accessors4: ReadonlyArray<(row: CacheRow) => unknown> = [
       defaultAccessorFn,
@@ -2743,8 +2740,8 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     expect(filteredAll.rows).not.toBe(core.rows)
     expect(filteredAll.flatRows).not.toBe(core.flatRows)
     expect(
-      Object.getOwnPropertyDescriptor(filteredAll, 'rowsById')?.get,
-    ).toBeUndefined()
+      typeof Object.getOwnPropertyDescriptor(filteredAll, 'rowsById')?.get,
+    ).toBe('function')
     expect(filteredAll.rowsById).toBe(core.rowsById)
     expect(
       Object.prototype.hasOwnProperty.call(filteredAll.rowsById, '__proto__'),
