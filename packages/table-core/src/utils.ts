@@ -115,7 +115,7 @@ export function makeObjectMap<TValue = unknown>(): Record<string, TValue> {
  * Checks whether an object owns a key, including null-prototype dictionaries.
  */
 export function hasOwn(obj: object, key: PropertyKey): boolean {
-  return Object.prototype.hasOwnProperty.call(obj, key)
+  return Object.hasOwn(obj, key)
 }
 
 /**

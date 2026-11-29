@@ -334,10 +334,12 @@ function checkPlainRows<
 ): boolean {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!
-    const vc = isRowValuesCacheValid(row, columnsVersion)
-      ? getOwnValuesCache(row)
-      : undefined
-    if (row.getValue !== protoGetValue || (vc && hasOwnCacheKey(vc))) {
+    if (
+      row.getValue !== protoGetValue ||
+      (hasOwn(row, '_valuesCache') &&
+        isRowValuesCacheValid(row, columnsVersion) &&
+        hasOwnCacheKey(getOwnValuesCache(row)!))
+    ) {
       return false
     }
   }

@@ -13,7 +13,6 @@ import {
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
-  hasOwnCacheKey,
   isRowValuesCacheValid,
   isStockFlatRowModel,
   markGroupedGetValue,
@@ -140,16 +139,18 @@ function _createGroupedRowModel<
   const sourceRows = rowModel.rows
   const sourceLen = sourceRows.length
 
+  const [pk0, pk1, pk2] = groupingPlainKeys
   for (let i = 0; i < sourceLen; i++) {
     const row = sourceRows[i]! as Row<TFeatures, TData> &
       Partial<Row_ColumnGrouping>
     const isPlainRow =
       protoGetValue !== undefined && row.getValue === protoGetValue
-    const ownVc =
-      isPlainRow && isRowValuesCacheValid(row, columnsVersion)
+    const vc =
+      isPlainRow &&
+      hasOwn(row, '_valuesCache') &&
+      isRowValuesCacheValid(row, columnsVersion)
         ? getOwnValuesCache(row)
         : undefined
-    const vc = ownVc && hasOwnCacheKey(ownVc) ? ownVc : undefined
     const orig = isPlainRow
       ? (row.original as Record<string, unknown> | null | undefined)
       : undefined
@@ -161,9 +162,17 @@ function _createGroupedRowModel<
       const groupingValue = getGroupingValue
         ? readRowGroupingValue(row, colId, columnsVersion, getGroupingValue)
         : isPlainRow && pk !== undefined
-          ? vc && colId in vc && hasOwn(vc, colId)
+          ? vc && hasOwn(vc, colId)
             ? vc[colId]
-            : orig?.[pk]
+            : orig != null
+              ? d === 0
+                ? orig[pk0!]
+                : d === 1
+                  ? orig[pk1!]
+                  : d === 2
+                    ? orig[pk2!]
+                    : orig[pk]
+              : undefined
           : row.getValue(colId)
 
       const resKey =
