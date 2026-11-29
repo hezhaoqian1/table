@@ -34,15 +34,9 @@ export const columnOrderingFeature: TableFeature = {
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnOrderingFeature', prototype, table, {
-      column_getIndex: {
-        fn: (column, position) => column_getIndex(column, position),
-      },
-      column_getIsFirstColumn: {
-        fn: (column, position) => column_getIsFirstColumn(column, position),
-      },
-      column_getIsLastColumn: {
-        fn: (column, position) => column_getIsLastColumn(column, position),
-      },
+      column_getIndex: { fn: column_getIndex },
+      column_getIsFirstColumn: { fn: column_getIsFirstColumn },
+      column_getIsLastColumn: { fn: column_getIsLastColumn },
     })
   },
 

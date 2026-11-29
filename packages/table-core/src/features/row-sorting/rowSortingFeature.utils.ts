@@ -271,41 +271,28 @@ export function column_toggleSorting<
   multi?: boolean,
 ) {
   // this needs to be outside of table.setSorting to be in sync with rerender
-  const nextSortingOrder = column_getNextSortingOrder(
-    column,
-    multi && column_getCanMultiSort(column),
-  )
+  const canMulti = Boolean(multi && column_getCanMultiSort(column))
+  const nextSortingOrder = column_getNextSortingOrder(column, canMulti)
   const hasManualValue = typeof desc !== 'undefined'
 
   table_setSorting(column.table, (old) => {
     const nextDesc = hasManualValue ? desc : nextSortingOrder === 'desc'
-    const isMultiMode = !!(
-      old.length &&
-      column_getCanMultiSort(column) &&
-      multi
+    const isMultiMode = Boolean(old.length && canMulti)
+    const exists = old.some((d) => d.id === column.id)
+
+    if (exists && !hasManualValue && !nextSortingOrder) {
+      return isMultiMode ? old.filter((d) => d.id !== column.id) : []
+    }
+    if (!isMultiMode) return [{ id: column.id, desc: nextDesc }]
+    if (exists) {
+      return old.map((d) => (d.id === column.id ? { ...d, desc: nextDesc } : d))
+    }
+    const next = [...old, { id: column.id, desc: nextDesc }]
+    next.splice(
+      0,
+      next.length - (column.table.options.maxMultiSortColCount ?? Infinity),
     )
-
-    if (old.some((d) => d.id === column.id)) {
-      if (!hasManualValue && !nextSortingOrder) {
-        return isMultiMode ? old.filter((d) => d.id !== column.id) : []
-      }
-      return isMultiMode
-        ? old.map((d) => (d.id === column.id ? { ...d, desc: nextDesc } : d))
-        : [{ id: column.id, desc: nextDesc }]
-    }
-
-    if (isMultiMode) {
-      const next = [...old, { id: column.id, desc: nextDesc }]
-      next.splice(
-        0,
-        next.length -
-          (column.table.options.maxMultiSortColCount ??
-            Number.MAX_SAFE_INTEGER),
-      )
-      return next
-    }
-
-    return [{ id: column.id, desc: nextDesc }]
+    return next
   })
 }
 

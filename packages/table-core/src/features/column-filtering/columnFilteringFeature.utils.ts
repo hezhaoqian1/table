@@ -75,15 +75,13 @@ export function column_getAutoFilterFn<
       ? 'includesString'
       : t === 'number'
         ? 'inNumberRange'
-        : t === 'boolean'
-          ? 'equals'
-          : Array.isArray(value)
-            ? 'arrIncludes'
-            : Object.prototype.toString.call(value) === '[object Date]'
-              ? 'inDateRange'
-              : value !== null && t === 'object'
-                ? 'equals'
-                : 'weakEquals'
+        : Array.isArray(value)
+          ? 'arrIncludes'
+          : Object.prototype.toString.call(value) === '[object Date]'
+            ? 'inDateRange'
+            : t === 'boolean' || (value !== null && t === 'object')
+              ? 'equals'
+              : 'weakEquals'
 
   const filterFn = filterFns?.[filterFnName]
 
@@ -279,21 +277,14 @@ export function table_setColumnFilters<
 ) {
   const leafColumnsById = table.getAllLeafColumnsById()
 
-  const updateFn = (old: ColumnFiltersState) => {
-    return functionalUpdate(updater, old).filter((filter) => {
+  const updateFn = (old: ColumnFiltersState) =>
+    functionalUpdate(updater, old).filter((filter) => {
       const column = leafColumnsById[filter.id]
-
-      if (column) {
-        const filterFn = column_getFilterFn(column)
-
-        if (shouldAutoRemoveFilter(filterFn, filter.value, column)) {
-          return false
-        }
-      }
-
-      return true
+      return (
+        !column ||
+        !shouldAutoRemoveFilter(column_getFilterFn(column), filter.value, column)
+      )
     })
-  }
 
   setStateSlice(table, 'columnFilters', updateFn)
 }
@@ -344,13 +335,9 @@ export function shouldAutoRemoveFilter<
   value?: any,
   column?: Column_Internal<TFeatures, TData, TValue>,
 ) {
-  if (typeof value === 'undefined') {
-    return true
-  }
-
-  if (filterFn?.autoRemove) {
-    return !!filterFn.autoRemove(value, column as any)
-  }
-
-  return typeof value === 'string' && !value
+  return value === undefined
+    ? true
+    : filterFn?.autoRemove
+      ? !!filterFn.autoRemove(value, column as any)
+      : value === ''
 }

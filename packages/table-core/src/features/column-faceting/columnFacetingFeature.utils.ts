@@ -5,6 +5,17 @@ import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Table_Internal } from '../../types/Table'
 import type { Column_Internal } from '../../types/Column'
 
+function resolveColumnFacet<TResult>(
+  map: Record<string, (() => TResult) | undefined>,
+  columnId: string,
+  create: () => (() => TResult) | undefined,
+  fallback: () => () => TResult,
+): TResult {
+  return (map[columnId] ??= create() ?? fallback())()
+}
+
+const returnUndefined = () => undefined
+
 /**
  * Computes min and max numeric facet values for one column.
  *
@@ -24,17 +35,12 @@ export function column_getFacetedMinMaxValues<
   column: Column_Internal<TFeatures, TData, TValue>,
   table: Table_Internal<TFeatures, TData>,
 ): [number, number] | undefined {
-  const facetedMinMaxValues = (table._rowModels.facetedMinMaxValues ??=
-    makeObjectMap())
-  let facetedMinMaxValuesFn = facetedMinMaxValues[column.id]
-
-  if (!facetedMinMaxValuesFn) {
-    facetedMinMaxValuesFn = facetedMinMaxValues[column.id] =
-      table.options.features.facetedMinMaxValues?.(table, column.id) ??
-      (() => undefined)
-  }
-
-  return facetedMinMaxValuesFn()
+  return resolveColumnFacet(
+    (table._rowModels.facetedMinMaxValues ??= makeObjectMap()),
+    column.id,
+    () => table.options.features.facetedMinMaxValues?.(table, column.id),
+    () => returnUndefined,
+  )
 }
 
 /**
@@ -58,17 +64,12 @@ export function column_getFacetedRowModel<
   table: Table_Internal<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
   const columnId = column?.id ?? ''
-  const facetedRowModels = (table._rowModels.facetedRowModels ??=
-    makeObjectMap())
-  let facetedRowModelFn = facetedRowModels[columnId]
-
-  if (!facetedRowModelFn) {
-    facetedRowModelFn = facetedRowModels[columnId] =
-      table.options.features.facetedRowModel?.(table, columnId) ??
-      (() => table.getPreFilteredRowModel())
-  }
-
-  return facetedRowModelFn()
+  return resolveColumnFacet(
+    (table._rowModels.facetedRowModels ??= makeObjectMap()),
+    columnId,
+    () => table.options.features.facetedRowModel?.(table, columnId),
+    () => () => table.getPreFilteredRowModel(),
+  )
 }
 
 /**
@@ -90,17 +91,12 @@ export function column_getFacetedUniqueValues<
   column: Column_Internal<TFeatures, TData, TValue>,
   table: Table_Internal<TFeatures, TData>,
 ): Map<any, number> {
-  const facetedUniqueValues = (table._rowModels.facetedUniqueValues ??=
-    makeObjectMap())
-  let facetedUniqueValuesFn = facetedUniqueValues[column.id]
-
-  if (!facetedUniqueValuesFn) {
-    facetedUniqueValuesFn = facetedUniqueValues[column.id] =
-      table.options.features.facetedUniqueValues?.(table, column.id) ??
-      createStableEmptyMapFn()
-  }
-
-  return facetedUniqueValuesFn()
+  return resolveColumnFacet(
+    (table._rowModels.facetedUniqueValues ??= makeObjectMap()),
+    column.id,
+    () => table.options.features.facetedUniqueValues?.(table, column.id),
+    createStableEmptyMapFn,
+  )
 }
 
 // The no-factory fallback must return the same Map instance on every read so
@@ -126,14 +122,9 @@ export function table_getGlobalFacetedMinMaxValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): undefined | [number, number] {
-  if (!table._rowModels.globalFacetedMinMaxValues) {
-    table._rowModels.globalFacetedMinMaxValues =
-      table.options.features.facetedMinMaxValues?.(table, '__global__') ??
-      (() => undefined)
-  }
-
-  const facetedMinMaxValuesFn = table._rowModels.globalFacetedMinMaxValues
-  return facetedMinMaxValuesFn()
+  return (table._rowModels.globalFacetedMinMaxValues ??=
+    table.options.features.facetedMinMaxValues?.(table, '__global__') ??
+    returnUndefined)()
 }
 
 /**
@@ -152,14 +143,9 @@ export function table_getGlobalFacetedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  if (!table._rowModels.globalFacetedRowModel) {
-    table._rowModels.globalFacetedRowModel =
-      table.options.features.facetedRowModel?.(table, '__global__') ??
-      (() => table.getPreFilteredRowModel())
-  }
-
-  const facetedRowModelFn = table._rowModels.globalFacetedRowModel
-  return facetedRowModelFn()
+  return (table._rowModels.globalFacetedRowModel ??=
+    table.options.features.facetedRowModel?.(table, '__global__') ??
+    (() => table.getPreFilteredRowModel()))()
 }
 
 /**
@@ -177,12 +163,7 @@ export function table_getGlobalFacetedUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): Map<any, number> {
-  if (!table._rowModels.globalFacetedUniqueValues) {
-    table._rowModels.globalFacetedUniqueValues =
-      table.options.features.facetedUniqueValues?.(table, '__global__') ??
-      createStableEmptyMapFn()
-  }
-
-  const facetedUniqueValuesFn = table._rowModels.globalFacetedUniqueValues
-  return facetedUniqueValuesFn()
+  return (table._rowModels.globalFacetedUniqueValues ??=
+    table.options.features.facetedUniqueValues?.(table, '__global__') ??
+    createStableEmptyMapFn())()
 }

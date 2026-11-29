@@ -136,12 +136,8 @@ export function header_getResizeHandler<
       return
     }
 
-    if (isTouchStartEvent(event)) {
-      // lets not respond to multiple touches (e.g. 2 or 3 fingers)
-      if (event.touches.length > 1) {
-        return
-      }
-    }
+    const isTouch = isTouchStartEvent(event)
+    if (isTouch && event.touches.length > 1) return
 
     const startSize = header_getSize(header)
 
@@ -152,7 +148,7 @@ export function header_getResizeHandler<
         column_getSize(leafHeader.column),
       ])
 
-    const clientX = isTouchStartEvent(event)
+    const clientX = isTouch
       ? Math.round(event.touches[0]!.clientX)
       : (event as MouseEvent).clientX
 
@@ -243,16 +239,14 @@ export function header_getResizeHandler<
 
     const onMove = (clientXPos?: number) => {
       latestMoveX = clientXPos
-      if (typeof requestAnimationFrame !== 'function') {
-        updateOffset(false, clientXPos)
-        return
-      }
       if (moveRafId !== null) {
         hasPendingMove = true
         return
       }
       updateOffset(false, clientXPos)
-      moveRafId = requestAnimationFrame(flushMove)
+      if (typeof requestAnimationFrame === 'function') {
+        moveRafId = requestAnimationFrame(flushMove)
+      }
     }
 
     const onEnd = (clientXPos?: number) => {
@@ -278,74 +272,58 @@ export function header_getResizeHandler<
     const contextDocument =
       _contextDocument || (typeof document !== 'undefined' ? document : null)
 
-    const mouseMoveHandler = (e: MouseEvent) => onMove(e.clientX)
-    const mouseUpHandler = (e: MouseEvent) => {
-      contextDocument?.removeEventListener('mousemove', mouseMoveHandler)
-      contextDocument?.removeEventListener('mouseup', mouseUpHandler)
-      onEnd(e.clientX)
-    }
-
-    const touchMoveHandler = (touchEvent: TouchEvent) => {
-      if (touchEvent.cancelable) {
-        touchEvent.preventDefault()
-        touchEvent.stopPropagation()
-      }
-      onMove(touchEvent.touches[0]!.clientX)
-      return false
-    }
-    const touchUpHandler = (e: TouchEvent) => {
-      removeTouchEvents()
+    const stop = (e: Event) => {
       if (e.cancelable) {
         e.preventDefault()
         e.stopPropagation()
       }
-      onEnd(e.touches[0]?.clientX)
     }
-    // the browser fires touchcancel instead of touchend when it takes over
-    // the gesture (system gesture, scroll takeover, tab switch); without
-    // this the non-passive touchmove listener stays on the document forever
-    const touchCancelHandler = () => {
-      removeTouchEvents()
-      onEnd()
+    const cleanup = () => {
+      for (const [type, fn] of listeners) {
+        contextDocument?.removeEventListener(type, fn)
+      }
     }
-
-    const removeTouchEvents = () => {
-      contextDocument?.removeEventListener('touchmove', touchMoveHandler)
-      contextDocument?.removeEventListener('touchend', touchUpHandler)
-      contextDocument?.removeEventListener('touchcancel', touchCancelHandler)
-    }
+    const listeners: Array<[string, EventListener]> = isTouch
+      ? [
+          [
+            'touchmove',
+            (e) => {
+              stop(e)
+              onMove((e as TouchEvent).touches[0]!.clientX)
+            },
+          ],
+          [
+            'touchend',
+            (e) => {
+              cleanup()
+              stop(e)
+              onEnd((e as TouchEvent).touches[0]?.clientX)
+            },
+          ],
+          [
+            'touchcancel',
+            () => {
+              cleanup()
+              onEnd()
+            },
+          ],
+        ]
+      : [
+          ['mousemove', (e) => onMove((e as MouseEvent).clientX)],
+          [
+            'mouseup',
+            (e) => {
+              cleanup()
+              onEnd((e as MouseEvent).clientX)
+            },
+          ],
+        ]
 
     const passiveIfSupported = passiveEventSupported()
       ? { passive: false }
       : false
-
-    if (isTouchStartEvent(event)) {
-      contextDocument?.addEventListener(
-        'touchmove',
-        touchMoveHandler,
-        passiveIfSupported,
-      )
-      contextDocument?.addEventListener(
-        'touchend',
-        touchUpHandler,
-        passiveIfSupported,
-      )
-      contextDocument?.addEventListener(
-        'touchcancel',
-        touchCancelHandler,
-        passiveIfSupported,
-      )
-    } else {
-      contextDocument?.addEventListener(
-        'mousemove',
-        mouseMoveHandler,
-        passiveIfSupported,
-      )
-      contextDocument?.addEventListener(
-        'mouseup',
-        mouseUpHandler,
-        passiveIfSupported,
-      )
+    for (const [type, fn] of listeners) {
+      contextDocument?.addEventListener(type, fn, passiveIfSupported)
     }
 
     table_setColumnResizing(column.table, (old) => ({

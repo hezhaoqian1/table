@@ -34,21 +34,14 @@ export const columnResizingFeature: TableFeature = {
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnResizingFeature', prototype, table, {
-      column_getCanResize: {
-        fn: (column) => column_getCanResize(column),
-      },
-      column_getIsResizing: {
-        fn: (column) => column_getIsResizing(column),
-      },
+      column_getCanResize: { fn: column_getCanResize },
+      column_getIsResizing: { fn: column_getIsResizing },
     })
   },
 
   assignHeaderPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnResizingFeature', prototype, table, {
-      header_getResizeHandler: {
-        fn: (header, _contextDocument) =>
-          header_getResizeHandler(header, _contextDocument),
-      },
+      header_getResizeHandler: { fn: header_getResizeHandler },
     })
   },
 

@@ -50,15 +50,11 @@ export const columnVisibilityFeature: TableFeature = {
           column.columns,
         ],
       },
-      column_getCanHide: {
-        fn: (column) => column_getCanHide(column),
-      },
+      column_getCanHide: { fn: column_getCanHide },
       column_getToggleVisibilityHandler: {
-        fn: (column) => column_getToggleVisibilityHandler(column),
+        fn: column_getToggleVisibilityHandler,
       },
-      column_toggleVisibility: {
-        fn: (column, visible) => column_toggleVisibility(column, visible),
-      },
+      column_toggleVisibility: { fn: column_toggleVisibility },
     })
   },
 

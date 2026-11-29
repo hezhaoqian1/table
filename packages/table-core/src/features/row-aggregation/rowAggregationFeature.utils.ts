@@ -23,7 +23,6 @@ import type {
   AggregationContext,
   AggregationFnDef,
   AggregationFnDescriptor,
-  AggregationFnRef,
   AggregationMergeContext,
   AggregationValueOptions,
   ColumnAggregationValue,
@@ -46,10 +45,6 @@ interface ResolvedAggregationFnsCacheEntry<
   o: unknown
   r: unknown
   v: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>
-}
-
-function isAggregationFnDef(value: unknown): value is AggregationFnDef {
-  return !!value && typeof value === 'object' && 'aggregate' in value
 }
 
 function isAggregationFnDescriptor(
@@ -92,6 +87,18 @@ function collectAggregationRow<
   }
 }
 
+function collectAll<TFeatures extends TableFeatures, TData extends RowData>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+  maxDepth: number,
+  seen?: Set<string>,
+): Array<Row<TFeatures, TData>> {
+  const result: Array<Row<TFeatures, TData>> = []
+  for (let i = 0; i < rows.length; i++) {
+    collectAggregationRow(rows[i]!, 0, maxDepth, result, seen)
+  }
+  return result
+}
+
 /**
  * Selects unique rows at a maximum relative depth in encounter order.
  * Branches that end before the requested depth contribute their deepest row.
@@ -103,15 +110,7 @@ export function normalizeAggregationRows<
   rows: ReadonlyArray<Row<TFeatures, TData>>,
   maxDepth = 0,
 ): Array<Row<TFeatures, TData>> {
-  const result: Array<Row<TFeatures, TData>> = []
-  const seen = new Set<string>()
-  const normalizedMaxDepth = resolveMaxAggregationDepth(maxDepth)
-
-  for (let i = 0; i < rows.length; i++) {
-    collectAggregationRow(rows[i]!, 0, normalizedMaxDepth, result, seen)
-  }
-
-  return result
+  return collectAll(rows, resolveMaxAggregationDepth(maxDepth), new Set())
 }
 
 /**
@@ -129,39 +128,9 @@ export function normalizeUniqueAggregationRows<
   maxDepth = 0,
 ): ReadonlyArray<Row<TFeatures, TData>> {
   const normalizedMaxDepth = resolveMaxAggregationDepth(maxDepth)
-
-  let needsDescent = false
-  if (normalizedMaxDepth > 0) {
-    for (let i = 0; i < rows.length; i++) {
-      if (rows[i]!.subRows.length) {
-        needsDescent = true
-        break
-      }
-    }
-  }
-  if (!needsDescent) return rows
-
-  const result: Array<Row<TFeatures, TData>> = []
-
-  for (let i = 0; i < rows.length; i++) {
-    collectAggregationRow(rows[i]!, 0, normalizedMaxDepth, result)
-  }
-
-  return result
-}
-
-function getAutoAggregationFnName(
-  value: unknown,
-): 'extent' | 'sum' | undefined {
-  if (typeof value === 'number') {
-    return 'sum'
-  }
-
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return 'extent'
-  }
-
-  return undefined
+  return !normalizedMaxDepth || !rows.some((r) => r.subRows.length)
+    ? rows
+    : collectAll(rows, normalizedMaxDepth)
 }
 
 /** Resolves the `sum` or `extent` definition inferred from the first core row. */
@@ -174,7 +143,12 @@ export function column_getAutoAggregationFn<
   const value = (isStockFlatRowModel(core) ? core.rows : core.flatRows)[0]
     ?.getValue(column.id)
 
-  const name = getAutoAggregationFnName(value)
+  const name =
+    typeof value === 'number'
+      ? 'sum'
+      : value instanceof Date && !Number.isNaN(value.getTime())
+        ? 'extent'
+        : undefined
   if (!name) return undefined
 
   const aggregationFn = column.table._rowModelFns.aggregationFns?.[name]
@@ -193,9 +167,9 @@ function resolveAggregationFn<
   TData extends RowData,
 >(
   column: Column_Internal<TFeatures, TData, any>,
-  ref: AggregationFnRef<TFeatures, TData, any, any>,
+  ref: unknown,
 ): AggregationFnDef<TFeatures, TData, any, any> | undefined {
-  if (isAggregationFnDef(ref)) return ref as any
+  if (ref && typeof ref === 'object' && 'aggregate' in ref) return ref as any
   if (ref === 'auto') return column_getAutoAggregationFn(column)
 
   const aggregationFn =
@@ -272,30 +246,23 @@ export function column_getAggregationFns<
   for (let i = 0; i < option.length; i++) {
     const item = option[i]
     const id = getItemId(item)
+    const invalid = id === undefined || ids[id]! > 1
 
-    if (id === undefined) {
-      if (process.env.NODE_ENV === 'development') {
-        console.warn(
-          `aggregationFn at index ${i} for column '${column.id}' needs a stable id`,
-        )
-      }
-      resolved.push({ aggregationFn: undefined, id: undefined })
-      continue
+    if (process.env.NODE_ENV === 'development' && invalid) {
+      console.warn(
+        id === undefined
+          ? `aggregationFn at index ${i} for column '${column.id}' needs a stable id`
+          : `aggregationFn id '${id}' for column '${column.id}' is duplicated`,
+      )
     }
 
-    if (ids[id]! > 1) {
-      if (process.env.NODE_ENV === 'development') {
-        console.warn(
-          `aggregationFn id '${id}' for column '${column.id}' is duplicated`,
-        )
-      }
-      resolved.push({ aggregationFn: undefined, id })
-      continue
-    }
-
-    const ref = isAggregationFnDescriptor(item) ? item.aggregationFn : item
     resolved.push({
-      aggregationFn: resolveAggregationFn(column, ref),
+      aggregationFn: invalid
+        ? undefined
+        : resolveAggregationFn(
+            column,
+            isAggregationFnDescriptor(item) ? item.aggregationFn : item,
+          ),
       id,
     })
   }
@@ -527,18 +494,13 @@ export function aggregateColumnValue<
   const columnsVersion = getTableColumnsVersion(internalColumn.table)
   const protoGetValue = getRowProtoGetValue(internalColumn.table)
 
-  let canMerge = false
-  if (subRows && subRows.length > 0) {
-    canMerge = true
-    for (let i = 0; i < subRows.length; i++) {
-      const gColId = (subRows[i] as { groupingColumnId?: string })
-        .groupingColumnId
-      if (!gColId || gColId === columnId) {
-        canMerge = false
-        break
-      }
-    }
-  }
+  let canMerge = Boolean(
+    subRows?.length &&
+      subRows.every((r) => {
+        const g = (r as { groupingColumnId?: string }).groupingColumnId
+        return g && g !== columnId
+      }),
+  )
 
   const selectRows = (src: ReadonlyArray<Row<TFeatures, TData>>) =>
     uniqueRows
@@ -563,7 +525,7 @@ export function aggregateColumnValue<
     !isMultiple && entries.length === 1 ? entries[0]?.aggregationFn : undefined
   const singleMeta = getTrustedBuiltInMeta(singleDef)
   const singlePartialKind: 0 | 1 | 2 | 4 =
-    singleMeta?.kind === 1 || singleMeta?.kind === 2 || singleMeta?.kind === 4
+    singleMeta && singleMeta.kind && singleMeta.kind !== 3
       ? singleMeta.kind
       : 0
   const cacheRow = uniqueRows ? groupingRow : undefined
@@ -618,19 +580,29 @@ export function aggregateColumnValue<
       node: Row<TFeatures, TData>,
       res: unknown,
     ): unknown => {
-      if (singlePartialKind === 4) {
-        setRowPartial(node, singlePartialKey, res)
-        return res
-      }
-      aggHost._aggregationValuesCacheVersion = columnsVersion
-      const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
-      if (singlePartialKind) {
-        setRowPartial(node, singlePartialKey, res)
-        cache[columnId] = finishPartial(singlePartialKind, res)
-      } else {
-        cache[columnId] = res
+      if (singlePartialKind) setRowPartial(node, singlePartialKey, res)
+      if (singlePartialKind !== 4) {
+        aggHost._aggregationValuesCacheVersion = columnsVersion
+        ;(aggHost._aggregationValuesCache ??= makeObjectMap())[columnId] =
+          singlePartialKind ? finishPartial(singlePartialKind, res) : res
       }
       return res
+    }
+
+    const evalMerged = (
+      children: ReadonlyArray<Row<TFeatures, TData>>,
+    ): unknown => {
+      const len = children.length
+      const results = new Array<unknown>(len)
+      for (let i = 0; i < len; i++) {
+        const r = evalNode(children[i]!)
+        if (r === EVAL_BAIL) return EVAL_BAIL
+        results[i] = r
+      }
+      if (singlePartialKind) return mergePartials(isMean, results)
+      ctx.subRowResults = results
+      ctx.subRows = children
+      return mergeFn!(ctx)
     }
 
     const evalNode = (node: Row<TFeatures, TData>): unknown => {
@@ -679,22 +651,8 @@ export function aggregateColumnValue<
         if (allNonGrouped) {
           leafRows = children
         } else if (allGroupedOther) {
-          const len = children.length
-          const results = new Array<unknown>(len)
-          for (let i = 0; i < len; i++) {
-            const r = evalNode(children[i]!)
-            if (r === EVAL_BAIL) return EVAL_BAIL
-            results[i] = r
-          }
-          let res: unknown
-          if (singlePartialKind) {
-            res = mergePartials(isMean, results)
-          } else {
-            ctx.subRowResults = results
-            ctx.subRows = children
-            res = mergeFn!(ctx)
-          }
-          return cacheNode(aggHost, node, res)
+          const res = evalMerged(children)
+          return res === EVAL_BAIL ? EVAL_BAIL : cacheNode(aggHost, node, res)
         } else {
           return delegateNode(node)
         }
@@ -725,26 +683,13 @@ export function aggregateColumnValue<
       return cacheNode(aggHost, node, res)
     }
 
-    const topLen = subRows.length
-    const topResults = new Array<unknown>(topLen)
-    let bailed = false
-    for (let i = 0; i < topLen; i++) {
-      const r = evalNode(subRows[i]!)
-      if (r === EVAL_BAIL) {
-        bailed = true
-        break
-      }
-      topResults[i] = r
-    }
-    if (!bailed) {
+    const topRes = evalMerged(subRows)
+    if (topRes !== EVAL_BAIL) {
       if (singlePartialKind) {
-        const part = mergePartials(isMean, topResults)
-        setRowPartial(cacheRow, singlePartialKey, part)
-        return finishPartial(singlePartialKind, part)
+        setRowPartial(cacheRow, singlePartialKey, topRes)
+        return finishPartial(singlePartialKind, topRes)
       }
-      ctx.subRowResults = topResults
-      ctx.subRows = subRows
-      return mergeFn!(ctx)
+      return topRes
     }
     canMerge = false
   }
@@ -771,10 +716,7 @@ export function aggregateColumnValue<
 
     const aggMeta = getTrustedBuiltInMeta(definition)
 
-    if (
-      aggMeta &&
-      (aggMeta.kind === 1 || aggMeta.kind === 2 || aggMeta.kind === 4)
-    ) {
+    if (aggMeta && aggMeta.kind && aggMeta.kind !== 3) {
       return runHierarchicalPartial(
         aggMeta.kind,
         columnId,
@@ -833,11 +775,12 @@ export function aggregateColumnValue<
           entry.id,
         )
       }
-      return definition.merge({
-        ...context,
-        subRowResults,
-        subRows: ctxSubRows,
-      })
+      ;(
+        context as AggregationMergeContext<TFeatures, TData, unknown, unknown>
+      ).subRowResults = subRowResults
+      return definition.merge(
+        context as AggregationMergeContext<TFeatures, TData, unknown, unknown>,
+      )
     }
 
     return useDirectOrig

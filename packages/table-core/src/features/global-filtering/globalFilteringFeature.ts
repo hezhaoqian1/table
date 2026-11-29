@@ -95,9 +95,7 @@ export const globalFilteringFeature: TableFeature = {
 
   assignColumnPrototype: (prototype, table) => {
     assignPrototypeAPIs('globalFilteringFeature', prototype, table, {
-      column_getCanGlobalFilter: {
-        fn: (column) => column_getCanGlobalFilter(column),
-      },
+      column_getCanGlobalFilter: { fn: column_getCanGlobalFilter },
     })
   },
 

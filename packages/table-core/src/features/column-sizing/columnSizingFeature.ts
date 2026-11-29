@@ -54,15 +54,9 @@ export const columnSizingFeature: TableFeature = {
       },
       // O(1) lookups into the memoized table-level offsets, so no per-column
       // memos here
-      column_getStart: {
-        fn: (column, position) => column_getStart(column, position),
-      },
-      column_getAfter: {
-        fn: (column, position) => column_getAfter(column, position),
-      },
-      column_resetSize: {
-        fn: (column) => column_resetSize(column),
-      },
+      column_getStart: { fn: column_getStart },
+      column_getAfter: { fn: column_getAfter },
+      column_resetSize: { fn: column_resetSize },
     })
   },
 

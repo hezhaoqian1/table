@@ -125,6 +125,36 @@ function buildRowsById<
   return map
 }
 
+function emptyRowModel<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(): RowModel<TFeatures, TData> {
+  return { rows: [], flatRows: [], rowsById: makeObjectMap() }
+}
+
+function buildSelectedMap<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(rows: ReadonlyArray<Row<TFeatures, TData>>): RowSelectionState {
+  const map = makeObjectMap<true>()
+  for (let i = 0; i < rows.length; i++) {
+    map[rows[i]!.id] = true
+  }
+  return map
+}
+
+function createToggleAllHandler<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  toggle: (table: Table_Internal<TFeatures, TData>, value?: boolean) => void,
+) {
+  return (e: unknown) => {
+    toggle(table, ((e as MouseEvent).target as HTMLInputElement).checked)
+  }
+}
+
 // State APIs
 
 /**
@@ -303,10 +333,7 @@ export function table_toggleAllRowsSelected<
         isStockFlatRowModel(preGroupedRowModel) ||
         (preGroupedRowModel.rows.length === len &&
           !preGroupedFlatRows.some((r) => r.subRows.length))
-      const rowSelection = makeObjectMap<true>()
-      for (let i = 0; i < len; i++) {
-        rowSelection[preGroupedFlatRows[i]!.id] = true
-      }
+      const rowSelection = buildSelectedMap(preGroupedFlatRows)
       let extraKeys = false
       if (!isSameAll) {
         const nullOld = isNullProto(old)
@@ -418,11 +445,7 @@ function getSelectedModelFor<
       table_getIsSomeRowsSelected,
     )
   ) {
-    return {
-      rows: [],
-      flatRows: [],
-      rowsById: makeObjectMap(),
-    }
+    return emptyRowModel()
   }
 
   return selectRowsFn(rowModel, table)
@@ -672,12 +695,7 @@ export function table_getToggleAllRowsSelectedHandler<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return (e: unknown) => {
-    table_toggleAllRowsSelected(
-      table,
-      ((e as MouseEvent).target as HTMLInputElement).checked,
-    )
-  }
+  return createToggleAllHandler(table, table_toggleAllRowsSelected)
 }
 
 /**
@@ -695,12 +713,7 @@ export function table_getToggleAllPageRowsSelectedHandler<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return (e: unknown) => {
-    table_toggleAllPageRowsSelected(
-      table,
-      ((e as MouseEvent).target as HTMLInputElement).checked,
-    )
-  }
+  return createToggleAllHandler(table, table_toggleAllPageRowsSelected)
 }
 
 // Row APIs
@@ -744,13 +757,9 @@ export function row_toggleSelected<
       const nextD = new Set(oldEntry.d)
       if (resolvedValue) nextD.delete(row.id)
       else if (old[row.id]) nextD.add(row.id)
-      const modelRows = oldEntry.r.rows
-      const rowSelection = makeObjectMap<true>()
-      for (let i = 0; i < modelRows.length; i++) {
-        rowSelection[modelRows[i]!.id] = true
-      }
+      const rowSelection = buildSelectedMap(oldEntry.r.rows)
       for (const id of nextD) delete rowSelection[id]
-      if (modelRows.some((r) => rowSelection[r.id])) {
+      if (oldEntry.r.rows.some((r) => rowSelection[r.id])) {
         allSelectedRowModelMap.set(rowSelection, {
           r: oldEntry.r,
           f: true,
@@ -963,8 +972,7 @@ function selectRowRange<TFeatures extends TableFeatures, TData extends RowData>(
   if (
     rows[anchorIndex]?.id !== anchorRow.id ||
     rows[rowIndex]?.id !== row.id ||
-    !row_getCanMultiSelect(anchorRow) ||
-    !row_getCanMultiSelect(row)
+    !row_getCanMultiSelect(anchorRow)
   ) {
     return false
   }
@@ -1177,11 +1185,7 @@ export function selectRowsFn<
 ): RowModel<TFeatures, TData> {
   const rowSelection = table.atoms.rowSelection?.get()
   if (!rowSelection) {
-    return {
-      rows: [],
-      flatRows: [],
-      rowsById: makeObjectMap(),
-    }
+    return emptyRowModel()
   }
 
   const makeFlatModel = (

@@ -45,14 +45,11 @@ export function column_toggleGrouping<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  table_setGrouping(column.table, (old) => {
-    // Find any existing grouping for this column
-    if (old.includes(column.id)) {
-      return old.filter((d) => d !== column.id)
-    }
-
-    return [...old, column.id]
-  })
+  table_setGrouping(column.table, (old) =>
+    old.includes(column.id)
+      ? old.filter((d) => d !== column.id)
+      : [...old, column.id],
+  )
 }
 
 /**
@@ -94,7 +91,7 @@ export function column_getIsGrouped<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): boolean {
-  return !!column.table.atoms.grouping?.get()?.includes(column.id)
+  return column_getGroupedIndex(column) > -1
 }
 
 /**

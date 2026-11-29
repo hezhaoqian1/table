@@ -33,31 +33,14 @@ function getPinnedRowMap(
   if (cached) return cached
 
   const map = makeObjectMap<RowPinningPosition>()
-  if (bottom) {
-    for (let i = 0; i < bottom.length; i++) {
-      map[bottom[i]!] = 'bottom'
-    }
-  }
-  if (top) {
-    for (let i = 0; i < top.length; i++) {
-      map[top[i]!] = 'top'
-    }
+  for (const [pos, ids] of [
+    ['bottom', bottom],
+    ['top', top],
+  ] as const) {
+    if (ids) for (let i = 0; i < ids.length; i++) map[ids[i]!] = pos
   }
   pinnedRowMapCache.set(rowPinning, map)
   return map
-}
-
-function filterOutIds(
-  ids: ReadonlyArray<string> | undefined,
-  exclude: Set<string>,
-): Array<string> {
-  const result: Array<string> = []
-  if (!ids) return result
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i]!
-    if (!exclude.has(id)) result.push(id)
-  }
-  return result
 }
 
 // State Utils
@@ -152,10 +135,11 @@ export function table_getIsSomeRowsPinned<
     | Partial<RowPinningState>
     | undefined
 
-  if (!position) {
-    return Boolean(rowPinning?.top?.length || rowPinning?.bottom?.length)
-  }
-  return Boolean(rowPinning?.[position]?.length)
+  return Boolean(
+    position
+      ? rowPinning?.[position]?.length
+      : rowPinning?.top?.length || rowPinning?.bottom?.length,
+  )
 }
 
 function stockRowIndex<TFeatures extends TableFeatures, TData extends RowData>(
@@ -190,7 +174,7 @@ function table_getPinnedRows<
     for (let i = 0; i < pinnedRowIds.length; i++) {
       const rowId = pinnedRowIds[i]!
       let fullRow: Row<TFeatures, TData> | undefined
-      if (flatStock && !rowId.includes('.')) {
+      if (flatStock) {
         fullRow = core.rows[stockRowIndex(core.rows, rowId)]
       } else {
         preById ??= prePaginated.rowsById
@@ -297,10 +281,9 @@ export function table_getCenterRows<
   const len = allRows.length
   const core = len > 256 ? table.getCoreRowModel() : undefined
   if (core && allRows === core.rows && isStockFlatRowModel(core, true)) {
-    const ids = Object.keys(pinnedMap)
     const excluded: Array<number> = []
-    for (let i = 0; i < ids.length; i++) {
-      const idx = stockRowIndex(allRows, ids[i]!)
+    for (const id in pinnedMap) {
+      const idx = stockRowIndex(allRows, id)
       if (idx >= 0) excluded.push(idx)
     }
     if (!excluded.length) return allRows
@@ -314,16 +297,7 @@ export function table_getCenterRows<
     }
   }
 
-  const result = new Array<Row<TFeatures, TData>>(len)
-  let outLen = 0
-  for (let i = 0; i < len; i++) {
-    const row = allRows[i]!
-    if (!pinnedMap[row.id]) {
-      result[outLen++] = row
-    }
-  }
-  result.length = outLen
-  return result
+  return allRows.filter((row) => !pinnedMap[row.id])
 }
 
 // Row Utils
@@ -344,10 +318,9 @@ export function row_getCanPin<
   TData extends RowData,
 >(row: Row<TFeatures, TData>): boolean {
   const { enableRowPinning } = row.table.options
-  if (typeof enableRowPinning === 'function') {
-    return enableRowPinning(row)
-  }
-  return enableRowPinning ?? true
+  return typeof enableRowPinning === 'function'
+    ? enableRowPinning(row)
+    : (enableRowPinning ?? true)
 }
 
 /**
@@ -390,11 +363,7 @@ export function row_getPinnedIndex<
       ? callMemoOrStaticFn(row.table, 'getTopRows', table_getTopRows)
       : callMemoOrStaticFn(row.table, 'getBottomRows', table_getBottomRows)
 
-  const rowId = row.id
-  for (let i = 0; i < visiblePinnedRows.length; i++) {
-    if (visiblePinnedRows[i]!.id === rowId) return i
-  }
-  return -1
+  return visiblePinnedRows.findIndex((r) => r.id === row.id)
 }
 
 /**
@@ -414,35 +383,22 @@ export function row_pin<TFeatures extends TableFeatures, TData extends RowData>(
   includeLeafRows?: boolean,
   includeParentRows?: boolean,
 ): void {
-  const rowIds = new Set<string>()
-  if (includeParentRows) {
-    const parentRows = row.getParentRows()
-    for (let i = 0; i < parentRows.length; i++) {
-      rowIds.add(parentRows[i]!.id)
-    }
-  }
-  rowIds.add(row.id)
-  if (includeLeafRows) {
-    const leafRows = row.getLeafRows()
-    for (let i = 0; i < leafRows.length; i++) {
-      rowIds.add(leafRows[i]!.id)
-    }
-  }
+  const rowIds = new Set<string>([
+    ...(includeParentRows ? row.getParentRows().map((r) => r.id) : []),
+    row.id,
+    ...(includeLeafRows ? row.getLeafRows().map((r) => r.id) : []),
+  ])
 
   table_setRowPinning(row.table, (old) => {
     const prev = old as Partial<RowPinningState> | undefined
-    const nextTop = filterOutIds(prev?.top, rowIds)
-    const nextBottom = filterOutIds(prev?.bottom, rowIds)
-
-    if (position === 'top') {
-      for (const id of rowIds) nextTop.push(id)
-    } else if (position === 'bottom') {
-      for (const id of rowIds) nextBottom.push(id)
+    const next = (list: ReadonlyArray<string> | undefined, add: boolean) => {
+      const kept = list ? list.filter((id) => !rowIds.has(id)) : []
+      if (add) for (const id of rowIds) kept.push(id)
+      return kept
     }
-
     return {
-      top: nextTop,
-      bottom: nextBottom,
+      top: next(prev?.top, position === 'top'),
+      bottom: next(prev?.bottom, position === 'bottom'),
     }
   })
 }

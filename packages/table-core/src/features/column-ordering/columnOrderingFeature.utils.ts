@@ -91,15 +91,7 @@ export function column_getIndex<
     'getColumnIndexes',
     table_getColumnIndexes,
   )
-  const key =
-    position === 'start'
-      ? 'start'
-      : position === 'end'
-        ? 'end'
-        : position === 'center'
-          ? 'center'
-          : 'all'
-  return indexes[key][column.id] ?? -1
+  return indexes[position || 'all'][column.id] ?? -1
 }
 
 /**
