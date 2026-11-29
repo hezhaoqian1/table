@@ -1,11 +1,11 @@
-# Milestone Brief — 3× 1M-Row Chromium Scenarios (Scroll + Row-Pinning + Row-Selection) + Audit Hardening (`2026-11-29 17:08 +08:00`)
+# Milestone Brief — 4× 1M-Row Chromium Scenarios (Scroll + Row-Pinning + Row-Selection + Sorting) + Audit Hardening (`2026-11-29 19:23 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.97 kB / 30 kB`**、`constructTable` **`5.92 kB / 6 kB`**（-80 B 核心无损余量），全仓 **73/73 Vitest `1,593/1,593` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **三个 100 万行虚拟化场景全部跑通并校验等价**：**1M 滚动 `scroll1m` 8/8 `DOM Parity: OK`** + **1M 行固定 `pin1m` 6/6 `DOM Parity: OK`** + **1M 行选择 `select1m` 6/6 `DOM Parity: OK`（6/6 `flatRowsLazy: true` & `rowsByIdLazy: true`）** + 100k 6 场景 21/21 `Parity: OK`。最新 1M 行选择实测：全选 100 万行 **`152.5 → 33.9 ms`（`4.50×`）**、取消末行 **`344.6 → 25.4 ms`（`13.57×`）**、重选末行 **`281.8 → 21.6 ms`（`13.05×`）**、清空全部 **`296.5 → 13.8 ms`（`21.49×`，TableCore `289.3 → 0.3 ms` `964×`）**，单选堆增量 **`-92.3%`**、峰值堆 **`429.7 → 224.3 MB`（`-47.8%`）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.85 kB / 30 kB`**（`150 B` 余量）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量），全仓 **73/73 Vitest `1,596/1,596` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **四个 100 万行虚拟化场景全部跑通并校验等价**：**1M 滚动 `scroll1m` 8/8 `DOM Parity: OK`** + **1M 行固定 `pin1m` 6/6 `DOM Parity: OK`** + **1M 行选择 `select1m` 6/6 `DOM Parity: OK`** + **1M 排序 `sort1m` 8/8 `DOM Parity: OK`（8/8 `core.flatRowsLazy: true` & `sorted.flatRowsLazy: true`）** + 100k 6 场景 21/21 `Parity: OK`。最新 1M 排序 `sort1m` 实测（`before-aaace1a3` → `06ae019d`）：三列排序清空后常驻堆 **`27.67 → 4.76 MB`（`-82.8%`）**、峰值堆 **`252.34 → 211.09 MB`（`-16.3%`）**，数值列冷排 **`939.7 → 177.1 ms`（`5.31×`）** / 反排 **`968.9 → 90.5 ms`（`10.71×`）**，`basic` 列冷排 **`809.2 → 104.0 ms`（`7.78×`）** / 反排 **`844.7 → 77.3 ms`（`10.93×`）**，字符串列冷排 **`497.6 → 413.8 ms`（`1.20×`）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-4672`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 54 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 58 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -71,12 +71,16 @@
 52. `ba587ba0` — **P1 #4.4 Tail: Lazy Collapsed Grouped Row Selection (2 files)**: Early-returned on `enableRowSelection === false` or empty `rowSelection` in `isSubRowSelected`; read lazy `getGroupedRowRawRows` across `isSubRowSelected`, `isSubRowSelectedImpl`, `mutateRowIsSelected` when no row-level predicate is configured (falling back to cloned `row.subRows` for function predicates); avoided `paginatedRowModel.flatRows` in `table_getIsSomePageRowsSelected` for boolean `enableRowSelection`; added Test 18 (**73/73 Vitest `1,591/1,591`**, **`29.95 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 53. `8fc76422` — **3rd 1M-Row Scenario Minimal Repro (`--only=select1m`, 2 files, `+0 B` bundle)**: Added `?mode=select1m` (1,000,000 rows × 15 cols, capture-phase Click-to-Paint `rAF -> MessageChannel`, `window.__select1mInspect` post-paint lazy `flatRows`/`rowsById` inspection, CDP post-GC heap, 6 DOM parity checkpoints) to `benchmarks/lab/react-e2e/src/App.tsx` and `benchmarks/lab/react-e2e/run-e2e-bench.mjs`.
 54. `ab49bdd0` — **1M-Row Selection Lifecycle Overhaul (`select1m`, 2 files)**: Preserved lazy `coreRowModel.flatRows`/`rowsById` via `getModelFlatRows` (`isStockFlatRowModel`) across `isAllModelRowsSelected` and `table_toggleAllRowsSelected`; tracked clean stock-flat excluded IDs (`d`) in `allSelectedRowModelMap` so single-row select→Select All, uncheck/re-check at 1M rows (post-loop deletion avoiding V8 `Object.assign` 1M-key `OwnPropertyKeys` & `Set.has` string hashing), O(1) header `getIsAllRowsSelected`/`getIsSomeRowsSelected` (avoiding V8 1M-key `for...in` materialization), and O(1) Clear All all stay fast without leaking foreign keys; added Tests 19–20 (**73/73 Vitest `1,593/1,593`**, **`29.97 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+55. `aaace1a3` — `docs(lab)`: Synced `HOURLY_BRIEF.md` with `ab49bdd0` and the full real Chromium `select1m` comparison table.
+56. `3a923f92` — **4th 1M-Row Scenario Minimal Repro (`--only=sort1m`, 2 files, `+0 B` bundle)**: Added `?mode=sort1m` / `--only=sort1m` (1,000,000 rows × 15 cols, seed=42, capture-phase Click-to-Paint `rAF -> MessageChannel`, `window.__sort1mInspect`, CDP post-GC heap, 8 DOM parity checkpoints across `salary` cold/flip, `dept` cold/flip, `score` `basic` cold/flip, and `resetSorting`) to `benchmarks/lab/react-e2e/src/App.tsx` and `benchmarks/lab/react-e2e/run-e2e-bench.mjs`.
+57. `889aa9c6` — **1M-Row Auto-Sort Lazy Sampling (`sort1m` Chunk 4a, 2 files)**: Added `getAutoSampleRows` (`isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows`) so `column_getAutoSortFn` / `column_getAutoSortDir` never materialize `coreRowModel.flatRows` / `rowsById` on 1M rows (`-3.8 MB` permanent leak eliminated), simplified `column_toggleSorting`, and added Test 21 (**73/73 Vitest `1,594/1,594`**, **`29.96 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+58. `06ae019d` — **1M-Row 8-Bit Int32 Radix Sort & Bounded `sortKeysCache` (`sort1m` Chunk 4b, 2 files)**: Added `SORT_KEYS_CACHE_MAX_ROWS = 200_000` so multi-column 1M sorting does not permanently retain `+24 MB` across columns in `sortKeysCache`; added compact single-column flat-root 8-bit LSB Int32 radix sort (`tryFastFlatSort` with `xorMask` + monotonic prefix shortcut, zero-allocation tie stability, clean bailout on floats/`NaN`/`null`/`undefined`/non-monotonic `row.index`/subRows); deduplicated `saveCache`, `resolveKeyValue`, `finalizeSortedLevel`, `comparePreparedValues`, and unified `sortLevel` scan loop; added Tests 22–23 (**73/73 Vitest `1,596/1,596`**, **`29.85 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,593/1,593` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 20 red-team audit & 1M-row selection regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **`size-limit` (minified + brotli-11, `HEAD` `ab49bdd0`)**:
-  - `@tanstack/table-core (everything)`: **`29.97 kB / 30 kB`** (`26 B` headroom, `PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,596/1,596` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 23 red-team audit & 1M-row selection/sorting regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `06ae019d`)**:
+  - `@tanstack/table-core (everything)`: **`29.85 kB / 30 kB`** (`150 B` headroom, `PASS`)
   - `constructTable (core features only)`: **`5.92 kB / 6 kB`** (`80 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
@@ -166,6 +170,23 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `
 | **Step 4 (Re-check `999,999`)** | `Action` / `HeaderCheck` | `203.10` / `72.90 ms` | **`17.70` / `0.00 ms`** | **`11.47×` / O(1)** |
 | **Step 4 (Re-check `999,999`)** | **Click-to-Paint** (`TableCore`) | `281.80 ms` (`276.10`) | **`21.60 ms`** (`17.80`) | **`13.05×`** (`TableCore` **`15.51×`**) |
 | **Step 5 (Clear All)** | **Click-to-Paint** (`TableCore`) | `296.50 ms` (`289.30`) | **`13.80 ms`** (`0.30`) | **`21.49×`** (`TableCore` **`964.33×`**) |
+
+### 0d. 4th 1,000,000-Row Scenario — Virtualized Multi-Column Sorting (`--only=sort1m`, `aaace1a3` Before vs `06ae019d` After, 2026-11-29 19:22 +08:00)
+
+_Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `15` cols, seed=42, `ROW_HEIGHT = 32px`, capture-phase Click-to-Paint `rAF -> MessageChannel`, CDP post-GC `JSHeapUsedSize`, **8/8 checkpoints `DOM Parity: OK`** & **8/8 `core.flatRowsLazy: true` & `sorted.flatRowsLazy: true`**)._
+
+| Category | Metric (`1,000,000` rows × 15 cols) | Before (`aaace1a3`) | After (`06ae019d`) | Improvement |
+| --- | --- | ---: | ---: | ---: |
+| **CDP Heap** | **After 3-Col Clear Retained Delta (vs mount)** | `+27.67 MB` (`214.46 MB`) | **`+4.76 MB`** (`191.54 MB`) | **`-82.8%`** (`-22.91 MB`) |
+| **CDP Heap** | **Peak Pre-GC Heap** | `252.34 MB` | **`211.09 MB`** | **`-16.3%`** (`-41.25 MB`) |
+| **Lazy Core** | `coreRowModel.flatRows` Lazy (8/8 steps) | `1/8` _(materialized on Step 1)_ | **`8/8` (`true`)** | **Zero eager 1M array copy** |
+| **Step 1 (`salary` Cold)** | **Click-to-Paint** (`SortModel`) | `939.70 ms` | **`177.10 ms`** (`133.10`) | **`5.31×`** (`-762.60 ms`) |
+| **Step 2 (`salary` Flip)** | **Click-to-Paint** (`SortModel`) | `968.90 ms` | **`90.50 ms`** (`65.70`) | **`10.71×`** (`-878.40 ms`) |
+| **Step 3 (`dept` Cold)** | **Click-to-Paint** (`SortModel`) | `497.60 ms` | **`413.80 ms`** (`398.70`) | **`1.20×`** (`-83.80 ms`) |
+| **Step 4 (`dept` Flip)** | **Click-to-Paint** (`SortModel`) | `455.00 ms` | **`434.80 ms`** (`421.10`) | **`1.05×`** (`-20.20 ms`) |
+| **Step 5 (`score` `basic` Cold)** | **Click-to-Paint** (`SortModel`) | `809.20 ms` | **`104.00 ms`** (`75.90`) | **`7.78×`** (`-705.20 ms`) |
+| **Step 6 (`score` `basic` Flip)** | **Click-to-Paint** (`SortModel`) | `844.70 ms` | **`77.30 ms`** (`64.10`) | **`10.93×`** (`-767.40 ms`) |
+| **Step 7 (`resetSorting`)** | **Click-to-Paint** (`TableCore`) | `13.20 ms` | **`16.30 ms`** (`0.10`) | `0.81×` _(TableCore `0.10 ms`)_ |
 
 ---
 
