@@ -130,17 +130,30 @@ export function createSortedRowModel<
       'table.getSortedRowModel',
       () => {
         const sorting = table.atoms.sorting?.get()
-        const hasSorting = Boolean(sorting?.length)
-        return [
-          sorting,
-          table.getPreSortedRowModel(),
-          hasSorting ? table.options.columns : undefined,
-          hasSorting ? table.options.defaultColumn : undefined,
-          hasSorting ? table.options.enableSorting : undefined,
-        ]
+        const pre = table.getPreSortedRowModel()
+        if (!sorting?.length) return [sorting, pre]
+        const deps: Array<unknown> = [sorting, pre, table.options.enableSorting]
+        for (let i = 0; i < sorting.length; i++) {
+          const col = table.getColumn(sorting[i]!.id)
+          if (col && column_getCanSort(col)) {
+            const def = col.columnDef as {
+              invertSorting?: unknown
+              sortUndefined?: unknown
+              sortFn?: unknown
+            }
+            deps.push(
+              col.id,
+              getPlainAccessorKey(col) ?? col.accessorFn,
+              def.invertSorting,
+              def.sortUndefined,
+              def.sortFn,
+            )
+          }
+        }
+        return deps
       },
-      (deps) => deps[1],
-      (deps) => [deps[0], deps[4]],
+      (deps) => deps[1] as RowModel<TFeatures, TData>,
+      (deps) => [deps[0], deps[2]],
       () => _createSortedRowModel(table),
       () => autoResetPageIndex(table),
     )
@@ -255,35 +268,31 @@ function _createSortedRowModel<
   const sortLevel = (
     rows: Array<Row<TFeatures, TData>>,
     isRoot: boolean,
-  ): {
-    rows: Array<Row<TFeatures, TData>>
-    changed: boolean
-    flatFastPath?: boolean
-  } => {
+  ): [Array<Row<TFeatures, TData>>, boolean, boolean?] => {
     const len = rows.length
 
     if (len <= 1) {
       if (len === 0) {
-        return { rows: [], changed: false, flatFastPath: isRoot }
+        return [[], false, isRoot]
       }
       const row = rows[0]!
       if (!row.subRows.length) {
         if (isRoot) {
-          return { rows: [row], changed: false, flatFastPath: true }
+          return [[row], false, true]
         }
         sortedFlatRows.push(row)
-        return { rows, changed: false }
+        return [rows, false]
       }
 
       const flatIndex = sortedFlatRows.length
       sortedFlatRows.push(row)
-      const sortedSubRows = sortLevel(row.subRows, false)
-      if (sortedSubRows.changed) {
-        const cloned = cloneWithSubRows(row, sortedSubRows.rows)
+      const [subRows, subChanged] = sortLevel(row.subRows, false)
+      if (subChanged) {
+        const cloned = cloneWithSubRows(row, subRows)
         sortedFlatRows[flatIndex] = cloned
-        return { rows: [cloned], changed: true }
+        return [[cloned], true]
       }
-      return { rows: isRoot ? [row] : rows, changed: false }
+      return [isRoot ? [row] : rows, false]
     }
 
     // Single-column raw custom sortFn without sortUndefined needs no
@@ -307,7 +316,7 @@ function _createSortedRowModel<
           }
         }
         if (!hasSubRows) {
-          return { rows: sortedData, changed: false, flatFastPath: true }
+          return [sortedData, false, true]
         }
       }
 
@@ -320,9 +329,9 @@ function _createSortedRowModel<
         const flatIndex = sortedFlatRows.length
         sortedFlatRows.push(row)
         if (row.subRows.length) {
-          const sortedSubRows = sortLevel(row.subRows, false)
-          if (sortedSubRows.changed) {
-            const cloned = cloneWithSubRows(row, sortedSubRows.rows)
+          const [subRows, subChanged] = sortLevel(row.subRows, false)
+          if (subChanged) {
+            const cloned = cloneWithSubRows(row, subRows)
             sortedData[i] = cloned
             sortedFlatRows[flatIndex] = cloned
             changed = true
@@ -330,7 +339,7 @@ function _createSortedRowModel<
         }
       }
 
-      return { rows: sortedData, changed }
+      return [sortedData, changed]
     }
 
     const indices = new Array<number>(len)
@@ -681,7 +690,7 @@ function _createSortedRowModel<
       for (let i = 0; i < len; i++) {
         sortedData[i] = rows[indices[i]!]!
       }
-      return { rows: sortedData, changed: false, flatFastPath: true }
+      return [sortedData, false, true]
     }
 
     const sortedData = new Array<Row<TFeatures, TData>>(len)
@@ -702,10 +711,10 @@ function _createSortedRowModel<
       sortedFlatRows.push(row)
 
       if (hasSubRows && row.subRows.length) {
-        const sortedSubRows = sortLevel(row.subRows, false)
+        const [subRows, subChanged] = sortLevel(row.subRows, false)
 
-        if (sortedSubRows.changed) {
-          const cloned = cloneWithSubRows(row, sortedSubRows.rows)
+        if (subChanged) {
+          const cloned = cloneWithSubRows(row, subRows)
           sortedData[i] = cloned
           sortedFlatRows[flatIndex] = cloned
           changed = true
@@ -713,16 +722,16 @@ function _createSortedRowModel<
       }
     }
 
-    return { rows: sortedData, changed }
+    return [sortedData, changed]
   }
 
-  const rootResult = sortLevel(preSortedRowModel.rows, true)
+  const [rootRows, , isFlatFast] = sortLevel(preSortedRowModel.rows, true)
   const out = {
-    rows: rootResult.rows,
+    rows: rootRows,
   } as RowModel<TFeatures, TData>
 
-  if (rootResult.flatFastPath) {
-    defineLazyProp(out, 'flatRows', () => rootResult.rows.slice())
+  if (isFlatFast) {
+    defineLazyProp(out, 'flatRows', () => rootRows.slice())
   } else {
     out.flatRows = sortedFlatRows
   }

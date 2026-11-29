@@ -740,4 +740,122 @@ describe('red-team audit regressions', () => {
     expect(cellA.getValue()).toBe('P')
     expect(row.getValue('groupA')).toBe('P')
   })
+
+  it('15. createSortedRowModel reuses cached RowModel on equivalent inline columns re-render and invalidates on sort option changes', () => {
+    const data = makeAuditRows(10)
+    let sortCalls = 0
+    const trackedSort = (
+      rowA: { getValue: (id: string) => unknown },
+      rowB: { getValue: (id: string) => unknown },
+      id: string,
+    ) => {
+      sortCalls++
+      return (rowA.getValue(id) as number) - (rowB.getValue(id) as number)
+    }
+
+    const makeCols = (
+      invertSorting = false,
+      accessorKey: 'score' | 'id' = 'score',
+    ): Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> => [
+      { id: 'score', accessorKey, sortFn: trackedSort, invertSorting },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: makeCols(false),
+      initialState: { sorting: [{ id: 'score', desc: false }] },
+    })
+
+    const sorted1 = table.getSortedRowModel()
+    expect(sortCalls).toBeGreaterThan(0)
+    const callsAfterFirst = sortCalls
+
+    // Equivalent inline columns array re-render must reuse cached RowModel in O(C)
+    table.setOptions((prev) => ({ ...prev, columns: makeCols(false) }))
+    const sorted2 = table.getSortedRowModel()
+    expect(sorted2).toBe(sorted1)
+    expect(sortCalls).toBe(callsAfterFirst)
+
+    // Changing invertSorting must invalidate and re-sort
+    table.setOptions((prev) => ({ ...prev, columns: makeCols(true) }))
+    const sorted3 = table.getSortedRowModel()
+    expect(sorted3).not.toBe(sorted1)
+    expect(sorted3.rows[0]!.original.score).toBe(100)
+    expect(sortCalls).toBeGreaterThan(callsAfterFirst)
+  })
+
+  it('16. createFilteredRowModel reuses cached RowModel on equivalent inline columns re-render and invalidates on filter option changes', () => {
+    const data = makeAuditRows(10)
+    let filterCalls = 0
+    const trackedFilter = (
+      row: { getValue: (id: string) => unknown },
+      id: string,
+      value: unknown,
+    ) => {
+      filterCalls++
+      return row.getValue(id) === value
+    }
+
+    const makeCols = (
+      accessorKey: 'groupA' | 'groupB' = 'groupA',
+    ): Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> => [
+      { id: 'group', accessorKey, filterFn: trackedFilter },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: makeCols('groupA'),
+      initialState: { columnFilters: [{ id: 'group', value: 'X' }] },
+    })
+
+    const filtered1 = table.getFilteredRowModel()
+    expect(filtered1.rows).toHaveLength(5)
+    const callsAfterFirst = filterCalls
+
+    // Equivalent inline columns must reuse cached filtered RowModel in O(C)
+    table.setOptions((prev) => ({ ...prev, columns: makeCols('groupA') }))
+    const filtered2 = table.getFilteredRowModel()
+    expect(filtered2).toBe(filtered1)
+    expect(filterCalls).toBe(callsAfterFirst)
+
+    // Changing accessorKey must invalidate and re-filter
+    table.setOptions((prev) => ({ ...prev, columns: makeCols('groupB') }))
+    const filtered3 = table.getFilteredRowModel()
+    expect(filtered3).not.toBe(filtered1)
+    expect(filtered3.rows).toHaveLength(0)
+  })
+
+  it('17. createGroupedRowModel reuses cached RowModel on equivalent inline columns re-render and invalidates on aggregationFn changes', () => {
+    const data = makeAuditRows(6)
+    const makeCols = (
+      aggregationFn: 'sum' | 'mean' = 'sum',
+    ): Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> => [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score', aggregationFn },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: makeCols('sum'),
+      initialState: { grouping: ['groupA'] },
+    })
+
+    const grouped1 = table.getGroupedRowModel()
+    expect(grouped1.rows[0]!.getValue('score')).toBe(10 + 30 + 50)
+
+    // Equivalent inline columns must reuse cached grouped RowModel in O(C)
+    table.setOptions((prev) => ({ ...prev, columns: makeCols('sum') }))
+    const grouped2 = table.getGroupedRowModel()
+    expect(grouped2).toBe(grouped1)
+
+    // Changing aggregationFn on non-grouped column MUST invalidate so new aggregation runs
+    table.setOptions((prev) => ({ ...prev, columns: makeCols('mean') }))
+    const grouped3 = table.getGroupedRowModel()
+    expect(grouped3).not.toBe(grouped1)
+    expect(grouped3.rows[0]!.getValue('score')).toBe(30)
+  })
 })

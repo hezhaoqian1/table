@@ -53,13 +53,30 @@ export function createGroupedRowModel<
       table,
       'columnGroupingFeature',
       'table.getGroupedRowModel',
-      () => [
-        table.atoms.grouping?.get(),
-        table.getPreGroupedRowModel(),
-        table.options.columns,
-        table.options.defaultColumn,
-      ],
-      (deps) => deps[1],
+      () => {
+        const grouping = table.atoms.grouping?.get()
+        const pre = table.getPreGroupedRowModel()
+        if (!grouping?.length) return [grouping, pre]
+        const deps: Array<unknown> = [grouping, pre]
+        const flatCols = table.getAllFlatColumns()
+        for (let i = 0; i < flatCols.length; i++) {
+          const col = flatCols[i]!
+          const def = col.columnDef as {
+            getGroupingValue?: unknown
+            aggregationFn?: unknown
+            maxAggregationDepth?: unknown
+          }
+          deps.push(
+            col.id,
+            getPlainAccessorKey(col) ?? col.accessorFn,
+            def.getGroupingValue,
+            def.aggregationFn,
+            def.maxAggregationDepth,
+          )
+        }
+        return deps
+      },
+      (deps) => deps[1] as RowModel<TFeatures, TData>,
       (deps) => [deps[0]],
       () => _createGroupedRowModel(table),
       () => {
@@ -290,27 +307,35 @@ function _createGroupedRowModel<
         this: Row<TFeatures, TData> & Partial<Row_ColumnGrouping>,
         colId: string,
       ) {
+        const curColsVer = getTableColumnsVersion(table)
         const groupingIndex = existingGrouping.indexOf(colId)
 
         // The active grouping column and ancestor grouping columns expose
         // their inherited grouping values. Columns grouped at deeper
         // levels are still eligible for aggregation here.
         if (groupingIndex !== -1 && groupingIndex <= depth) {
-          const thisVc = getOwnValuesCache(this)
+          const thisValid = isRowValuesCacheValid(this, curColsVer)
+          const thisVc = thisValid ? getOwnValuesCache(this) : undefined
           if (thisVc && hasOwn(thisVc, colId)) {
             return thisVc[colId]
           }
 
-          const origVc = this !== row ? getOwnValuesCache(row) : undefined
+          const origVc =
+            this !== row && isRowValuesCacheValid(row, curColsVer)
+              ? getOwnValuesCache(row)
+              : undefined
           if (origVc && hasOwn(origVc, colId)) {
             return origVc[colId]
           }
 
           if (groupedRows[0]) {
             const val = groupedRows[0].getValue(colId) ?? undefined
-            if (this !== row && thisVc && thisVc === origVc) {
-              this._valuesCache = Object.assign(makeObjectMap(), origVc)
+            if (!thisValid || (this !== row && thisVc === origVc)) {
+              this._valuesCache = thisVc
+                ? Object.assign(makeObjectMap(), origVc)
+                : makeObjectMap()
             }
+            this._valuesCacheVersion = curColsVer
             this._valuesCache[colId] = val
             return val
           }
@@ -320,6 +345,13 @@ function _createGroupedRowModel<
 
         const aggHost = this as unknown as {
           _aggregationValuesCache?: Record<string, unknown>
+          _aggregationValuesCacheVersion?: number
+        }
+        if (
+          aggHost._aggregationValuesCacheVersion !== undefined &&
+          aggHost._aggregationValuesCacheVersion !== curColsVer
+        ) {
+          aggHost._aggregationValuesCache = undefined
         }
         const aggregationCache = aggHost._aggregationValuesCache
         if (aggregationCache && hasOwn(aggregationCache, colId)) {
@@ -327,15 +359,18 @@ function _createGroupedRowModel<
         }
 
         if (this !== row) {
-          const origAggCache = (
-            row as unknown as {
-              _aggregationValuesCache?: Record<string, unknown>
-            }
-          )._aggregationValuesCache
-          if (origAggCache && hasOwn(origAggCache, colId)) {
-            const val = origAggCache[colId]
-            ;(aggHost._aggregationValuesCache ??= makeObjectMap())[colId] = val
-            return val
+          const orig = row as unknown as typeof aggHost
+          if (
+            orig._aggregationValuesCache &&
+            (orig._aggregationValuesCacheVersion === undefined ||
+              orig._aggregationValuesCacheVersion === curColsVer) &&
+            hasOwn(orig._aggregationValuesCache, colId)
+          ) {
+            const val = orig._aggregationValuesCache[colId]
+            aggHost._aggregationValuesCacheVersion = curColsVer
+            return ((aggHost._aggregationValuesCache ??= makeObjectMap())[
+              colId
+            ] = val)
           }
         }
 
@@ -352,6 +387,7 @@ function _createGroupedRowModel<
         }
 
         const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
+        aggHost._aggregationValuesCacheVersion = curColsVer
         const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
         cache[colId] = aggregate({
           subRows: rawRows ? undefined : row.subRows,

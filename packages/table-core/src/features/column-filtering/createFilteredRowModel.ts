@@ -88,6 +88,22 @@ interface GlobalNarrowingRef {
   c: GlobalNarrowingState | undefined
 }
 
+function getTrustedFilterKind<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(fn: FilterFn<TFeatures, TData>): 0 | BuiltInFilterFnKind {
+  const meta = (
+    fn as FilterFn<TFeatures, TData> & { [FILTER_FN_KIND]?: BuiltInFilterMeta }
+  )[FILTER_FN_KIND]
+  const created = fn as Partial<CreatedFilterFn<TFeatures, TData>>
+  return meta &&
+    created.filter === meta.filter &&
+    created.resolveDataValue === meta.resolveDataValue &&
+    created.resolveFilterValue === meta.resolveFilterValue
+    ? meta.kind
+    : 0
+}
+
 const rowModelFilterFlags = /* @__PURE__ */ new WeakMap<
   object,
   RowModelFilterFlags
@@ -371,32 +387,54 @@ export function createFilteredRowModel<
       'columnFilteringFeature',
       'table.getFilteredRowModel',
       () => {
-        const preFilteredRowModel = table.getPreFilteredRowModel()
+        const pre = table.getPreFilteredRowModel()
         const columnFilters = table.atoms.columnFilters?.get()
         const globalFilter = table.atoms.globalFilter?.get()
         const hasGlobalFilter =
           globalFilter !== undefined &&
           globalFilter !== null &&
           globalFilter !== ''
-        const hasFilters = Boolean(columnFilters?.length || hasGlobalFilter)
-
-        return [
-          preFilteredRowModel,
+        if (!columnFilters?.length && !hasGlobalFilter) {
+          return [pre, columnFilters, globalFilter]
+        }
+        const deps: Array<unknown> = [
+          pre,
           columnFilters,
           globalFilter,
-          hasFilters ? table.options.columns : undefined,
-          hasFilters ? table.options.defaultColumn : undefined,
-          hasFilters ? table.options.filterFromLeafRows : undefined,
-          hasFilters ? table.options.maxLeafRowFilterDepth : undefined,
-          hasGlobalFilter ? table.options.globalFilterFn : undefined,
+          table.options.filterFromLeafRows,
+          table.options.maxLeafRowFilterDepth,
           hasGlobalFilter ? table.options.enableGlobalFilter : undefined,
           hasGlobalFilter ? table.options.enableFilters : undefined,
-          hasGlobalFilter ? table.options.getColumnCanGlobalFilter : undefined,
-          hasGlobalFilter ? table.getAllLeafColumns() : undefined,
         ]
+        if (columnFilters) {
+          for (let i = 0; i < columnFilters.length; i++) {
+            const col = table_getColumn(table, columnFilters[i]!.id)
+            if (col) {
+              deps.push(
+                col.id,
+                getPlainAccessorKey(col) ?? col.accessorFn,
+                (col.columnDef as { filterFn?: unknown }).filterFn,
+              )
+            }
+          }
+        }
+        if (hasGlobalFilter) {
+          const gFn = getGlobalFilterFn(table)
+          deps.push(-1, gFn)
+          if (gFn) {
+            const cols = table.getAllLeafColumns()
+            for (let i = 0; i < cols.length; i++) {
+              const col = cols[i]!
+              if (getCanGlobalFilter(col)) {
+                deps.push(col.id, getPlainAccessorKey(col) ?? col.accessorFn)
+              }
+            }
+          }
+        }
+        return deps
       },
-      (deps) => deps[0],
-      (deps) => [deps[1], deps[2], deps[5], deps[6], deps[8], deps[9]],
+      (deps) => deps[0] as RowModel<TFeatures, TData>,
+      (deps) => [deps[1], deps[2], deps[3], deps[4], deps[5], deps[6]],
       () => _createFilteredRowModel(table, narrowingRef),
       () => autoResetPageIndex(table),
     )
@@ -471,19 +509,7 @@ function _createFilteredRowModel<
 
       const resolvedValue: unknown =
         filterFn.resolveFilterValue?.(columnFilter.value) ?? columnFilter.value
-      const meta = (
-        filterFn as FilterFn<TFeatures, TData> & {
-          [FILTER_FN_KIND]?: BuiltInFilterMeta
-        }
-      )[FILTER_FN_KIND]
-      const createdFn = filterFn as Partial<CreatedFilterFn<TFeatures, TData>>
-      let kind: 0 | BuiltInFilterFnKind =
-        meta &&
-        createdFn.filter === meta.filter &&
-        createdFn.resolveDataValue === meta.resolveDataValue &&
-        createdFn.resolveFilterValue === meta.resolveFilterValue
-          ? meta.kind
-          : 0
+      let kind = getTrustedFilterKind(filterFn)
 
       let min = 0
       let max = 0
@@ -576,31 +602,16 @@ function _createFilteredRowModel<
 
       const resolvedGlobalValue: unknown =
         globalFilterFn.resolveFilterValue?.(globalFilter) ?? globalFilter
-
-      const stringFilterMeta = (
-        globalFilterFn as FilterFn<TFeatures, TData> & {
-          [FILTER_FN_KIND]?: BuiltInFilterMeta
-        }
-      )[FILTER_FN_KIND]
-
-      const createdGlobalFn = globalFilterFn as Partial<
-        CreatedFilterFn<TFeatures, TData>
-      >
+      const globalKind = getTrustedFilterKind(globalFilterFn)
 
       if (
-        stringFilterMeta &&
-        (stringFilterMeta.kind === 1 || stringFilterMeta.kind === 2) &&
-        createdGlobalFn.filter === stringFilterMeta.filter &&
-        createdGlobalFn.resolveDataValue ===
-          stringFilterMeta.resolveDataValue &&
-        createdGlobalFn.resolveFilterValue ===
-          stringFilterMeta.resolveFilterValue &&
+        (globalKind === 1 || globalKind === 2) &&
         typeof resolvedGlobalValue === 'string' &&
         resolvedGlobalValue.length > 0 &&
         !resolvedGlobalValue.includes('\0')
       ) {
         fastGlobalQuery = resolvedGlobalValue
-        fastGlobalCaseSensitive = stringFilterMeta.kind === 2
+        fastGlobalCaseSensitive = globalKind === 2
         if (!hasFastColFilter) {
           columnsVersion = getTableColumnsVersion(table)
           protoGetValue = getRowProtoGetValue(table)

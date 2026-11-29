@@ -30,21 +30,21 @@ import type {
 } from './rowAggregationFeature.types'
 
 interface AggregationCacheEntry {
-  aggregationFnOption: unknown
-  dependency: unknown
-  maxDepth: number
-  registry: unknown
-  value: unknown
+  o: unknown
+  d: unknown
+  m: number
+  r: unknown
+  v: unknown
 }
 
 interface ResolvedAggregationFnsCacheEntry<
   TFeatures extends TableFeatures,
   TData extends RowData,
 > {
-  coreRowModel: unknown
-  option: unknown
-  registry: unknown
-  value: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>
+  c: unknown
+  o: unknown
+  r: unknown
+  v: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>
 }
 
 function isAggregationFnDef(value: unknown): value is AggregationFnDef {
@@ -68,52 +68,27 @@ function resolveMaxAggregationDepth(maxDepth: number | undefined) {
     : Math.max(0, Math.floor(maxDepth))
 }
 
-function collectNormalizedAggregationRow<
+function collectAggregationRow<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
   row: Row<TFeatures, TData>,
   depth: number,
   maxDepth: number,
-  seen: Set<string>,
   result: Array<Row<TFeatures, TData>>,
+  seen?: Set<string>,
 ): void {
   if (row.subRows.length && depth < maxDepth) {
     for (let i = 0; i < row.subRows.length; i++) {
-      collectNormalizedAggregationRow(
-        row.subRows[i]!,
-        depth + 1,
-        maxDepth,
-        seen,
-        result,
-      )
+      collectAggregationRow(row.subRows[i]!, depth + 1, maxDepth, result, seen)
     }
     return
   }
 
-  if (!seen.has(row.id)) {
-    seen.add(row.id)
+  if (!seen || !seen.has(row.id)) {
+    seen?.add(row.id)
     result.push(row)
   }
-}
-
-function collectUniqueAggregationRow<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  row: Row<TFeatures, TData>,
-  depth: number,
-  maxDepth: number,
-  result: Array<Row<TFeatures, TData>>,
-): void {
-  if (row.subRows.length && depth < maxDepth) {
-    for (let i = 0; i < row.subRows.length; i++) {
-      collectUniqueAggregationRow(row.subRows[i]!, depth + 1, maxDepth, result)
-    }
-    return
-  }
-
-  result.push(row)
 }
 
 /**
@@ -132,13 +107,7 @@ export function normalizeAggregationRows<
   const normalizedMaxDepth = resolveMaxAggregationDepth(maxDepth)
 
   for (let i = 0; i < rows.length; i++) {
-    collectNormalizedAggregationRow(
-      rows[i]!,
-      0,
-      normalizedMaxDepth,
-      seen,
-      result,
-    )
+    collectAggregationRow(rows[i]!, 0, normalizedMaxDepth, result, seen)
   }
 
   return result
@@ -174,7 +143,7 @@ export function normalizeUniqueAggregationRows<
   const result: Array<Row<TFeatures, TData>> = []
 
   for (let i = 0; i < rows.length; i++) {
-    collectUniqueAggregationRow(rows[i]!, 0, normalizedMaxDepth, result)
+    collectAggregationRow(rows[i]!, 0, normalizedMaxDepth, result)
   }
 
   return result
@@ -252,21 +221,21 @@ export function column_getAggregationFns<
 
   if (
     previous &&
-    previous.option === option &&
-    previous.registry === registry &&
-    previous.coreRowModel === coreRowModel
+    previous.o === option &&
+    previous.r === registry &&
+    previous.c === coreRowModel
   ) {
-    return previous.value
+    return previous.v
   }
 
   const finish = (
     value: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>,
   ) => {
     ;(column as any)._resolvedAggregationFnsCache = {
-      coreRowModel,
-      option,
-      registry,
-      value,
+      c: coreRowModel,
+      o: option,
+      r: registry,
+      v: value,
     } satisfies ResolvedAggregationFnsCacheEntry<TFeatures, TData>
     return value
   }
@@ -282,15 +251,15 @@ export function column_getAggregationFns<
     ])
   }
 
+  const getItemId = (item: unknown) =>
+    typeof item === 'string'
+      ? item
+      : isAggregationFnDescriptor(item)
+        ? item.id
+        : undefined
   const ids = makeObjectMap<number>()
   for (let i = 0; i < option.length; i++) {
-    const item = option[i]
-    const id =
-      typeof item === 'string'
-        ? item
-        : isAggregationFnDescriptor(item)
-          ? item.id
-          : undefined
+    const id = getItemId(option[i])
     if (id !== undefined) ids[id] = (ids[id] ?? 0) + 1
   }
 
@@ -298,12 +267,7 @@ export function column_getAggregationFns<
 
   for (let i = 0; i < option.length; i++) {
     const item = option[i]
-    const id =
-      typeof item === 'string'
-        ? item
-        : isAggregationFnDescriptor(item)
-          ? item.id
-          : undefined
+    const id = getItemId(item)
 
     if (id === undefined) {
       if (process.env.NODE_ENV === 'development') {
@@ -640,7 +604,10 @@ export function aggregateColumnValue<
     }
 
     const cacheNode = (
-      aggHost: { _aggregationValuesCache?: Record<string, unknown> },
+      aggHost: {
+        _aggregationValuesCache?: Record<string, unknown>
+        _aggregationValuesCacheVersion?: number
+      },
       node: Row<TFeatures, TData>,
       res: unknown,
     ): unknown => {
@@ -648,6 +615,7 @@ export function aggregateColumnValue<
         setRowPartial(node, singlePartialKey, res)
         return res
       }
+      aggHost._aggregationValuesCacheVersion = columnsVersion
       const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
       if (singlePartialKind) {
         setRowPartial(node, singlePartialKey, res)
@@ -663,6 +631,13 @@ export function aggregateColumnValue<
 
       const aggHost = node as unknown as {
         _aggregationValuesCache?: Record<string, unknown>
+        _aggregationValuesCacheVersion?: number
+      }
+      if (
+        aggHost._aggregationValuesCacheVersion !== undefined &&
+        aggHost._aggregationValuesCacheVersion !== columnsVersion
+      ) {
+        aggHost._aggregationValuesCache = undefined
       }
       const aggCache = aggHost._aggregationValuesCache
       if (singlePartialKind) {
@@ -912,12 +887,12 @@ export function column_getAggregationValue<
 
   if (
     previous &&
-    previous.dependency === model &&
-    previous.maxDepth === resolvedMaxDepth &&
-    previous.registry === registry &&
-    previous.aggregationFnOption === aggregationFnOption
+    previous.d === model &&
+    previous.m === resolvedMaxDepth &&
+    previous.r === registry &&
+    previous.o === aggregationFnOption
   ) {
-    return previous.value as any
+    return previous.v as any
   }
 
   const value = aggregateColumnValue({
@@ -927,11 +902,11 @@ export function column_getAggregationValue<
     uniqueRows: true,
   })
   ;(column as any)._aggregationValueCache = {
-    aggregationFnOption,
-    dependency: model,
-    maxDepth: resolvedMaxDepth,
-    registry,
-    value,
+    o: aggregationFnOption,
+    d: model,
+    m: resolvedMaxDepth,
+    r: registry,
+    v: value,
   } satisfies AggregationCacheEntry
   return value as any
 }
