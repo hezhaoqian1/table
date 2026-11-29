@@ -45,8 +45,10 @@ function getRenderedRows<
 ): [ReadonlyArray<Row<TFeatures, TData>>, ReadonlyArray<number>] {
   const rows = table.getRowModel().rows
   const rowPinning = table.atoms.rowPinning?.get()
+  const topIds = rowPinning?.top as ReadonlyArray<string> | undefined
+  const bottomIds = rowPinning?.bottom as ReadonlyArray<string> | undefined
 
-  if (!rowPinning || (!rowPinning.top.length && !rowPinning.bottom.length)) {
+  if (!topIds?.length && !bottomIds?.length) {
     return [rows, NO_SECTION_STARTS]
   }
 
@@ -92,17 +94,23 @@ function getRenderedColumns<
   let centerEnd = columns.length
 
   if (pinning) {
-    while (
-      centerStart < centerEnd &&
-      pinning.start.includes(columns[centerStart]!.id)
-    ) {
-      centerStart++
+    const startIds = pinning.start as ReadonlyArray<string> | undefined
+    const endIds = pinning.end as ReadonlyArray<string> | undefined
+    if (startIds?.length) {
+      while (
+        centerStart < centerEnd &&
+        startIds.includes(columns[centerStart]!.id)
+      ) {
+        centerStart++
+      }
     }
-    while (
-      centerEnd > centerStart &&
-      pinning.end.includes(columns[centerEnd - 1]!.id)
-    ) {
-      centerEnd--
+    if (endIds?.length) {
+      while (
+        centerEnd > centerStart &&
+        endIds.includes(columns[centerEnd - 1]!.id)
+      ) {
+        centerEnd--
+      }
     }
   }
 
@@ -231,7 +239,7 @@ export function table_getCellSpanIndex<
         : spanColumns
       if (!(requested > 1)) continue
 
-      const span = Math.min(requested, regionEnd - c)
+      const span = Math.min(Math.floor(requested), regionEnd - c)
       if (span < 2) continue
 
       const target =

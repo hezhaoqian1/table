@@ -49,27 +49,41 @@ export const cellSpanningFeature: TableFeature = {
     assignTableAPIs('cellSpanningFeature', table, {
       table_getCellSpanIndex: {
         fn: () => table_getCellSpanIndex(table),
-        memoDeps: () => [
-          // The final, paginated row model, not `getRowsInDisplayOrder()`:
-          // that reads `getPrePaginatedRowModel()` and is not invalidated by
-          // the pagination atom, which would leave spans stale across pages
-          // and let runs cross page boundaries.
-          table.getRowModel().rows,
-          // Row pinning changes which rows render and in which section.
-          table.atoms.rowPinning?.get(),
-          table.options.keepPinnedRows,
-          // Mirrors columnVisibilityFeature's own deps rather than calling
-          // getVisibleLeafColumns() here, so the index stays memoized even
-          // when that feature is absent. columnPinning is included because
-          // cells render in pinned order and column spans clamp to regions.
-          table.atoms.columnVisibility?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.columnPinning?.get(),
-          table.atoms.grouping?.get(),
-          table.options.columns,
-          table.options.groupedColumnMode,
-          table.options.enableCellSpanning,
-        ],
+        memoDeps: () => {
+          const rowPinning = table.atoms.rowPinning?.get()
+          const hasPinnedRows = Boolean(
+            (rowPinning?.top as ReadonlyArray<string> | undefined)?.length ||
+              (rowPinning?.bottom as ReadonlyArray<string> | undefined)?.length,
+          )
+          const trackPinnedExpanded =
+            hasPinnedRows && (table.options.keepPinnedRows ?? true)
+          return [
+            // The final, paginated row model, not `getRowsInDisplayOrder()`:
+            // that reads `getPrePaginatedRowModel()` and is not invalidated by
+            // the pagination atom, which would leave spans stale across pages
+            // and let runs cross page boundaries.
+            table.getRowModel().rows,
+            // Row pinning changes which rows render and in which section;
+            // when `keepPinnedRows` is enabled, pinned child rows also depend
+            // on ancestor expansion state.
+            rowPinning,
+            table.options.keepPinnedRows,
+            trackPinnedExpanded ? table.atoms.expanded?.get() : undefined,
+            trackPinnedExpanded ? table.options.getIsRowExpanded : undefined,
+            // Mirrors columnVisibilityFeature's own deps rather than calling
+            // getVisibleLeafColumns() here, so the index stays memoized even
+            // when that feature is absent. columnPinning is included because
+            // cells render in pinned order and column spans clamp to regions.
+            table.atoms.columnVisibility?.get(),
+            table.atoms.columnOrder?.get(),
+            table.atoms.columnPinning?.get(),
+            table.atoms.grouping?.get(),
+            table.options.columns,
+            table.options.defaultColumn,
+            table.options.groupedColumnMode,
+            table.options.enableCellSpanning,
+          ]
+        },
       },
     })
   },

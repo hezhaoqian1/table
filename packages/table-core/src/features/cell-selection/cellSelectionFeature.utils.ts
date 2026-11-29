@@ -882,11 +882,12 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
     'getCellSelectionMergeBounds',
     table_getCellSelectionMergeBounds,
   )
-  let fromRowIndex = rows[rowIndex]!.getDisplayIndex()
+  const startDisplayRowIndex = rows[rowIndex]!.getDisplayIndex()
+  let fromRowIndex = startDisplayRowIndex
   let fromColumnIndex = columnIndex
 
   if (merges.length) {
-    const startMerge = findMergeBoundsAt(merges, rowIndex, columnIndex)
+    const startMerge = findMergeBoundsAt(merges, fromRowIndex, columnIndex)
     if (startMerge) {
       if (rowDelta > 0) fromRowIndex = startMerge.maxRowIndex
       if (rowDelta < 0) fromRowIndex = startMerge.minRowIndex
@@ -897,7 +898,7 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
 
   let nextRowIndex = rowIndex + rowDelta
 
-  if (rowDelta && fromRowIndex !== rows[rowIndex]!.getDisplayIndex()) {
+  if (rowDelta && fromRowIndex !== startDisplayRowIndex) {
     const edgeRowIndex = rows.findIndex(
       (row) => row.getDisplayIndex() === fromRowIndex,
     )

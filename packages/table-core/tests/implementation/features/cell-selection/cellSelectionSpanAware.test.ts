@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { columnVisibilityFeature, constructTable } from '../../../../src'
+import {
+  columnVisibilityFeature,
+  constructTable,
+  createPaginatedRowModel,
+  rowPaginationFeature,
+} from '../../../../src'
 import {
   cellSelectionFeature,
   cellSpanningFeature,
@@ -467,5 +472,113 @@ describe('column spans map into merge bounds', () => {
     ])
     expect(table.getSelectedCellCount()).toBe(1)
     expect(getCell(table, 'North-2', 'team').getIsSelected()).toBe(true)
+  })
+})
+
+describe('Page 2+ merged-cell keyboard navigation', () => {
+  const paginatedFeatures = testFeatures({
+    cellSelectionFeature,
+    cellSpanningFeature,
+    columnVisibilityFeature,
+    paginatedRowModel: createPaginatedRowModel(),
+    rowPaginationFeature,
+  })
+
+  it('steps and extends across vertical rowSpan merges on Page 2 without prior bounds warm-up', () => {
+    // 9 rows (North 0..2, South 0..2, East 0..2), pageSize 5:
+    // Page 2 (pageIndex 1) renders South-2 (display 5) + East-0..2 (display 6..8).
+    // Use pageSize 4 so Page 2 renders South-1, South-2 (display 4..5, rowSpan=2)
+    // followed by East-0, East-1 (display 6..7, rowSpan=2).
+    const table = constructTable<typeof paginatedFeatures, TestRow>({
+      features: paginatedFeatures,
+      data: makeData(),
+      columns: [
+        { id: 'region', accessorKey: 'region', spanRows: true },
+        { id: 'team', accessorKey: 'team' },
+        { id: 'amount', accessorKey: 'amount' },
+      ],
+      getRowId: (row) => row.id,
+      renderFallbackValue: '',
+      initialState: {
+        pagination: { pageIndex: 1, pageSize: 4 },
+      },
+    })
+
+    // Cold navigation directly on Page 2 (no prior getCellSelectionBounds call)
+    table.setFocusedCell('South-1', 'region')
+    table.moveCellSelection('down')
+    expect(table.getFocusedCell()?.id).toBe('East-0_region')
+
+    // Stepping up from East-0 lands on South-2 (covered) and snaps to anchor South-1
+    table.moveCellSelection('up')
+    expect(table.getFocusedCell()?.id).toBe('South-1_region')
+
+    // Extending down across the Page 2 vertical merge reaches East-0 and spans both merges
+    table.extendCellSelection('down')
+    expect(table.store.state.cellSelection).toEqual([
+      {
+        anchorRowId: 'South-1',
+        anchorColumnId: 'region',
+        focusRowId: 'East-0',
+        focusColumnId: 'region',
+      },
+    ])
+    expect(table.getCellSelectionBounds()).toEqual([
+      { minRowIndex: 4, maxRowIndex: 7, minColumnIndex: 0, maxColumnIndex: 0 },
+    ])
+  })
+
+  it('steps and extends across horizontal colSpan and 2D merges on Page 2', () => {
+    const table = constructTable<typeof paginatedFeatures, TestRow>({
+      features: paginatedFeatures,
+      data: makeData(),
+      columns: [
+        {
+          id: 'region',
+          accessorKey: 'region',
+          spanRows: true,
+          spanColumns: ({ row }) =>
+            row.original.region === 'South' || row.original.id === 'East-0'
+              ? 2
+              : 1,
+        },
+        { id: 'team', accessorKey: 'team' },
+        { id: 'amount', accessorKey: 'amount' },
+      ],
+      getRowId: (row) => row.id,
+      renderFallbackValue: '',
+      initialState: {
+        // Page 2 (pageIndex 1, pageSize 4): South-1, South-2 (2x2 merge), East-0 (1x2 merge), East-1
+        pagination: { pageIndex: 1, pageSize: 4 },
+      },
+    })
+
+    // Cold horizontal step right across 2D merge on Page 2
+    table.setFocusedCell('South-1', 'region')
+    table.moveCellSelection('right')
+    expect(table.getFocusedCell()?.id).toBe('South-1_amount')
+
+    // Stepping left from the bottom row of the adjacent column snaps to 2D merge anchor
+    table.setFocusedCell('South-2', 'amount')
+    table.moveCellSelection('left')
+    expect(table.getFocusedCell()?.id).toBe('South-1_region')
+
+    // Stepping right & extending across a horizontal-only colSpan=2 merge on Page 2
+    table.setFocusedCell('East-0', 'region')
+    table.moveCellSelection('right')
+    expect(table.getFocusedCell()?.id).toBe('East-0_amount')
+
+    table.moveCellSelection('left')
+    expect(table.getFocusedCell()?.id).toBe('East-0_region')
+
+    table.extendCellSelection('right')
+    expect(table.store.state.cellSelection).toEqual([
+      {
+        anchorRowId: 'East-0',
+        anchorColumnId: 'region',
+        focusRowId: 'East-0',
+        focusColumnId: 'amount',
+      },
+    ])
   })
 })
