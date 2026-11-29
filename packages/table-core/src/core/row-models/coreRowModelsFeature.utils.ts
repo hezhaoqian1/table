@@ -58,20 +58,44 @@ export function table_getPreFilteredRowModel<
  * const filteredRows = table_getFilteredRowModel(table)
  * ```
  */
+function resolveRowModel<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  key:
+    | 'filteredRowModel'
+    | 'groupedRowModel'
+    | 'sortedRowModel'
+    | 'expandedRowModel'
+    | 'paginatedRowModel',
+  manual: boolean | undefined,
+  preKey:
+    | 'getPreFilteredRowModel'
+    | 'getPreGroupedRowModel'
+    | 'getPreSortedRowModel'
+    | 'getPreExpandedRowModel'
+    | 'getPrePaginatedRowModel',
+): RowModel<TFeatures, TData> {
+  const factory = table.options.features[key] as
+    | ((
+        table: Table_Internal<TFeatures, TData>,
+      ) => () => RowModel<TFeatures, TData>)
+    | undefined
+  const fn = (table._rowModels[key] ??= factory?.(table))
+  return manual || !fn ? table[preKey]() : fn()
+}
+
 export function table_getFilteredRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  if (!table._rowModels.filteredRowModel) {
-    table._rowModels.filteredRowModel =
-      table.options.features.filteredRowModel?.(table)
-  }
-
-  if (table.options.manualFiltering || !table._rowModels.filteredRowModel) {
-    return table.getPreFilteredRowModel()
-  }
-
-  return table._rowModels.filteredRowModel()
+  return resolveRowModel(
+    table,
+    'filteredRowModel',
+    table.options.manualFiltering,
+    'getPreFilteredRowModel',
+  )
 }
 
 /**
@@ -106,16 +130,12 @@ export function table_getGroupedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  if (!table._rowModels.groupedRowModel) {
-    table._rowModels.groupedRowModel =
-      table.options.features.groupedRowModel?.(table)
-  }
-
-  if (table.options.manualGrouping || !table._rowModels.groupedRowModel) {
-    return table.getPreGroupedRowModel()
-  }
-
-  return table._rowModels.groupedRowModel()
+  return resolveRowModel(
+    table,
+    'groupedRowModel',
+    table.options.manualGrouping,
+    'getPreGroupedRowModel',
+  )
 }
 
 /**
@@ -151,16 +171,12 @@ export function table_getSortedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  if (!table._rowModels.sortedRowModel) {
-    table._rowModels.sortedRowModel =
-      table.options.features.sortedRowModel?.(table)
-  }
-
-  if (table.options.manualSorting || !table._rowModels.sortedRowModel) {
-    return table.getPreSortedRowModel()
-  }
-
-  return table._rowModels.sortedRowModel()
+  return resolveRowModel(
+    table,
+    'sortedRowModel',
+    table.options.manualSorting,
+    'getPreSortedRowModel',
+  )
 }
 
 /**
@@ -195,16 +211,12 @@ export function table_getExpandedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  if (!table._rowModels.expandedRowModel) {
-    table._rowModels.expandedRowModel =
-      table.options.features.expandedRowModel?.(table)
-  }
-
-  if (table.options.manualExpanding || !table._rowModels.expandedRowModel) {
-    return table.getPreExpandedRowModel()
-  }
-
-  return table._rowModels.expandedRowModel()
+  return resolveRowModel(
+    table,
+    'expandedRowModel',
+    table.options.manualExpanding,
+    'getPreExpandedRowModel',
+  )
 }
 
 /**
@@ -241,16 +253,12 @@ export function table_getPaginatedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  if (!table._rowModels.paginatedRowModel) {
-    table._rowModels.paginatedRowModel =
-      table.options.features.paginatedRowModel?.(table)
-  }
-
-  if (table.options.manualPagination || !table._rowModels.paginatedRowModel) {
-    return table.getPrePaginatedRowModel()
-  }
-
-  return table._rowModels.paginatedRowModel()
+  return resolveRowModel(
+    table,
+    'paginatedRowModel',
+    table.options.manualPagination,
+    'getPrePaginatedRowModel',
+  )
 }
 
 /**

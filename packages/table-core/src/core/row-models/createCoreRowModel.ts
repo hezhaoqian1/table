@@ -5,6 +5,7 @@ import {
   defineLazyProp,
   getTableColumnsVersion,
   isStockFn,
+  markStockFlatRowModel,
 } from '../internalCache'
 import {
   autoResetCellSelection,
@@ -115,5 +116,8 @@ function _createCoreRowModel<
     }
     return map
   })
+  if (fastDefaultId) {
+    markStockFlatRowModel(rowModel)
+  }
   return rowModel
 }

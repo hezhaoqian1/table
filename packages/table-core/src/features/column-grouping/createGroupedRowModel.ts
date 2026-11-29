@@ -182,6 +182,21 @@ function _createGroupedRowModel<
         TData
       >
       copyInstancePropertiesWithoutMemos(cloned, src)
+      if (depth !== src.depth) {
+        const srcCache = (
+          src as { _groupingValuesCache?: Record<string, unknown> }
+        )._groupingValuesCache
+        if (srcCache) {
+          const freshCache = makeObjectMap()
+          for (let d = 0; d < depthCount; d++) {
+            const colId = existingGrouping[d]!
+            if (hasOwn(srcCache, colId)) freshCache[colId] = srcCache[colId]
+          }
+          ;(
+            cloned as { _groupingValuesCache?: Record<string, unknown> }
+          )._groupingValuesCache = freshCache
+        }
+      }
       cloned.depth = depth
       cloned.parentId = parentId
       clonedRowMap.set(src, cloned)

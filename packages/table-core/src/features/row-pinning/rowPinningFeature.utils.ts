@@ -1,5 +1,5 @@
 import { getIsAllParentsExpanded } from '../../core/featureStubs'
-import { isStockFn } from '../../core/internalCache'
+import { isStockFlatRowModel } from '../../core/internalCache'
 import {
   callMemoOrStaticFn,
   cloneState,
@@ -183,11 +183,7 @@ function table_getPinnedRows<
     // visible; account for expanded parent rows, but not pagination/filtering
     const prePaginated = table.getPrePaginatedRowModel()
     const core = table.getCoreRowModel()
-    const flatStock =
-      prePaginated === core &&
-      !table.options.getRowId &&
-      isStockFn(table.getRowId) &&
-      core.rows[0]?.id === '0'
+    const flatStock = prePaginated === core && isStockFlatRowModel(core)
     let preById: Record<string, Row<TFeatures, TData>> | undefined
     let coreById: Record<string, Row<TFeatures, TData>> | undefined
 
@@ -299,13 +295,8 @@ export function table_getCenterRows<
   if (!pinnedMap) return allRows
 
   const len = allRows.length
-  if (
-    len > 256 &&
-    !table.options.getRowId &&
-    isStockFn(table.getRowId) &&
-    allRows === table.getCoreRowModel().rows &&
-    allRows[0]!.id === '0'
-  ) {
+  const core = len > 256 ? table.getCoreRowModel() : undefined
+  if (core && allRows === core.rows && isStockFlatRowModel(core)) {
     const ids = Object.keys(pinnedMap)
     const excluded: Array<number> = []
     for (let i = 0; i < ids.length; i++) {

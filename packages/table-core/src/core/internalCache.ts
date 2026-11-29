@@ -34,6 +34,7 @@ const groupedRowClonedResolvers = /* @__PURE__ */ new WeakMap<
 
 const groupedGetValues = /* @__PURE__ */ new WeakSet<object>()
 const stockFns = /* @__PURE__ */ new WeakSet<object>()
+const stockFlatRowModels = /* @__PURE__ */ new WeakSet<object>()
 const plainAccessorKeys = /* @__PURE__ */ new WeakMap<
   object,
   readonly [string, number]
@@ -53,6 +54,14 @@ export function markStockFn(fn: object): void {
 
 export function isStockFn(fn: unknown): boolean {
   return typeof fn === 'function' && stockFns.has(fn)
+}
+
+export function markStockFlatRowModel(rowModel: object): void {
+  stockFlatRowModels.add(rowModel)
+}
+
+export function isStockFlatRowModel(rowModel: object): boolean {
+  return stockFlatRowModels.has(rowModel)
 }
 
 export function markPlainAccessorFn(

@@ -20,6 +20,7 @@ import {
   rowSortingFeature,
   sortFns,
 } from '../../src'
+import { cellSelectionFeature } from '../../src/spreadsheet'
 import { getRowModelRevision } from '../../src/core/internalCache'
 import { aggregateColumnValue } from '../../src/static-functions'
 import { testFeatures } from '../fixtures/features'
@@ -511,5 +512,109 @@ describe('red-team audit regressions', () => {
     const center4 = largeTable.getCenterRows()
     expect(center4).toHaveLength(largeCount - 4)
     expect(center4[0]!.id).toBe('4')
+  })
+
+  it('8. rowPinning does not treat custom getRowId coreRowModel as flat stock when row 0 happens to have id "0"', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'id', accessorKey: 'id' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(300),
+      columns,
+      manualPagination: true,
+      getRowId: (_row, i) => (i === 0 ? '0' : i === 1 ? '2' : `custom-${i}`),
+      initialState: {
+        rowPinning: { top: ['2'], bottom: [] },
+      },
+    })
+
+    const coreBefore = table.getCoreRowModel()
+    expect(coreBefore.rows[0]!.id).toBe('0')
+    expect(coreBefore.rows[1]!.id).toBe('2')
+
+    // Removing getRowId without rebuilding data must not activate stock-index lookup
+    table.setOptions((prev) => ({ ...prev, getRowId: undefined }))
+
+    expect(table.getCoreRowModel()).toBe(coreBefore)
+    const topRows = table.getTopRows()
+    expect(topRows).toHaveLength(1)
+    expect(topRows[0]).toBe(coreBefore.rows[1])
+    const centerRows = table.getCenterRows()
+    expect(centerRows).toHaveLength(299)
+    expect(centerRows.includes(coreBefore.rows[1]!)).toBe(false)
+  })
+
+  it('9. grouped leaf cloning does not leak pre-read depth-0 _groupingValuesCache entries for non-grouped columns', () => {
+    const data: Array<AuditRow> = [
+      { id: 'r0', groupA: 'A', groupB: 'P', score: 10, tag: 'alpha' },
+      { id: 'r1', groupA: 'A', groupB: 'Q', score: 20, tag: 'beta' },
+    ]
+
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      {
+        id: 'tag',
+        accessorKey: 'tag',
+        getGroupingValue: (original, _index, row) =>
+          `${original.tag}:d${row.depth}`,
+      },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns,
+      initialState: { grouping: ['groupA'] },
+    })
+
+    const coreRow0 = table.getCoreRowModel().rows[0]!
+    // Pre-populate depth-0 _groupingValuesCache['tag'] BEFORE grouping runs
+    expect(coreRow0.getGroupingValue('tag')).toBe('alpha:d0')
+
+    const groupRow = table.getGroupedRowModel().rows[0]!
+    const clonedLeaf0 = groupRow.subRows[0]!
+    expect(clonedLeaf0.depth).toBe(1)
+
+    // Depth-1 cloned leaf must NOT inherit stale depth-0 cached value for non-grouped 'tag'
+    expect(clonedLeaf0.getGroupingValue('tag')).toBe('alpha:d1')
+    expect(coreRow0.getGroupingValue('tag')).toBe('alpha:d0')
+  })
+
+  it('10. table.getHeaderGroups and cellSelection.getCellSelectionColumnIndexes invalidate when defaultColumn changes', () => {
+    const sheetFeatures = testFeatures({
+      cellSelectionFeature,
+      columnVisibilityFeature,
+      columnPinningFeature,
+    })
+
+    const columns: Array<ColumnDef<typeof sheetFeatures, AuditRow, unknown>> = [
+      { accessorKey: 'id' },
+      {} as ColumnDef<typeof sheetFeatures, AuditRow, unknown>,
+    ]
+
+    const table = constructTable({
+      features: sheetFeatures,
+      data: makeAuditRows(3),
+      columns,
+      defaultColumn: { header: 'colX' },
+    })
+
+    expect(table.getHeaderGroups()[0]!.headers[0]!.column.columnDef.header).toBe(
+      'colX',
+    )
+    expect(table.getCellSelectionColumnIndexes()).toEqual({ id: 0, colX: 1 })
+
+    table.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { header: 'colY' },
+    }))
+
+    expect(table.getHeaderGroups()[0]!.headers[0]!.column.columnDef.header).toBe(
+      'colY',
+    )
+    expect(table.getCellSelectionColumnIndexes()).toEqual({ id: 0, colY: 1 })
   })
 })
