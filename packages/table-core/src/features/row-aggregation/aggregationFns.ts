@@ -39,18 +39,14 @@ export function constructAggregationFn<
 
 type RangeValue = Date | number
 
-function isNumber(value: unknown): value is number {
-  return typeof value === 'number'
-}
-
 function isValidDate(value: unknown): value is Date {
   return value instanceof Date && !Number.isNaN(value.getTime())
 }
 
-function getRangeKind(value: unknown): 'date' | 'number' | undefined {
-  if (isNumber(value)) return 'number'
-  if (isValidDate(value)) return 'date'
-  return undefined
+function getRangeKind(value: unknown): 0 | 1 | 2 {
+  if (typeof value === 'number') return 1
+  if (isValidDate(value)) return 2
+  return 0
 }
 
 function compareRangeValues(left: RangeValue, right: RangeValue) {
@@ -65,16 +61,58 @@ function toRangeNumber(value: RangeValue): number {
 function reduceRange(
   context: AggregationContext<any, any, unknown>,
   mode: 0,
+  key?: string,
 ): [RangeValue | undefined, RangeValue | undefined]
 function reduceRange(
   context: AggregationContext<any, any, unknown>,
   mode: -1 | 1,
+  key?: string,
 ): RangeValue | undefined
 function reduceRange(
   context: AggregationContext<any, any, unknown>,
   mode: -1 | 0 | 1,
+  key?: string,
 ): RangeValue | [RangeValue | undefined, RangeValue | undefined] | undefined {
   const rows = context.rows
+  if (key !== undefined && rows.length) {
+    const v0 = (
+      rows[0]!.original as Record<string, unknown> | null | undefined
+    )?.[key]
+    if (typeof v0 === 'number') {
+      if (mode > 0) {
+        let m = v0
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && v < m) m = v
+        }
+        return m
+      }
+      if (mode < 0) {
+        let m = v0
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && v > m) m = v
+        }
+        return m
+      }
+      let lo = v0
+      let hi = v0
+      for (let i = 1; i < rows.length; i++) {
+        const v = (
+          rows[i]!.original as Record<string, unknown> | null | undefined
+        )?.[key]
+        if (typeof v === 'number') {
+          if (v < lo) lo = v
+          if (v > hi) hi = v
+        }
+      }
+      return [lo, hi]
+    }
+  }
   // 0=none, 1=number, 2=date
   let kind: 0 | 1 | 2 = 0
   let min: RangeValue | undefined
@@ -82,71 +120,89 @@ function reduceRange(
   let minNumber = 0
   let maxNumber = 0
   for (let i = 0; i < rows.length; i++) {
-    const value = context.getValue(rows[i]!)
+    const value =
+      key !== undefined
+        ? (rows[i]!.original as Record<string, unknown> | null | undefined)?.[
+            key
+          ]
+        : context.getValue(rows[i]!)
+    let vk: 0 | 1 | 2 = 0
+    let vn = 0
     if (typeof value === 'number') {
-      if (kind === 0) {
-        kind = 1
-        min = max = minNumber = maxNumber = value
-      } else if (kind === 1) {
-        if (mode >= 0 && value - minNumber < 0) min = minNumber = value
-        if (mode <= 0 && value - maxNumber > 0) max = maxNumber = value
-      }
+      vk = 1
+      vn = value
+    } else if (kind !== 1 && isValidDate(value)) {
+      vk = 2
+      vn = value.getTime()
+    } else {
       continue
     }
-    if (isValidDate(value) && kind !== 1) {
-      const valueNumber = value.getTime()
-      if (kind === 0) {
-        kind = 2
-        min = max = value
-        minNumber = maxNumber = valueNumber
-      } else {
-        if (mode >= 0 && valueNumber - minNumber < 0) {
-          min = value
-          minNumber = valueNumber
-        }
-        if (mode <= 0 && valueNumber - maxNumber > 0) {
-          max = value
-          maxNumber = valueNumber
-        }
+    if (kind === 0) {
+      kind = vk
+      min = max = value
+      minNumber = maxNumber = vn
+    } else if (kind === vk) {
+      if (mode >= 0 && vn < minNumber) {
+        min = value
+        minNumber = vn
+      }
+      if (mode <= 0 && vn > maxNumber) {
+        max = value
+        maxNumber = vn
       }
     }
   }
-  return mode === 0
-    ? kind === 0
-      ? [undefined, undefined]
-      : [min, max]
-    : mode > 0
-      ? min
-      : max
+  return mode === 0 ? [min, max] : mode > 0 ? min : max
 }
 
 function mergeRange(
-  subRowResults: ReadonlyArray<RangeValue | undefined>,
-  dir: -1 | 1,
-): RangeValue | undefined {
-  let result: RangeValue | undefined
-  let kind: 'date' | 'number' | undefined
+  subRowResults: ReadonlyArray<unknown>,
+  mode: 0,
+): [RangeValue | undefined, RangeValue | undefined]
+function mergeRange(
+  subRowResults: ReadonlyArray<unknown>,
+  mode: -1 | 1,
+): RangeValue | undefined
+function mergeRange(
+  subRowResults: ReadonlyArray<unknown>,
+  mode: -1 | 0 | 1,
+): RangeValue | [RangeValue | undefined, RangeValue | undefined] | undefined {
+  let lo: RangeValue | undefined
+  let hi: RangeValue | undefined
+  let kind: 0 | 1 | 2 = 0
   for (let i = 0; i < subRowResults.length; i++) {
-    const value = subRowResults[i]
-    const valueKind = getRangeKind(value)
-    if (!valueKind) continue
-    kind ??= valueKind
-    if (kind !== valueKind) continue
-    if (
-      result === undefined ||
-      compareRangeValues(value as RangeValue, result) * dir < 0
-    ) {
-      result = value
+    const item = subRowResults[i]
+    let a: unknown = item
+    let b: unknown = item
+    if (mode === 0) {
+      if (!Array.isArray(item)) continue
+      a = item[0]
+      b = item[1]
+    }
+    const vk = getRangeKind(a)
+    if (!vk || (mode === 0 && getRangeKind(b) !== vk)) continue
+    kind ||= vk
+    if (kind !== vk) continue
+    if (lo === undefined) {
+      lo = a as RangeValue
+      hi = b as RangeValue
+    } else {
+      if (mode >= 0 && compareRangeValues(a as RangeValue, lo) < 0) {
+        lo = a as RangeValue
+      }
+      if (mode <= 0 && compareRangeValues(b as RangeValue, hi!) > 0) {
+        hi = b as RangeValue
+      }
     }
   }
-  return result
+  return mode === 0 ? [lo, hi] : mode > 0 ? lo : hi
 }
 
 function mergeSum(subRowResults: ReadonlyArray<unknown>): number {
   let sum = 0
   for (let i = 0; i < subRowResults.length; i++) {
     const value = subRowResults[i]
-    if (isNumber(value)) sum += value
+    if (typeof value === 'number') sum += value
   }
   return sum
 }
@@ -168,11 +224,19 @@ function collectUnique(
  */
 export const aggregationFn_sum = /* @__PURE__ */ tagAggFn(
   /* @__PURE__ */ constructAggregationFn<any, any, unknown, number>({
-    aggregate: (context) => {
+    aggregate: (
+      context: AggregationContext<any, any, unknown>,
+      key?: string,
+    ) => {
       const rows = context.rows
       let sum = 0
       for (let i = 0; i < rows.length; i++) {
-        const value = context.getValue(rows[i]!)
+        const value =
+          key !== undefined
+            ? (
+                rows[i]!.original as Record<string, unknown> | null | undefined
+              )?.[key]
+            : context.getValue(rows[i]!)
         sum += typeof value === 'number' ? value : 0
       }
       return sum
@@ -193,7 +257,8 @@ export const aggregationFn_min = /* @__PURE__ */ tagAggFn(
     unknown,
     RangeValue | undefined
   >({
-    aggregate: (context) => reduceRange(context, 1),
+    aggregate: (context: AggregationContext<any, any, unknown>, key?: string) =>
+      reduceRange(context, 1, key),
     merge: ({ subRowResults }) => mergeRange(subRowResults, 1),
   }),
   0,
@@ -210,7 +275,8 @@ export const aggregationFn_max = /* @__PURE__ */ tagAggFn(
     unknown,
     RangeValue | undefined
   >({
-    aggregate: (context) => reduceRange(context, -1),
+    aggregate: (context: AggregationContext<any, any, unknown>, key?: string) =>
+      reduceRange(context, -1, key),
     merge: ({ subRowResults }) => mergeRange(subRowResults, -1),
   }),
   0,
@@ -228,35 +294,9 @@ export const aggregationFn_extent = /* @__PURE__ */ tagAggFn(
     unknown,
     [RangeValue | undefined, RangeValue | undefined]
   >({
-    aggregate: (context) => reduceRange(context, 0),
-    merge: ({ subRowResults }) => {
-      let result: [RangeValue | undefined, RangeValue | undefined] = [
-        undefined,
-        undefined,
-      ]
-      let kind: 'date' | 'number' | undefined
-      for (let i = 0; i < subRowResults.length; i++) {
-        const extent: unknown = subRowResults[i]
-        if (!Array.isArray(extent)) continue
-        const min = extent[0] as unknown
-        const max = extent[1] as unknown
-        const valueKind = getRangeKind(min)
-        if (!valueKind || getRangeKind(max) !== valueKind) continue
-        kind ??= valueKind
-        if (kind !== valueKind) continue
-        if (result[0] === undefined) {
-          result = [min as RangeValue, max as RangeValue]
-        } else {
-          if (compareRangeValues(min as RangeValue, result[0]) < 0) {
-            result[0] = min as RangeValue
-          }
-          if (compareRangeValues(max as RangeValue, result[1]!) > 0) {
-            result[1] = max as RangeValue
-          }
-        }
-      }
-      return result
-    },
+    aggregate: (context: AggregationContext<any, any, unknown>, key?: string) =>
+      reduceRange(context, 0, key),
+    merge: ({ subRowResults }) => mergeRange(subRowResults, 0),
   }),
   0,
 )
@@ -332,13 +372,21 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn(
     unknown,
     number | undefined
   >({
-    aggregate: (context) => {
+    aggregate: (
+      context: AggregationContext<any, any, unknown>,
+      key?: string,
+    ) => {
       const rows = context.rows
       if (!rows.length) return undefined
       const values = new Float64Array(rows.length)
       let count = 0
       for (let i = 0; i < rows.length; i++) {
-        const value = context.getValue(rows[i]!)
+        const value =
+          key !== undefined
+            ? (
+                rows[i]!.original as Record<string, unknown> | null | undefined
+              )?.[key]
+            : context.getValue(rows[i]!)
         if (typeof value === 'number' && !Number.isNaN(value)) {
           values[count++] = value
         }

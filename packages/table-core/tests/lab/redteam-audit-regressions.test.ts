@@ -1727,4 +1727,121 @@ describe('red-team audit regressions', () => {
         .rows.map((r) => r.id),
     ).toEqual(['b'])
   })
+
+  it('29. monomorphic range/sum/median aggregations and auto-aggregation preserve lazy core.flatRows and NaN/Date/cache parity', () => {
+    interface AggRow {
+      id: string
+      g1: string
+      g2: string
+      num: number | Date | null | undefined
+      nanFirst: number
+      nanSecond: number
+      dt: Date | number | null
+    }
+    const d1 = new Date(Date.UTC(2021, 0, 1))
+    const d2 = new Date(Date.UTC(2023, 5, 15))
+    const dBad = new Date('invalid')
+    const data: Array<AggRow> = [
+      {
+        id: 'r0',
+        g1: 'A',
+        g2: 'x',
+        num: 10,
+        nanFirst: Number.NaN,
+        nanSecond: 5,
+        dt: d2,
+      },
+      {
+        id: 'r1',
+        g1: 'A',
+        g2: 'x',
+        num: d1,
+        nanFirst: 3,
+        nanSecond: Number.NaN,
+        dt: dBad,
+      },
+      {
+        id: 'r2',
+        g1: 'A',
+        g2: 'y',
+        num: -1e308,
+        nanFirst: 7,
+        nanSecond: 2,
+        dt: d1,
+      },
+      {
+        id: 'r3',
+        g1: 'A',
+        g2: 'y',
+        num: 1e308,
+        nanFirst: 1,
+        nanSecond: 9,
+        dt: 999,
+      },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      columns: [
+        { id: 'g1', accessorKey: 'g1' },
+        { id: 'g2', accessorKey: 'g2' },
+        { id: 'num', accessorKey: 'num', aggregationFn: 'extent' },
+        { id: 'numMin', accessorKey: 'num', aggregationFn: 'min' },
+        { id: 'numMax', accessorKey: 'num', aggregationFn: 'max' },
+        { id: 'nanFirst', accessorKey: 'nanFirst', aggregationFn: 'extent' },
+        { id: 'nanSecond', accessorKey: 'nanSecond', aggregationFn: 'extent' },
+        { id: 'dt', accessorKey: 'dt' }, // auto -> extent on Date
+      ],
+      getRowId: (r) => r.id,
+    })
+
+    const core = table.getCoreRowModel()
+    expect(typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get).toBe(
+      'function',
+    )
+
+    // Auto-aggregation on Date column must NOT materialize core.flatRows
+    table.setGrouping(['g1', 'g2'])
+    const gRow = table.getGroupedRowModel().rows[0]!
+    expect(gRow.getValue('dt')).toEqual([d1, d2])
+    expect(typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get).toBe(
+      'function',
+    )
+
+    // Number-first ignores Date in same group & handles +/-1e308 without subtraction overflow
+    expect(gRow.getValue('num')).toEqual([-1e308, 1e308])
+    expect(gRow.getValue('numMin')).toBe(-1e308)
+    expect(gRow.getValue('numMax')).toBe(1e308)
+
+    // NaN seeding: group x starts with NaN -> [NaN, NaN], group y has [1, 7]; merge skips NaN/merges valid or keeps NaN parity
+    expect(gRow.subRows[0]!.getValue('nanFirst')).toEqual([
+      Number.NaN,
+      Number.NaN,
+    ])
+    expect(gRow.subRows[0]!.getValue('nanSecond')).toEqual([5, 5])
+    expect(gRow.getValue('nanSecond')).toEqual([2, 9])
+
+    // Own _valuesCache override forces fallbackRead cleanly
+    const tOverride = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'a', g: 'G', v: 10 },
+        { id: 'b', g: 'G', v: 20 },
+      ],
+      columns: [
+        { id: 'g', accessorKey: 'g' },
+        { id: 'v', accessorKey: 'v', aggregationFn: 'sum' },
+      ],
+      getRowId: (r) => r.id,
+    })
+    Object.defineProperty(tOverride.getCoreRowModel().rows[0]!, '_valuesCache', {
+      value: { v: 100 },
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    })
+    tOverride.setGrouping(['g'])
+    expect(tOverride.getGroupedRowModel().rows[0]!.getValue('v')).toBe(120)
+  })
 })

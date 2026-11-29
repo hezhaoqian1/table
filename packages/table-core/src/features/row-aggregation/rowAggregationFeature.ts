@@ -51,8 +51,8 @@ export const rowAggregationFeature: TableFeature = {
   },
 
   initColumnInstanceData: (column) => {
-    ;(column as any)._aggregationValueCache = undefined
-    ;(column as any)._resolvedAggregationFnsCache = undefined
+    ;(column as any)._agv = undefined
+    ;(column as any)._agf = undefined
   },
 
   constructTableAPIs: (table) => {

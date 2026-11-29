@@ -9,6 +9,7 @@ import {
   hasOwnCacheKey,
   isGroupedGetValue,
   isRowValuesCacheValid,
+  isStockFlatRowModel,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
 import { AGG_FN_KIND, toMeanNumber } from './aggregationFnKind'
@@ -169,7 +170,9 @@ export function column_getAutoAggregationFn<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  const value = column.table.getCoreRowModel().flatRows[0]?.getValue(column.id)
+  const core = column.table.getCoreRowModel()
+  const value = (isStockFlatRowModel(core) ? core.rows : core.flatRows)[0]
+    ?.getValue(column.id)
 
   const name = getAutoAggregationFnName(value)
   if (!name) return undefined
@@ -216,8 +219,9 @@ export function column_getAggregationFns<
   const option = column.columnDef.aggregationFn
   const registry = column.table._rowModelFns.aggregationFns
   const coreRowModel = column.table.getCoreRowModel()
-  const previous = (column as any)._resolvedAggregationFnsCache as
-    ResolvedAggregationFnsCacheEntry<TFeatures, TData> | undefined
+  const previous = (column as any)._agf as
+    | ResolvedAggregationFnsCacheEntry<TFeatures, TData>
+    | undefined
 
   if (
     previous &&
@@ -231,7 +235,7 @@ export function column_getAggregationFns<
   const finish = (
     value: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>,
   ) => {
-    ;(column as any)._resolvedAggregationFnsCache = {
+    ;(column as any)._agf = {
       c: coreRowModel,
       o: option,
       r: registry,
@@ -323,6 +327,14 @@ function getTrustedBuiltInMeta<
     ? meta
     : undefined
 }
+
+type FastAggregateFn<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+> = (
+  context: AggregationContext<TFeatures, TData, unknown>,
+  key?: string,
+) => unknown
 
 function checkPlainRows<
   TFeatures extends TableFeatures,
@@ -535,13 +547,6 @@ export function aggregateColumnValue<
   let aggregationRows: ReadonlyArray<Row<TFeatures, TData>> | undefined
   const getAggregationRows = () => (aggregationRows ??= selectRows(rows))
 
-  const directRead =
-    plainKey !== undefined
-      ? (row: Row<TFeatures, TData>) =>
-          (row.original as Record<string, unknown> | null | undefined)?.[
-            plainKey
-          ]
-      : undefined
   const fallbackRead =
     plainKey !== undefined
       ? (row: Row<TFeatures, TData>) =>
@@ -697,7 +702,7 @@ export function aggregateColumnValue<
 
       const usePlain =
         singleMeta.kind !== 3 &&
-        directRead !== undefined &&
+        plainKey !== undefined &&
         protoGetValue !== undefined &&
         checkPlainRows(leafRows, columnsVersion, protoGetValue)
       let res: unknown
@@ -710,8 +715,12 @@ export function aggregateColumnValue<
         )
       } else {
         ctx.rows = leafRows
-        ctx.getValue = usePlain ? directRead : fallbackRead
-        res = singleDef.aggregate(ctx)
+        res = usePlain
+          ? (singleDef.aggregate as FastAggregateFn<TFeatures, TData>)(
+              ctx,
+              plainKey,
+            )
+          : singleDef.aggregate(ctx)
       }
       return cacheNode(aggHost, node, res)
     }
@@ -749,14 +758,12 @@ export function aggregateColumnValue<
   const willScanLeaves =
     !canMerge || (!singleDef?.merge && !singlePartialKind)
   const useDirectOrig =
-    directRead !== undefined &&
+    plainKey !== undefined &&
     protoGetValue !== undefined &&
     singleMeta !== undefined &&
     singleMeta.kind !== 3 &&
     willScanLeaves &&
     checkPlainRows(getAggregationRows(), columnsVersion, protoGetValue)
-
-  const getValue = useDirectOrig ? directRead : fallbackRead
 
   const execute = (entry: ResolvedAggregationFn<TFeatures, TData>) => {
     const definition = entry.aggregationFn
@@ -776,7 +783,7 @@ export function aggregateColumnValue<
         subRows,
         getAggregationRows,
         cacheRow,
-        getValue,
+        fallbackRead,
         useDirectOrig ? plainKey : undefined,
       )
     }
@@ -808,7 +815,7 @@ export function aggregateColumnValue<
     const context: AggregationContext<TFeatures, TData, unknown> = {
       column,
       columnId,
-      getValue,
+      getValue: fallbackRead,
       maxDepth,
       rows: ctxRows,
       table: column.table as any,
@@ -833,7 +840,12 @@ export function aggregateColumnValue<
       })
     }
 
-    return definition.aggregate(context)
+    return useDirectOrig
+      ? (definition.aggregate as FastAggregateFn<TFeatures, TData>)(
+          context,
+          plainKey,
+        )
+      : definition.aggregate(context)
   }
 
   if (!isMultiple) {
@@ -882,8 +894,7 @@ export function column_getAggregationValue<
   }
 
   const model = column.table.getPreGroupedRowModel()
-  const previous = (column as any)._aggregationValueCache as
-    AggregationCacheEntry | undefined
+  const previous = (column as any)._agv as AggregationCacheEntry | undefined
   const registry = column.table._rowModelFns.aggregationFns
   const aggregationFnOption = column.columnDef.aggregationFn
 
@@ -903,7 +914,7 @@ export function column_getAggregationValue<
     rows: model.rows,
     uniqueRows: true,
   })
-  ;(column as any)._aggregationValueCache = {
+  ;(column as any)._agv = {
     o: aggregationFnOption,
     d: model,
     m: resolvedMaxDepth,
@@ -940,8 +951,7 @@ export function formatAggregatedCellValue(
   if (value == null) return null
 
   if (Array.isArray(option) && typeof value === 'object') {
-    const entries = Object.keys(value)
-    return entries
+    return Object.keys(value)
       .map(
         (key) => `${key}: ${String((value as Record<string, unknown>)[key])}`,
       )
