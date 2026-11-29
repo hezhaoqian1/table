@@ -1,11 +1,11 @@
-# Milestone Brief — 5× 1M-Row Chromium Scenarios + Custom `getRowId` Lazy Flat Overhaul + Audit Hardening (`2026-11-29 22:41 +08:00`)
+# Milestone Brief — 5× 1M-Row Chromium Scenarios + Compiled Monomorphic Column Filters + Bitset Faceting (`2026-11-30 00:08 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`30 kB / 30 kB`**（PASS）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量），全仓 **73/73 Vitest `1,601/1,601` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **五个 100 万行虚拟化场景 + 100k 自定义 `getRowId` 全套场景全部跑通并校验等价**。最新 `07f1867a` 为带自定义 `getRowId`（如 UUID/DB ID）的扁平表解锁 `Uint32Array` 懒位图、懒 `flatRows` 与选行快路径（并修复重复自定义 `getRowId` 反选清空误判）：真实 Chrome 100k `searchAuto` 10 键总延迟 **`403.1 → 275.7 ms`（Core `298.7 → 135.1 ms` `2.21×`，比 `main` `2,658.3 ms` 快 `9.64×`）**、首键 `"a"` **`90.9 → 53.0 ms`（Core `79.8 → 36.2 ms` `2.20×`）**、多列筛选+分面打字最慢键 **`51.0 → 38.8 ms`（Core `40.6 → 17.8 ms` `2.28×`，p95 `1,062.3 → 126.5 ms` 消除 GC 毛刺）**、`group_3level_enable` **`186.9 → 177.0 ms`（Core `177.3 → 163.8 ms`）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**（精确 `29,987 B`，`13 B` 余量，PASS）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量），全仓 **73/73 Vitest `1,602/1,602` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **五个 100 万行虚拟化场景 + 100k 自定义 `getRowId` 全套场景全部跑通并校验等价**。最新 `7380ccb1`（`Object.hasOwn` 回收 `-69 B` + `checkPlainRows` 短路 + 分组纯键 3 槽展开）与 `df1fe278`（编译单态列过滤闭包 + 行级 `orig` 提升共享 + `filterRowsByFlags` 扁平位图快路径 + `rf.o` 守卫与回归测试 28）：真实 Chrome **1M 行 `filter1m` Step 2 多列过滤 (`dept`+`salary`)** **`144.10 → 129.00 ms`**（`FilterModel` **`122.10 → 98.50 ms` `1.24×`**，vs 初始 `207.70 ms` 快 **`1.61×`**），**100k `colFilterFacet` 自编辑连续打字总延迟** **`92.80 → 68.30 ms`（`1.36×`，p95 `178.60 → 68.80 ms` `2.60×`；Core `56.60 → 39.10 ms` `1.45×`）**、最慢单键 **`38.80 → 27.90 ms`（`1.39×`，p95 `126.50 → 28.50 ms` `4.44×`；Core `17.80 → 11.90 ms` `1.50×`，比 `main` `204.9 ms` 快 `7.34×`）**，独立 `searchAuto` 10 键 Core **`135.10 → 123.90 ms`（`1.09×`）**、首键 `"a"` **`53.00 → 30.80 ms`（Core `36.20 → 25.00 ms` `1.45×`）**。下一目标：当前最差真实浏览器场景 **`group_3level_enable`（`191.10 ms` Paint / `178.30 ms` Core）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-5434`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 67 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 70 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -84,12 +84,15 @@
 65. `912decdd` — **1M-Row Monomorphic Unrolled Global Search & Null-Proto Match Dicts (`filter1m` #2, 2 files, `APPROVE`)**: Replaced megamorphic `readRowPlainOrCachedValue` loop and `Map<string, boolean>` lookups in `createFilteredRowModel.ts` with CSP-safe 16-slot distinct-PC monomorphic `o[k0..k15]` reads + `>16` tail loop, split out cold-miss `recordStrMatch` so V8 TurboFan inlines all 16 fast-hit slots, unified `Object.create(null)` per-column match dicts (`2048`-cap global / `256`-cap column filter), dropped redundant `CompiledColumnFilter` fields & `resolvedGlobalFilters` wrapper objects, and added 20-column + prototype-key + short-circuit test in `global-filtering-equivalence.test.ts` (**73/73 Vitest `1,599/1,599`**, **`29.97 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 66. `b97df700` — `docs(lab)`: Recorded real Chromium `filter1m` and `searchAuto` results for `912decdd` in `HOURLY_BRIEF.md`.
 67. `07f1867a` — **Custom `getRowId` Lazy Flat Overhaul + Duplicate-ID Selection Fix (5 files, `APPROVE`)**: Upgraded `stockFlatRowModels` in `internalCache.ts` to two-tier `WeakMap<object, number>` (`1` = flat `!getSubRows`, `2` = flat + `fastDefaultId`), kept `rowPinningFeature.utils.ts` index fast path strictly on `defaultIds = true`, unlocked lazy `Uint32Array` bitset filtering & lazy `flatRows` for all flat tables with custom `getRowId`, simplified `table_toggleAllRowsSelected` post-fill `extraKeys` scan (preserving foreign keys and registering `allSelectedRowModelMap` after single-row selection on custom IDs), fixed duplicate-`getRowId` empty-selection tagging via O(1) `modelRows.some((r) => rowSelection[r.id])` (zero `for..in` `EnumCache`), and added Tests 26–27 (**73/73 Vitest `1,601/1,601`**, **`30 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+68. `708adbdd` — `docs(lab)`: Recorded real Chromium `07f1867a` custom-`getRowId` results in `HOURLY_BRIEF.md`.
+69. `7380ccb1` — **`Object.hasOwn` + `checkPlainRows` Short-Circuit + Grouping Plain-Key Unroll (3 files, `APPROVE`)**: Switched `hasOwn` in `utils.ts` to ES2022 `Object.hasOwn(obj, key)` (`-69 B` net Brotli-11 headroom), short-circuited `checkPlainRows` in `rowAggregationFeature.utils.ts` on `hasOwn(row, '_valuesCache')`, and unrolled 3-slot monomorphic plain keys (`pk0`/`pk1`/`pk2`) with `hasOwn` guard in `createGroupedRowModel.ts` (**73/73 Vitest `1,601/1,601`**, **`29.93 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
+70. `df1fe278` — **Compiled Monomorphic Column Filters + Hoisted `orig` + Flat Bitset Faceting (4 files, `APPROVE`)**: Replaced `evalFastColumnFilter` with per-filter `makeFastColMatcher` keeping `orig[pk]` inline per filter kind (monomorphic V8 ICs for `inNumberRange` & string filters; 1M Node `dept+salary` `128 → 50.7 ms`), hoisted `orig` once per row (`!hasCustomColFilter` guard) shared across all compiled column matchers and `fastGlobalMatch`, replaced recursive `filterRows` in `filterRowsByFlags` with a direct flat bitmask loop guarded by `!rf.o` (`setTableFlatRowFilters` optional 5th `o` arg preserving bailout soundness on dynamic `subRows` / own `columnFilters`), and added deterministic Test 28 (**73/73 Vitest `1,602/1,602`**, **`29.99 kB / 30 kB`** exact `29,987 B`, **`constructTable 5.92 kB / 6 kB`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,601/1,601` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 27 red-team audit & 1M/custom-`getRowId` regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **`size-limit` (minified + brotli-11, `HEAD` `07f1867a`)**:
-  - `@tanstack/table-core (everything)`: **`30 kB / 30 kB`** (`PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,602/1,602` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 28 red-team audit & 1M/custom-`getRowId`/faceting regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `df1fe278`)**:
+  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (exact `29,987 B`, `13 B` headroom, `PASS`)
   - `constructTable (core features only)`: **`5.92 kB / 6 kB`** (`80 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
@@ -197,32 +200,32 @@ _Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `
 | **Step 6 (`score` `basic` Flip)** | **Click-to-Paint** (`SortModel`) | `844.70 ms` | `77.30 ms` | **`68.10 ms`** (`50.50`) | **`12.40×`** (`-776.60 ms`) |
 | **Step 7 (`resetSorting`)** | **Click-to-Paint** (`TableCore`) | `13.20 ms` | `16.30 ms` | **`19.30 ms`** (`0.30`) | `0.68×` _(TableCore `0.30 ms`)_ |
 
-### 0e. 5th 1,000,000-Row Scenario — Virtualized Column Filtering & Global Search (`--only=filter1m`, `36755d1c` Before → `86283b45` Streaming → `912decdd` Monomorphic Unroll, 2026-11-29 22:06 +08:00)
+### 0e. 5th 1,000,000-Row Scenario — Virtualized Column Filtering & Global Search (`--only=filter1m`, `36755d1c` Before → `86283b45` Streaming → `912decdd` Global Unroll → `df1fe278` Compiled Col Filters, 2026-11-30 00:04 +08:00)
 
 _Production Vite 8 + React 19 + `@tanstack/react-virtual` (`1,000,000` rows × `15` cols, seed=42, `ROW_HEIGHT = 32px`, capture-phase Click-to-Paint `rAF -> MessageChannel`, CDP post-GC `JSHeapUsedSize`, **7/7 checkpoints `DOM Parity: OK`** & **7/7 `core.flatRowsLazy: true` & `filtered.flatRowsLazy: true`**)._
 
-| Category | Metric (`1,000,000` rows × 15 cols) | Before (`36755d1c`) | Streaming (`86283b45`) | Monomorphic (`912decdd`) | Improvement (vs Before) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **1M Mount** | **Mount-to-Paint** (`TableCore`) | `447.10 ms` (`297.90`) | `307.60 ms` (`240.70`) | **`346.80 ms`** (`262.60`) | **`1.29×`** (`-100.30 ms`) |
-| **CDP Heap** | **Mount Heap Overhead (vs data)** | `+276.40 MB` (`362.26`) | `+100.93 MB` (`186.79`) | **`+100.93 MB`** (`186.79`) | **`-63.5%`** (`-175.47 MB`) |
-| **CDP Heap** | **After Global Search `"ali"` (vs data)** | `+819.88 MB` (`905.74`) | `+99.58 MB` (`185.44`) | **`+99.58 MB`** (`185.44`) | **`-87.9%`** (`-720.30 MB`) |
-| **CDP Heap** | **After All Clear Retained (vs mount)** | `+601.27 MB` | `+0.77 MB` | **`+0.77 MB`** | **`-99.9%`** (`-600.50 MB`) |
-| **CDP Heap** | **After All Clear Retained (vs data)** | `+877.67 MB` (`963.53`) | `+101.70 MB` (`187.56`) | **`+101.70 MB`** (`187.56`) | **`-88.4%`** (`-775.97 MB`) |
-| **CDP Heap** | **Peak Pre-GC Heap** | **`1,071.10 MB`** | `193.55 MB` | **`193.40 MB`** | **`-81.9%`** (`-877.70 MB`) |
-| **Lazy Core** | `core.flatRows` / `filtered.flatRows` Lazy | `1/7` / `4/7` | `7/7` / `7/7` (`true`) | **`7/7` / `7/7` (`true`)** | **Zero eager 1M copy** |
-| **Step 1 (`dept: "eng"`)** | **Click-to-Paint** (`FilterModel`) | `140.90 ms` (`112.60`) | `80.30 ms` (`58.60`) | **`76.00 ms`** (`49.70`) | **`1.85×`** (`-64.90 ms`) |
-| **Step 2 (`dept`+`salary`)** | **Click-to-Paint** (`FilterModel`) | `207.70 ms` (`178.40`) | `139.00 ms` (`118.20`) | **`144.10 ms`** (`122.10`) | **`1.44×`** (`-63.60 ms`) |
-| **Step 3 (`Clear Col`)** | **Click-to-Paint** (`FilterModel`) | `150.50 ms` (`117.50`) | `26.20 ms` (`0.10`) | **`25.60 ms`** (`0.20`) | **`5.88×`** (Core **`588×`**) |
-| **Step 4 (`Global "ali"`)** | **Click-to-Paint** (`FilterModel`) | **`2,207.70 ms`** (`2,177.30`) | `516.00 ms` (`483.80`) | **`170.90 ms`** (`151.30`) | **`12.92×`** (`-2,036.8 ms`, **`3.02×`** vs `86283b45`) |
-| **Step 5 (`Global "alice c"`)** | **Click-to-Paint** (`FilterModel`) | `335.80 ms` (`322.60`) | `134.30 ms` (`115.50`) | **`69.20 ms`** (`51.90`) | **`4.85×`** (`-266.6 ms`, **`1.94×`** vs `86283b45`) |
-| **Step 6 (`Clear Global`)** | **Click-to-Paint** (`FilterModel`) | `148.80 ms` (`106.20`) | `35.20 ms` (`0.00`) | **`34.00 ms`** (`0.20`) | **`4.38×`** (Core **`O(1)`**) |
+| Category | Metric (`1,000,000` rows × 15 cols) | Before (`36755d1c`) | Streaming (`86283b45`) | Global Unroll (`912decdd`) | Compiled Col (`df1fe278`) | Improvement (vs Before) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **1M Mount** | **Mount-to-Paint** (`TableCore`) | `447.10 ms` (`297.90`) | `307.60 ms` (`240.70`) | `346.80 ms` (`262.60`) | **`294.20 ms`** (`214.10`) | **`1.52×`** (`-152.90 ms`) |
+| **CDP Heap** | **Mount Heap Overhead (vs data)** | `+276.40 MB` (`362.26`) | `+100.93 MB` (`186.79`) | `+100.93 MB` (`186.79`) | **`+100.93 MB`** (`186.79`) | **`-63.5%`** (`-175.47 MB`) |
+| **CDP Heap** | **After Global Search `"ali"` (vs data)** | `+819.88 MB` (`905.74`) | `+99.58 MB` (`185.44`) | `+99.58 MB` (`185.44`) | **`+99.58 MB`** (`185.44`) | **`-87.9%`** (`-720.30 MB`) |
+| **CDP Heap** | **After All Clear Retained (vs mount)** | `+601.27 MB` | `+0.77 MB` | `+0.77 MB` | **`+0.78 MB`** | **`-99.9%`** (`-600.49 MB`) |
+| **CDP Heap** | **After All Clear Retained (vs data)** | `+877.67 MB` (`963.53`) | `+101.70 MB` (`187.56`) | `+101.70 MB` (`187.56`) | **`+101.71 MB`** (`187.57`) | **`-88.4%`** (`-775.96 MB`) |
+| **CDP Heap** | **Peak Pre-GC Heap** | **`1,071.10 MB`** | `193.55 MB` | `193.40 MB` | **`193.44 MB`** | **`-81.9%`** (`-877.66 MB`) |
+| **Lazy Core** | `core.flatRows` / `filtered.flatRows` Lazy | `1/7` / `4/7` | `7/7` / `7/7` (`true`) | `7/7` / `7/7` (`true`) | **`7/7` / `7/7` (`true`)** | **Zero eager 1M copy** |
+| **Step 1 (`dept: "eng"`)** | **Click-to-Paint** (`FilterModel`) | `140.90 ms` (`112.60`) | `80.30 ms` (`58.60`) | `76.00 ms` (`49.70`) | **`77.80 ms`** (`52.40`) | **`1.81×`** (`-63.10 ms`) |
+| **Step 2 (`dept`+`salary`)** | **Click-to-Paint** (`FilterModel`) | `207.70 ms` (`178.40`) | `139.00 ms` (`118.20`) | `144.10 ms` (`122.10`) | **`129.00 ms`** (`98.50`) | **`1.61×`** (`FilterModel` **`1.81×`**, **`1.24×`** vs `912decdd`) |
+| **Step 3 (`Clear Col`)** | **Click-to-Paint** (`FilterModel`) | `150.50 ms` (`117.50`) | `26.20 ms` (`0.10`) | `25.60 ms` (`0.20`) | **`34.90 ms`** (`0.10`) | **`4.31×`** (Core **`1,175×`**) |
+| **Step 4 (`Global "ali"`)** | **Click-to-Paint** (`FilterModel`) | **`2,207.70 ms`** (`2,177.30`) | `516.00 ms` (`483.80`) | `170.90 ms` (`151.30`) | **`179.10 ms`** (`154.30`) | **`12.33×`** (`-2,028.6 ms`, **`2.88×`** vs `86283b45`) |
+| **Step 5 (`Global "alice c"`)** | **Click-to-Paint** (`FilterModel`) | `335.80 ms` (`322.60`) | `134.30 ms` (`115.50`) | `69.20 ms` (`51.90`) | **`63.30 ms`** (`49.30`) | **`5.30×`** (`-272.5 ms`, **`2.12×`** vs `86283b45`) |
+| **Step 6 (`Clear Global`)** | **Click-to-Paint** (`FilterModel`) | `148.80 ms` (`106.20`) | `35.20 ms` (`0.00`) | `34.00 ms` (`0.20`) | **`30.30 ms`** (`0.00`) | **`4.91×`** (Core **`O(1)`**) |
 
-_Latest 100k custom-`getRowId` (`VirtualEmployeeTable`) real Chromium re-verification (`07f1867a`, 1 warmup + 3 runs, all `Parity: OK`):_
-- `search_auto_10char_total`: **`403.10 → 275.70 ms`** Paint (**Core `298.70 → 135.10 ms` `2.21×`**, **`9.64×` Paint / `19.11×` Core vs `main`**); Key #1 `"a"` dropped **`90.90 → 53.00 ms`** (`Core 79.80 → 36.20 ms` `2.20×`);
-- `search_auto_worst_key`: **`129.20 → 86.40 ms`** Paint (**Core `112.50 → 45.10 ms` `2.49×`**, **`6.83×` Paint / `12.95×` Core vs `main`**);
-- `col_filter_facet_enable`: **`43.30 → 34.50 ms`** Paint (**Core `31.80 → 14.10 ms` `2.26×`**, **`8.47×` Paint / `18.94×` Core vs `main`**);
-- `col_filter_self_edit_typing_total` / `worst_key`: **`136.00 → 92.80 ms`** (**Core `114.70 → 56.60 ms` `2.03×`**, p95 **`1,303.7 → 178.6 ms`**, GC cliff eliminated!) / **`51.00 → 38.80 ms`** (**Core `40.60 → 17.80 ms` `2.28×`**, p95 **`1,062.3 → 126.5 ms`**);
-- `group_3level_enable` / `expand_level0`: **`186.90 → 177.00 ms`** (`Core 177.30 → 163.80 ms` `1.08×`) / **`17.30 → 14.70 ms`** (`Core 6.60 → 4.70 ms` `1.40×`).
+_Latest 100k custom-`getRowId` (`VirtualEmployeeTable`) real Chromium re-verification (`07f1867a` → `df1fe278`, 1 warmup + 3 runs, all `Parity: OK`):_
+- **`col_filter_facet_enable`**: `43.30` (`75734592`) → `34.50` (`07f1867a`) → **`31.30 ms`** Paint (**`9.34×` Paint / `18.17×` Core vs `main`**);
+- **`col_filter_self_edit_typing_total` (`"eng"` 3 keys)**: `136.00` → `92.80` → **`68.30 ms`** Paint (**`1.36×` vs `07f1867a`**, **`7.75×` vs `main`**, p95 **`1,303.7 → 178.6 → 68.80 ms` `2.60×` tighter!**; **TableCore `114.70 → 56.60 → 39.10 ms` `1.45×`**, **`12.70×` vs `main`**);
+- **`col_filter_self_edit_typing_worst_key`**: `51.00` → `38.80` → **`27.90 ms`** Paint (**`1.39×` vs `07f1867a`**, **`7.34×` vs `main`**, p95 **`1,062.3 → 126.5 → 28.50 ms` `4.44×` tighter!!**; **TableCore `40.60 → 17.80 → 11.90 ms` `1.50×`**, Facet `3.1–5.5 ms`);
+- **`search_auto_10char_total` (isolated `df1fe278` run)**: **TableCore `298.70 → 135.10 → 123.90 ms` (`1.09×` vs `07f1867a`, `20.84×` vs `main`)**, Key #1 `"a"` **`90.90 → 53.00 → 30.80 ms`** Paint (**Core `79.80 → 36.20 → 25.00 ms` `1.45×`**);
+- **`group_3level_enable` / `expand_level0`** *(next worst target!)*: `191.10 ms` Paint (`178.30 ms` Core) / **`14.50 ms`** (`Core 3.40 ms`).
 
 ---
 
@@ -351,11 +354,10 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.97 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）
-- **路线图 & 独立审计 P0/P1 & 三个百万行真实浏览器场景全部落地**：
-  - PR-0..PR-9 + 红队质量加固 Passes 1–3 + 独立审计 P0 #4.1（`row_getValue`/`cell_getValue` `3.47×/3.33×`）+ P0 #4.2（100k 内联 `columns` `111.4 → 0.10 ms` `>1,000×`）+ P1 #4.4（懒分组行选择）全部合入；
-  - 三个 100 万行真实 Chromium 虚拟化场景全部落地并验证等价：**1M 滚动 (`3036e5e8`, 8/8 Parity)** + **1M 行固定 (`c80c8d40`, 6/6 Parity)** + **1M 行选择 (`ab49bdd0`, 6/6 Parity, 6/6 `flatRowsLazy/rowsByIdLazy: true`)**；
-  - 全仓 **73/73 Vitest `1,593/1,593` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全过（`29.97 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）。
-- **后续可选方向（按需小块推进）**：
-  1. 1M 行场景 #4（如百万行虚拟化列宽拖拽 `resize1m` 或百万行客户端筛选/排序内存与交互极限压测），同样先补最小复现再按小块优化。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.99 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）
+- **路线图 & 独立审计 P0/P1 & 五个百万行真实浏览器场景 + 自定义 `getRowId` + 编译单态过滤全部落地**：
+  - PR-0..PR-9 + 红队质量加固 Passes 1–3 + 独立审计 P0 #4.1 / #4.2 + P1 #4.4 + 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ `07f1867a`（自定义 `getRowId` 懒位图）+ `7380ccb1` + `df1fe278`（编译单态列过滤 + 扁平位图分面）全部合入；
+  - 全仓 **73/73 Vitest `1,602/1,602` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全过（`29.99 kB / 30 kB`，精确 `29,987 B`；`constructTable 5.92 kB / 6 kB`）。
+- **当前推进方向（紧盯真实 Chrome 最差场景）**：
+  1. **最差场景 `group_3level_enable`（`191.10 ms` Paint / `178.30 ms` Core）**：将 `sum`/`min`/`max`/`extent`/`median` 与 `accumPartial` 融合成单趟内联纯键读取（保留各函数独立低多态 `KeyedLoadIC`），删除 `checkPlainRows` 700k 行前置扫描与 `directRead` 多态闭包，并消除 `reduceRange` 浮点装箱（预期净省 Brotli 体积并大幅拉低 Core 延迟）。
   2. 待本机刷新 GitHub token 后推送 `ai-lab/table-core-perf` 增量提交至个人 fork（严禁推送上游或触碰 `main`）。
