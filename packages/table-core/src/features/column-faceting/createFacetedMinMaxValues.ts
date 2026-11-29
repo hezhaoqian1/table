@@ -90,8 +90,8 @@ function _createFacetedMinMaxValues<
   const columnsVersion = getTableColumnsVersion(table)
   const protoGetValue = getRowProtoGetValue(table)
 
-  let facetedMinValue = Number.POSITIVE_INFINITY
-  let facetedMaxValue = Number.NEGATIVE_INFINITY
+  let facetedMinValue = Infinity
+  let facetedMaxValue = -Infinity
   let foundAny = false
 
   if (columnId !== '__global__') {
@@ -122,7 +122,7 @@ function _createFacetedMinMaxValues<
   const leafColumns = table.getAllLeafColumns()
   const cols: Array<{
     readonly id: string
-    readonly plainKey: string | undefined
+    readonly pk: string | undefined
   }> = []
   for (let c = 0; c < leafColumns.length; c++) {
     const col = leafColumns[c]!
@@ -132,7 +132,7 @@ function _createFacetedMinMaxValues<
     ) {
       cols.push({
         id: col.id,
-        plainKey: getPlainAccessorKey(col),
+        pk: getPlainAccessorKey(col),
       })
     }
   }
@@ -147,7 +147,7 @@ function _createFacetedMinMaxValues<
       const raw = readRowPlainOrCachedValue(
         row,
         col.id,
-        col.plainKey,
+        col.pk,
         columnsVersion,
         protoGetValue,
       )

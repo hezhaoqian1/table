@@ -122,16 +122,16 @@ function _createFacetedUniqueValues<
   const leafColumns = table.getAllLeafColumns()
   const cols: Array<{
     readonly id: string
-    readonly plainKey: string | undefined
-    readonly hasCustomUnique: boolean
+    readonly pk: string | undefined
+    readonly u: boolean
   }> = []
   for (let c = 0; c < leafColumns.length; c++) {
     const col = leafColumns[c]!
     if (col.accessorFn && getCanGlobalFilter(col)) {
       cols.push({
         id: col.id,
-        plainKey: getPlainAccessorKey(col),
-        hasCustomUnique: Boolean(col.columnDef.getUniqueValues),
+        pk: getPlainAccessorKey(col),
+        u: Boolean(col.columnDef.getUniqueValues),
       })
     }
   }
@@ -143,7 +143,7 @@ function _createFacetedUniqueValues<
     const row = flatRows[i]!
     for (let c = 0; c < colCount; c++) {
       const col = cols[c]!
-      if (col.hasCustomUnique) {
+      if (col.u) {
         const values = row.getUniqueValues(col.id) as Array<unknown> | undefined
         if (!values) continue
         for (let j = 0; j < values.length; j++) {
@@ -153,7 +153,7 @@ function _createFacetedUniqueValues<
         const value = readRowPlainOrCachedValue(
           row,
           col.id,
-          col.plainKey,
+          col.pk,
           columnsVersion,
           protoGetValue,
         )

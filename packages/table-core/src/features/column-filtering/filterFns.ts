@@ -40,10 +40,13 @@ import type { Row } from '../../types/Row'
  * apply it yourself: `fn(row, columnId, fn.resolveFilterValue?.(value) ?? value)`.
  */
 /* @__NO_SIDE_EFFECTS__ */
-export function constructFilterFn<
+function createFilterFn<
   TFeatures extends TableFeatures = any,
   TData extends RowData = any,
->(def: FilterFnDef<TFeatures, TData>): CreatedFilterFn<TFeatures, TData> {
+>(
+  def: FilterFnDef<TFeatures, TData>,
+  kind?: BuiltInFilterFnKind,
+): CreatedFilterFn<TFeatures, TData> {
   const filterFn: CreatedFilterFn<TFeatures, TData> = Object.assign(
     <TRowFeatures extends TableFeatures, TRowData extends RowData>(
       row: Row<TRowFeatures, TRowData>,
@@ -67,7 +70,25 @@ export function constructFilterFn<
     },
     def,
   )
+  if (kind) {
+    Object.defineProperty(filterFn, FILTER_FN_KIND, {
+      value: {
+        kind,
+        filter: filterFn.filter,
+        resolveDataValue: filterFn.resolveDataValue,
+        resolveFilterValue: filterFn.resolveFilterValue,
+      } satisfies BuiltInFilterMeta,
+    })
+  }
   return filterFn
+}
+
+/* @__NO_SIDE_EFFECTS__ */
+export function constructFilterFn<
+  TFeatures extends TableFeatures = any,
+  TData extends RowData = any,
+>(def: FilterFnDef<TFeatures, TData>): CreatedFilterFn<TFeatures, TData> {
+  return createFilterFn(def)
 }
 
 // Basic filters
@@ -77,11 +98,11 @@ export function constructFilterFn<
  *
  * Uses JavaScript `===` comparison and auto-removes empty filter values.
  */
-export const filterFn_equals = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_equals = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue) => dataValue === filterValue,
-    autoRemove: (val: any) => testFalsy(val),
-  }),
+    autoRemove: testFalsy,
+  },
   5,
 )
 
@@ -91,26 +112,10 @@ export const filterFn_equals = /* @__PURE__ */ tagFilterFn(
  * Uses JavaScript `==` comparison and auto-removes empty filter values. This is
  * useful for matching string input against numeric row values.
  */
-export const filterFn_weakEquals = /* @__PURE__ */ constructFilterFn({
+export const filterFn_weakEquals = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue) => dataValue == filterValue,
-  autoRemove: (val: any) => testFalsy(val),
+  autoRemove: testFalsy,
 })
-
-/* @__NO_SIDE_EFFECTS__ */
-function tagFilterFn<T extends CreatedFilterFn<any, any>>(
-  filterFn: T,
-  kind: BuiltInFilterFnKind,
-): T {
-  Object.defineProperty(filterFn, FILTER_FN_KIND, {
-    value: {
-      kind,
-      filter: filterFn.filter,
-      resolveDataValue: filterFn.resolveDataValue,
-      resolveFilterValue: filterFn.resolveFilterValue,
-    } satisfies BuiltInFilterMeta,
-  })
-  return filterFn
-}
 
 // String filters
 
@@ -119,14 +124,14 @@ function tagFilterFn<T extends CreatedFilterFn<any, any>>(
  *
  * Matching is case-sensitive and empty filter values are auto-removed.
  */
-export const filterFn_includesStringSensitive = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_includesStringSensitive = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue) =>
       Boolean(dataValue?.includes(filterValue)),
-    autoRemove: (val: any) => testFalsy(val),
-    resolveFilterValue: (val: any) => String(val),
+    autoRemove: testFalsy,
+    resolveFilterValue: String,
     resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
-  }),
+  },
   2,
 )
 
@@ -136,15 +141,15 @@ export const filterFn_includesStringSensitive = /* @__PURE__ */ tagFilterFn(
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_includesString = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_includesString = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue) =>
       Boolean(dataValue?.includes(filterValue)),
-    autoRemove: (val: any) => testFalsy(val),
+    autoRemove: testFalsy,
     resolveFilterValue: (val: any) => String(val).toLowerCase(),
     resolveDataValue: (val: any) =>
       val == null ? undefined : String(val).toLowerCase(),
-  }),
+  },
   1,
 )
 
@@ -154,14 +159,14 @@ export const filterFn_includesString = /* @__PURE__ */ tagFilterFn(
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_equalsString = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_equalsString = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue) => dataValue === filterValue,
-    autoRemove: (val: any) => testFalsy(val),
+    autoRemove: testFalsy,
     resolveFilterValue: (val: any) => String(val).toLowerCase(),
     resolveDataValue: (val: any) =>
       val == null ? undefined : String(val).toLowerCase(),
-  }),
+  },
   6,
 )
 
@@ -170,13 +175,13 @@ export const filterFn_equalsString = /* @__PURE__ */ tagFilterFn(
  *
  * Matching is case-sensitive and empty filter values are auto-removed.
  */
-export const filterFn_equalsStringSensitive = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_equalsStringSensitive = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue) => dataValue === filterValue,
-    autoRemove: (val: any) => testFalsy(val),
-    resolveFilterValue: (val: any) => String(val),
+    autoRemove: testFalsy,
+    resolveFilterValue: String,
     resolveDataValue: (val: any) => (val == null ? undefined : String(val)),
-  }),
+  },
   7,
 )
 
@@ -186,10 +191,10 @@ export const filterFn_equalsStringSensitive = /* @__PURE__ */ tagFilterFn(
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_startsWith = /* @__PURE__ */ constructFilterFn({
+export const filterFn_startsWith = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue) =>
     Boolean(dataValue?.startsWith(filterValue)),
-  autoRemove: (val: any) => testFalsy(val),
+  autoRemove: testFalsy,
   resolveFilterValue: (val: any) => String(val).toLowerCase(),
   resolveDataValue: (val: any) =>
     val == null ? undefined : String(val).toLowerCase(),
@@ -201,9 +206,9 @@ export const filterFn_startsWith = /* @__PURE__ */ constructFilterFn({
  * Both values are lowercased before comparison, and empty filter values are
  * auto-removed.
  */
-export const filterFn_endsWith = /* @__PURE__ */ constructFilterFn({
+export const filterFn_endsWith = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue) => Boolean(dataValue?.endsWith(filterValue)),
-  autoRemove: (val: any) => testFalsy(val),
+  autoRemove: testFalsy,
   resolveFilterValue: (val: any) => String(val).toLowerCase(),
   resolveDataValue: (val: any) =>
     val == null ? undefined : String(val).toLowerCase(),
@@ -218,8 +223,8 @@ export const filterFn_endsWith = /* @__PURE__ */ constructFilterFn({
  * filter value acts as an on/off flag: `false` and blank values are
  * auto-removed.
  */
-export const filterFn_empty = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue) => testValueEmpty(dataValue),
+export const filterFn_empty = /* @__PURE__ */ createFilterFn({
+  filter: testValueEmpty,
   autoRemove: (val: any) => testFalsy(val) || val === false,
 })
 
@@ -230,7 +235,7 @@ export const filterFn_empty = /* @__PURE__ */ constructFilterFn({
  * filter value acts as an on/off flag: `false` and blank values are
  * auto-removed.
  */
-export const filterFn_notEmpty = /* @__PURE__ */ constructFilterFn({
+export const filterFn_notEmpty = /* @__PURE__ */ createFilterFn({
   filter: (dataValue) => !testValueEmpty(dataValue),
   autoRemove: (val: any) => testFalsy(val) || val === false,
 })
@@ -243,10 +248,9 @@ export const filterFn_notEmpty = /* @__PURE__ */ constructFilterFn({
  * Numeric values are compared numerically when both sides can be coerced to
  * numbers; otherwise normalized strings are compared.
  */
-export const filterFn_greaterThan = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue) =>
-    compareGreaterThan(dataValue, filterValue),
-  autoRemove: (val: any) => testFalsy(val),
+export const filterFn_greaterThan = /* @__PURE__ */ createFilterFn({
+  filter: compareGreaterThan,
+  autoRemove: testFalsy,
 })
 
 /**
@@ -254,10 +258,9 @@ export const filterFn_greaterThan = /* @__PURE__ */ constructFilterFn({
  *
  * Delegates to the built-in greater-than and strict-equality comparisons.
  */
-export const filterFn_greaterThanOrEqualTo = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue, filterValue) =>
-    compareGreaterThanOrEqualTo(dataValue, filterValue),
-  autoRemove: (val: any) => testFalsy(val),
+export const filterFn_greaterThanOrEqualTo = /* @__PURE__ */ createFilterFn({
+  filter: compareGreaterThanOrEqualTo,
+  autoRemove: testFalsy,
 })
 
 /**
@@ -265,10 +268,10 @@ export const filterFn_greaterThanOrEqualTo = /* @__PURE__ */ constructFilterFn({
  *
  * This is implemented as the inverse of greater-than-or-equal comparison.
  */
-export const filterFn_lessThan = /* @__PURE__ */ constructFilterFn({
+export const filterFn_lessThan = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue) =>
     !compareGreaterThanOrEqualTo(dataValue, filterValue),
-  autoRemove: (val: any) => testFalsy(val),
+  autoRemove: testFalsy,
 })
 
 /**
@@ -276,10 +279,10 @@ export const filterFn_lessThan = /* @__PURE__ */ constructFilterFn({
  *
  * This is implemented as the inverse of greater-than comparison.
  */
-export const filterFn_lessThanOrEqualTo = /* @__PURE__ */ constructFilterFn({
+export const filterFn_lessThanOrEqualTo = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue) =>
     !compareGreaterThan(dataValue, filterValue),
-  autoRemove: (val: any) => testFalsy(val),
+  autoRemove: testFalsy,
 })
 
 // Range filters
@@ -289,7 +292,7 @@ export const filterFn_lessThanOrEqualTo = /* @__PURE__ */ constructFilterFn({
  *
  * Blank range endpoints are treated as open-ended.
  */
-export const filterFn_between = /* @__PURE__ */ constructFilterFn({
+export const filterFn_between = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValues: [unknown, unknown]) =>
     compareBetween(dataValue, filterValues, false),
   autoRemove: (val: any) =>
@@ -302,7 +305,7 @@ export const filterFn_between = /* @__PURE__ */ constructFilterFn({
  *
  * Blank range endpoints are treated as open-ended.
  */
-export const filterFn_betweenInclusive = /* @__PURE__ */ constructFilterFn({
+export const filterFn_betweenInclusive = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValues: [unknown, unknown]) =>
     compareBetween(dataValue, filterValues, true),
   autoRemove: (val: any) =>
@@ -318,27 +321,22 @@ export const filterFn_betweenInclusive = /* @__PURE__ */ constructFilterFn({
  * range: non-numeric row values (`null`, `undefined`, strings, booleans)
  * never match.
  */
-export const filterFn_inNumberRange = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_inNumberRange = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue: number, filterValue: [number, number]) => {
       // Guard against non-numeric values: JavaScript's loose relational
       // coercion would otherwise let values such as `null`, `''` and booleans
       // slip into a numeric range (`null >= 0 && null <= 20` is true)
-      if (
-        typeof dataValue !== 'number' ||
-        Number.isNaN(dataValue) ||
-        !Array.isArray(filterValue)
-      ) {
+      if (typeof dataValue !== 'number' || !Array.isArray(filterValue)) {
         return false
       }
-      const [min, max] = filterValue
-      return dataValue >= min && dataValue <= max
+      return dataValue >= filterValue[0] && dataValue <= filterValue[1]
     },
     resolveFilterValue: (val: unknown) => resolveRange(val, parseNumberEndpoint),
     autoRemove: (val: any) =>
       testFalsy(val) ||
       (Array.isArray(val) && testFalsy(val[0]) && testFalsy(val[1])),
-  }),
+  },
   3,
 )
 
@@ -351,16 +349,13 @@ export const filterFn_inNumberRange = /* @__PURE__ */ tagFilterFn(
  * parseable date strings. Blank or invalid endpoints become open-ended and
  * reversed endpoints are swapped. Rows without a valid date never match.
  */
-export const filterFn_inDateRange = /* @__PURE__ */ constructFilterFn({
-  filter: (dataValue: number, filterValue: [number, number]) => {
-    if (!Array.isArray(filterValue)) {
-      return false
-    }
-    const [min, max] = filterValue
-    return dataValue >= min && dataValue <= max
-  },
+export const filterFn_inDateRange = /* @__PURE__ */ createFilterFn({
+  filter: (dataValue: number, filterValue: [number, number]) =>
+    Array.isArray(filterValue) &&
+    dataValue >= filterValue[0] &&
+    dataValue <= filterValue[1],
   resolveFilterValue: (val: unknown) => resolveRange(val, toDateTimestamp),
-  resolveDataValue: (val: any) => toDateTimestamp(val),
+  resolveDataValue: toDateTimestamp,
   autoRemove: (val: any) =>
     testFalsy(val) ||
     (Array.isArray(val) && testFalsy(val[0]) && testFalsy(val[1])),
@@ -371,8 +366,8 @@ export const filterFn_inDateRange = /* @__PURE__ */ constructFilterFn({
 /**
  * Keeps rows whose scalar column value equals at least one filter value.
  */
-export const filterFn_arrHas = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_arrHas = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue: Array<unknown>) => {
       for (let i = 0; i < filterValue.length; i++) {
         if (dataValue === filterValue[i]) {
@@ -382,14 +377,14 @@ export const filterFn_arrHas = /* @__PURE__ */ tagFilterFn(
       return false
     },
     autoRemove: (val: any) => testFalsy(val) || !val?.length,
-  }),
+  },
   4,
 )
 
 /**
  * Keeps rows whose array or string column value includes at least one filter value.
  */
-export const filterFn_arrIncludes = /* @__PURE__ */ constructFilterFn({
+export const filterFn_arrIncludes = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue: Array<unknown>) => {
     if (typeof dataValue !== 'string' && !Array.isArray(dataValue)) {
       return false
@@ -408,7 +403,7 @@ export const filterFn_arrIncludes = /* @__PURE__ */ constructFilterFn({
 /**
  * Keeps rows whose array column value includes every filter value.
  */
-export const filterFn_arrIncludesAll = /* @__PURE__ */ constructFilterFn({
+export const filterFn_arrIncludesAll = /* @__PURE__ */ createFilterFn({
   filter: (dataValue, filterValue: Array<unknown>) => {
     if (!Array.isArray(dataValue)) return false
     for (let i = 0; i < filterValue.length; i++) {
@@ -424,8 +419,8 @@ export const filterFn_arrIncludesAll = /* @__PURE__ */ constructFilterFn({
 /**
  * Keeps rows whose array column value includes at least one filter value.
  */
-export const filterFn_arrIncludesSome = /* @__PURE__ */ tagFilterFn(
-  /* @__PURE__ */ constructFilterFn({
+export const filterFn_arrIncludesSome = /* @__PURE__ */ createFilterFn(
+  {
     filter: (dataValue, filterValue: Array<unknown>) => {
       if (!Array.isArray(dataValue)) return false
       for (let i = 0; i < filterValue.length; i++) {
@@ -436,7 +431,7 @@ export const filterFn_arrIncludesSome = /* @__PURE__ */ tagFilterFn(
       return false
     },
     autoRemove: (val: any) => testFalsy(val) || !val?.length,
-  }),
+  },
   8,
 )
 
@@ -481,7 +476,7 @@ export type BuiltInFilterFn = keyof typeof filterFns
 // Utils
 
 function testFalsy(val: any) {
-  return val === undefined || val === null || val === ''
+  return val == null || val === ''
 }
 
 function testValueEmpty(dataValue: any) {
@@ -507,14 +502,9 @@ function resolveRange(
   }
   const parsedMin = parse(val[0])
   const parsedMax = parse(val[1])
-  let min = Number.isNaN(parsedMin) ? -Infinity : parsedMin
-  let max = Number.isNaN(parsedMax) ? Infinity : parsedMax
-  if (min > max) {
-    const temp = min
-    min = max
-    max = temp
-  }
-  return [min, max] as const
+  const min = Number.isNaN(parsedMin) ? -Infinity : parsedMin
+  const max = Number.isNaN(parsedMax) ? Infinity : parsedMax
+  return min > max ? ([max, min] as const) : ([min, max] as const)
 }
 
 function toDateTimestamp(value: any): number {

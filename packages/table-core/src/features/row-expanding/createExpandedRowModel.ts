@@ -42,16 +42,6 @@ function _createExpandedRowModel<
   TData extends RowData = any,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
   const rowModel = table.getPreExpandedRowModel()
-  const expanded = table.atoms.expanded?.get()
-
-  if (
-    !rowModel.rows.length ||
-    (!table.options.getIsRowExpanded &&
-      expanded !== true &&
-      (!expanded || !hasOwnCacheKey(expanded)))
-  ) {
-    return rowModel
-  }
 
   if (!table.options.paginateExpandedRows && !table.options.manualPagination) {
     // Only expand rows at this point if they are being paginated

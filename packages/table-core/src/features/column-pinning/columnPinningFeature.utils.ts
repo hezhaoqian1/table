@@ -845,11 +845,7 @@ export function table_getStartVisibleLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return callMemoOrStaticFn(
-    table,
-    'getStartLeafColumns',
-    table_getStartLeafColumns,
-  ).filter(getIsColumnVisible)
+  return table_getPinnedLeafColumns(table, 'start').filter(getIsColumnVisible)
 }
 
 /**
@@ -866,11 +862,7 @@ export function table_getEndVisibleLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return callMemoOrStaticFn(
-    table,
-    'getEndLeafColumns',
-    table_getEndLeafColumns,
-  ).filter(getIsColumnVisible)
+  return table_getPinnedLeafColumns(table, 'end').filter(getIsColumnVisible)
 }
 
 /**
@@ -888,11 +880,7 @@ export function table_getCenterVisibleLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return callMemoOrStaticFn(
-    table,
-    'getCenterLeafColumns',
-    table_getCenterLeafColumns,
-  ).filter(getIsColumnVisible)
+  return table_getPinnedLeafColumns(table, 'center').filter(getIsColumnVisible)
 }
 
 /**
