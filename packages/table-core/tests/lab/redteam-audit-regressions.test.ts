@@ -858,4 +858,66 @@ describe('red-team audit regressions', () => {
     expect(grouped3).not.toBe(grouped1)
     expect(grouped3.rows[0]!.getValue('score')).toBe(30)
   })
+
+  it('18. collapsed grouped row selection checks and toggleSelected preserve lazy subRows while honoring depth-dependent enableRowSelection predicates', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'groupB', accessorKey: 'groupB' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(20),
+      columns,
+      initialState: { grouping: ['groupA', 'groupB'] },
+    })
+
+    const topGroup = table.getGroupedRowModel().rows[0]!
+    const deepGroup = topGroup.subRows[0]!
+    const isLazy = () =>
+      typeof Object.getOwnPropertyDescriptor(deepGroup, 'subRows')?.get ===
+      'function'
+
+    expect(isLazy()).toBe(true)
+
+    // Empty selection checks must stay lazy
+    expect(topGroup.getIsSomeSelected()).toBe(false)
+    expect(deepGroup.getIsSomeSelected()).toBe(false)
+    expect(deepGroup.getIsAllSubRowsSelected()).toBe(false)
+    expect(table.getIsSomePageRowsSelected()).toBe(false)
+    expect(isLazy()).toBe(true)
+
+    // Partial leaf selection + indeterminate check must stay lazy
+    table.setRowSelection({ '0': true })
+    expect(deepGroup.getIsSomeSelected()).toBe(true)
+    expect(deepGroup.getIsAllSubRowsSelected()).toBe(false)
+    expect(topGroup.getIsSomeSelected()).toBe(true)
+    expect(table.getIsSomePageRowsSelected()).toBe(true)
+    expect(isLazy()).toBe(true)
+
+    // Toggling collapsed group selection on default boolean enableRowSelection must stay lazy
+    deepGroup.toggleSelected(true)
+    expect(deepGroup.getIsSelected()).toBe(true)
+    expect(deepGroup.getIsAllSubRowsSelected()).toBe(true)
+    expect(isLazy()).toBe(true)
+
+    // Depth/parentId-dependent enableRowSelection predicate MUST still receive cloned leaf metadata
+    const predTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(6),
+      columns,
+      enableRowSelection: (r) =>
+        r.depth === 0 || (r.depth === 1 && r.parentId === 'groupA:X'),
+      initialState: {
+        grouping: ['groupA'],
+        rowSelection: { '0': true, '2': true, '4': true },
+      },
+    })
+    const groupX = predTable.getGroupedRowModel().rows[0]!
+    const groupY = predTable.getGroupedRowModel().rows[1]!
+    expect(groupX.getIsAllSubRowsSelected()).toBe(true)
+    expect(groupY.getIsAllSubRowsSelected()).toBe(false)
+    expect(groupY.getIsSomeSelected()).toBe(false)
+  })
 })
