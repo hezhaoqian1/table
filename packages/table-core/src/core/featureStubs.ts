@@ -1,4 +1,8 @@
 import type { Table_CellSelection } from '../features/cell-selection/cellSelectionFeature.types'
+import type {
+  CellSpanIndex,
+  Table_CellSpanning,
+} from '../features/cell-spanning/cellSpanningFeature.types'
 import type { Table_ColumnGrouping } from '../features/column-grouping/columnGroupingFeature.types'
 import type { Table_ColumnOrdering } from '../features/column-ordering/columnOrderingFeature.types'
 import type {
@@ -269,4 +273,21 @@ export function getAggregateColumnValue<
   table: Table_Internal<TFeatures, TData>,
 ): Table_RowAggregation['_aggregateColumnValue'] | undefined {
   return (table as Partial<Table_RowAggregation>)._aggregateColumnValue
+}
+
+// Cell spanning
+
+/**
+ * The table's memoized cell span index, or `undefined` when
+ * `cellSpanningFeature` is not registered.
+ */
+export function getCellSpanIndex<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+): CellSpanIndex<TFeatures, TData> | undefined {
+  return (
+    table as Partial<Table_CellSpanning<TFeatures, TData>>
+  ).getCellSpanIndex?.()
 }

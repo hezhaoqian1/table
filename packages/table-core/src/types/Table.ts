@@ -1,4 +1,4 @@
-import type { ReadonlyStore } from '@tanstack/store'
+import type { Atom, ReadonlyStore } from '@tanstack/store'
 import type { Table_CellSelection } from '../features/cell-selection/cellSelectionFeature.types'
 import type { Table_CellSpanning } from '../features/cell-spanning/cellSpanningFeature.types'
 import type { Table_ColumnFaceting } from '../features/column-faceting/columnFacetingFeature.types'
@@ -33,7 +33,11 @@ import type {
   ExternalAtoms_All,
   Table_Table,
 } from '../core/table/coreTablesFeature.types'
-import type { DebugOptions, TableOptions_All } from './TableOptions'
+import type {
+  DebugOptions,
+  TableOptions,
+  TableOptions_All,
+} from './TableOptions'
 
 /**
  * The core table object that only includes the core table functionality such as column, header, row, and table APIS.
@@ -88,7 +92,12 @@ export type Table<
  * construction code can assign them.
  */
 type Table_InternalBroadenedKeys =
-  '_rowModels' | '_rowModelFns' | 'options' | 'initialState' | 'store'
+  | '_rowModels'
+  | '_rowModelFns'
+  | 'options'
+  | 'optionsStore'
+  | 'initialState'
+  | 'store'
 
 /**
  * Internal broad table shape used by feature implementations.
@@ -103,6 +112,8 @@ export interface Table_Internal<
     Table_Rows<TFeatures, TData>,
     Table_RowModels<TFeatures, TData>,
     Table_Headers<TFeatures, TData> {
+  _isSelectingCells?: boolean
+  _lastSelectedRowId?: string | null
   _rowModels: CachedRowModel_All<TFeatures, TData>
   _rowModelFns: RowModelFns_All<TFeatures, TData>
   options: DebugOptions<TableFeatures> &
@@ -111,6 +122,7 @@ export interface Table_Internal<
       initialState?: TableState_All
       atoms?: ExternalAtoms_All
     }
+  optionsStore?: Atom<TableOptions<TFeatures, TData>> | undefined
   initialState: TableState<TFeatures> & TableState_All
   baseAtoms: BaseAtoms<TFeatures> & BaseAtoms_All
   atoms: Atoms<TFeatures> & Atoms_All

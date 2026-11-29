@@ -5,6 +5,7 @@ import {
   setStateSlice,
 } from '../../utils'
 import {
+  getCellSpanIndex,
   getVisibleLeafColumns,
   orderByColumnPinning,
 } from '../../core/featureStubs'
@@ -180,37 +181,6 @@ export function table_getCellSelectionColumnIndexes<
 const EMPTY_MERGE_BOUNDS: Array<CellSelectionBounds> = []
 
 /**
- * The shape of `cellSpanningFeature`'s span index that selection reads.
- *
- * Declared structurally rather than imported so cell selection never depends
- * on the cell spanning module: the probe below only ever calls the API that
- * `cellSpanningFeature` installs on the table, and resolves to nothing when
- * that feature is not registered.
- */
-interface ProbedCellSpanIndex<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
-> {
-  colSpans: Array<Int32Array | undefined>
-  columnIndexes: Record<string, number>
-  rowSpans: Record<string, Int32Array>
-  rows: ReadonlyArray<Row<TFeatures, TData>>
-}
-
-function probeCellSpanIndex<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-): ProbedCellSpanIndex<TFeatures, TData> | undefined {
-  return (
-    table as Table_Internal<TFeatures, TData> & {
-      getCellSpanIndex?: () => ProbedCellSpanIndex<TFeatures, TData>
-    }
-  ).getCellSpanIndex?.()
-}
-
-/**
  * Resolves the merged-cell rectangles of the rendered rows into selection's
  * own index space.
  *
@@ -232,7 +202,7 @@ export function table_getCellSelectionMergeBounds<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): Array<CellSelectionBounds> {
-  const spanIndex = probeCellSpanIndex(table)
+  const spanIndex = getCellSpanIndex(table)
 
   if (!spanIndex) return EMPTY_MERGE_BOUNDS
 
@@ -1389,12 +1359,10 @@ export function cell_getSelectionStartHandler<
 
     if (dragEnabled && contextDocument) {
       // the open-drag flag is instance data, so closing it never writes state
-      // @ts-ignore - _isSelectingCells is part of the CellSelection feature
       table._isSelectingCells = true
 
       const upHandler = () => {
         contextDocument.removeEventListener('mouseup', upHandler)
-        // @ts-ignore - _isSelectingCells is part of the CellSelection feature
         table._isSelectingCells = false
       }
       contextDocument.addEventListener('mouseup', upHandler)
@@ -1453,7 +1421,6 @@ export function cell_getSelectionExtendHandler<
 
     const table = cell.table
 
-    // @ts-ignore - _isSelectingCells is part of the CellSelection feature
     if (!table._isSelectingCells) return
 
     const ranges = table.atoms.cellSelection?.get()

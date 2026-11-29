@@ -36,12 +36,10 @@ import type { TableFeature } from '../../types/TableFeatures'
  */
 export const rowSelectionFeature: TableFeature = {
   initTableInstanceData: (table) => {
-    // @ts-ignore - _lastSelectedRowId is row selection table instance data
     table._lastSelectedRowId = null
   },
 
   resetTableInstanceData: (table) => {
-    // @ts-ignore - _lastSelectedRowId is row selection table instance data
     table._lastSelectedRowId = null
   },
 

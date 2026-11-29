@@ -51,6 +51,20 @@ type AllowedIndexes<
     ? AllowedIndexes<Tail, Keys | Tail['length']>
     : Keys
 
+type BuiltInObject =
+  | Date
+  | RegExp
+  | Map<any, any>
+  | ReadonlyMap<any, any>
+  | Set<any>
+  | ReadonlySet<any>
+  | WeakMap<any, any>
+  | WeakSet<any>
+  | Promise<any>
+  | ArrayBuffer
+  | ArrayBufferView
+  | ((...args: Array<any>) => any)
+
 export type DeepKeys<
   T,
   TDepth extends Array<any> = [],
@@ -62,11 +76,13 @@ export type DeepKeys<
       ? AllowedIndexes<T> | DeepKeysPrefix<T, AllowedIndexes<T>, TDepth>
       : T extends Array<any>
         ? DeepKeys<T[number], [...TDepth, any]>
-        : T extends Date
-          ? never
-          : T extends object
-            ? (keyof T & string) | DeepKeysPrefix<T, keyof T, TDepth>
-            : never
+        : T extends object
+          ? T extends BuiltInObject
+            ? string extends keyof T
+              ? string
+              : never
+            : (keyof T & string) | DeepKeysPrefix<T, keyof T, TDepth>
+          : never
 
 type DeepKeysPrefix<
   T,

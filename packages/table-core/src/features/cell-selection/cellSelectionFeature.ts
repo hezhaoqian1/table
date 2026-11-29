@@ -4,6 +4,7 @@ import {
   callMemoOrStaticFn,
   makeStateUpdater,
 } from '../../utils'
+import { getCellSpanIndex } from '../../core/featureStubs'
 import {
   cell_getCanSelect,
   cell_getIsFocused,
@@ -38,12 +39,10 @@ import type { TableFeature } from '../../types/TableFeatures'
  */
 export const cellSelectionFeature: TableFeature = {
   initTableInstanceData: (table) => {
-    // @ts-ignore - _isSelectingCells is cell selection table instance data
     table._isSelectingCells = false
   },
 
   resetTableInstanceData: (table) => {
-    // @ts-ignore - _isSelectingCells is cell selection table instance data
     table._isSelectingCells = false
   },
 
@@ -148,9 +147,7 @@ export const cellSelectionFeature: TableFeature = {
         // that feature is absent the dep is undefined and the memo settles on
         // the empty result once.
         memoDeps: () => [
-          (
-            table as unknown as { getCellSpanIndex?: () => unknown }
-          ).getCellSpanIndex?.(),
+          getCellSpanIndex(table),
           table.getRowsInDisplayOrder(),
           callMemoOrStaticFn(
             table,

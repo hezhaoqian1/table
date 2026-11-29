@@ -125,7 +125,6 @@ export function table_resetRowSelection<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
-  // @ts-ignore - _lastSelectedRowId is part of the RowSelection feature
   table._lastSelectedRowId = null
   table_setRowSelection(
     table,
@@ -162,7 +161,6 @@ export function table_toggleAllRowsSelected<
   value?: boolean,
   opts?: { deselectAll?: boolean },
 ) {
-  // @ts-ignore - _lastSelectedRowId is part of the RowSelection feature
   table._lastSelectedRowId = null
   table_setRowSelection(table, (old) => {
     const resolvedValue =
@@ -318,7 +316,6 @@ export function table_toggleAllPageRowsSelected<
   value?: boolean,
   opts?: { deselectAll?: boolean },
 ) {
-  // @ts-ignore - _lastSelectedRowId is part of the RowSelection feature
   table._lastSelectedRowId = null
   table_setRowSelection(table, (old) => {
     const resolvedValue =
@@ -932,19 +929,17 @@ export function row_getToggleSelectedHandler<
 
     const table = row.table
     const checked = event.target.checked
-    // @ts-ignore - _lastSelectedRowId is part of the RowSelection feature
     const anchorId = table._lastSelectedRowId
-    const canSelectRange =
-      table.options.enableRowRangeSelection !== false &&
-      anchorId !== null &&
-      row_getCanMultiSelect(row) &&
-      (table.options.isRowRangeSelectionEvent?.(e) ?? false)
-
-    if (!canSelectRange || !selectRowRange(row, anchorId, checked, opts)) {
+    if (
+      table.options.enableRowRangeSelection === false ||
+      anchorId == null ||
+      !row_getCanMultiSelect(row) ||
+      !(table.options.isRowRangeSelectionEvent?.(e) ?? false) ||
+      !selectRowRange(row, anchorId, checked, opts)
+    ) {
       row_toggleSelected(row, checked, opts)
     }
 
-    // @ts-ignore - _lastSelectedRowId is part of the RowSelection feature
     table._lastSelectedRowId = row.id
   }
 }

@@ -109,7 +109,6 @@ export function constructTable<
   }
 
   if (_reactivity.createOptionsStore) {
-    // @ts-ignore - direct set
     table.optionsStore = _reactivity.createWritableAtom<
       TableOptions<TFeatures, TData>
     >(mergedOptions, { debugName: 'table/optionsStore' })
@@ -152,8 +151,7 @@ export function constructTable<
         if (externalAtom) {
           return externalAtom.get()
         }
-        // @ts-ignore - looping through stateKeys so we know the key is defined
-        const reactiveState = table.baseAtoms[key].get()
+        const reactiveState = table.baseAtoms[key]!.get()
 
         const controlledState = options.state as
           | Record<string, unknown>
@@ -180,8 +178,7 @@ export function constructTable<
       () => {
         const snapshot = {} as TableState<TFeatures> & TableState_All
         for (const key of stateKeys) {
-          // @ts-ignore - looping through stateKeys so we know the key is defined
-          ;(snapshot as Record<string, unknown>)[key] = table.atoms[key].get()
+          ;(snapshot as Record<string, unknown>)[key] = table.atoms[key]!.get()
         }
         return snapshot
       },
