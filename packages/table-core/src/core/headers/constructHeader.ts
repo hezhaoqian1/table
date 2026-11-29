@@ -1,27 +1,10 @@
+import { getEntityPrototype } from '../internalCache'
 import type { Table_Internal } from '../../types/Table'
 import type { CellData, RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Header } from '../../types/Header'
 import type { Column } from '../../types/Column'
 import type { Header_CoreProperties } from './coreHeadersFeature.types'
-
-/**
- * Creates or retrieves the header prototype for a table.
- * The prototype is cached on the table and shared by all header instances.
- */
-function getHeaderPrototype<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(table: Table_Internal<TFeatures, TData>): object {
-  if (!table._headerPrototype) {
-    table._headerPrototype = { table }
-    const features = Object.values(table._features)
-    for (let i = 0; i < features.length; i++) {
-      features[i]!.assignHeaderPrototype?.(table._headerPrototype, table)
-    }
-  }
-  return table._headerPrototype
-}
 
 /**
  * Constructs a header instance from normalized table internals.
@@ -44,7 +27,11 @@ export function constructHeader<
   },
 ): Header<TFeatures, TData, TValue> {
   // Create header with shared prototype for memory efficiency
-  const headerPrototype = getHeaderPrototype(table)
+  const headerPrototype = getEntityPrototype(
+    table,
+    '_headerPrototype',
+    'assignHeaderPrototype',
+  )
   const header = Object.create(headerPrototype) as Header_CoreProperties<
     TFeatures,
     TData,

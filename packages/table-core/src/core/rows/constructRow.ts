@@ -2,6 +2,7 @@ import { makeObjectMap } from '../../utils'
 import { constructCell } from '../cells/constructCell'
 import {
   defineLazyProp,
+  getEntityPrototype,
   getRowCellCacheEntry,
   getTableColumnsVersion,
 } from '../internalCache'
@@ -20,16 +21,15 @@ export function getRowPrototype<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): object {
-  let proto = table._rowPrototype
-  if (!proto) {
-    proto = table._rowPrototype = { table }
-    defineLazyProp(proto, '_uniqueValuesCache', makeObjectMap)
-    defineLazyProp(proto, '_valuesCache', makeObjectMap)
-    for (const feature of Object.values(table._features)) {
-      feature.assignRowPrototype?.(proto, table)
-    }
-  }
-  return proto
+  return getEntityPrototype(
+    table,
+    '_rowPrototype',
+    'assignRowPrototype',
+    (proto) => {
+      defineLazyProp(proto, '_uniqueValuesCache', makeObjectMap)
+      defineLazyProp(proto, '_valuesCache', makeObjectMap)
+    },
+  )
 }
 
 export function constructRowFast<

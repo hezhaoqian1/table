@@ -156,33 +156,12 @@ export function table_mergeOptions<
     table.options as TableOptions<TFeatures, TData>,
     newOptions,
   )
-  const descriptors: PropertyDescriptorMap = {
-    ...Object.getOwnPropertyDescriptors(mergedOptions),
-  }
-
   return Object.defineProperties(
     Object.create(Object.getPrototypeOf(mergedOptions)),
-    {
-      ...descriptors,
-      features: {
-        value: features,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      },
-      atoms: {
-        value: atoms,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      },
-      initialState: {
-        value: initialState,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      },
-    },
+    Object.assign(
+      Object.getOwnPropertyDescriptors(mergedOptions),
+      Object.getOwnPropertyDescriptors({ features, atoms, initialState }),
+    ),
   ) as TableOptions<TFeatures, TData>
 }
 

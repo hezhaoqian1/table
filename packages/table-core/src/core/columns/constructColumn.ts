@@ -1,4 +1,8 @@
-import { getTableColumnsVersion, markPlainAccessorFn } from '../internalCache'
+import {
+  getEntityPrototype,
+  getTableColumnsVersion,
+  markPlainAccessorFn,
+} from '../internalCache'
 import type { Table_Internal } from '../../types/Table'
 import type { CellData, RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -9,24 +13,6 @@ import type {
 } from '../../types/ColumnDef'
 import type { Column } from '../../types/Column'
 import type { Column_CoreProperties } from './coreColumnsFeature.types'
-
-/**
- * Creates or retrieves the column prototype for a table.
- * The prototype is cached on the table and shared by all column instances.
- */
-function getColumnPrototype<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(table: Table_Internal<TFeatures, TData>): object {
-  if (!table._columnPrototype) {
-    table._columnPrototype = { table }
-    const features = Object.values(table._features)
-    for (let i = 0; i < features.length; i++) {
-      features[i]!.assignColumnPrototype?.(table._columnPrototype, table)
-    }
-  }
-  return table._columnPrototype
-}
 
 /**
  * Constructs a column instance from normalized table internals.
@@ -109,7 +95,11 @@ export function constructColumn<
   }
 
   // Create column with shared prototype for memory efficiency
-  const columnPrototype = getColumnPrototype(table)
+  const columnPrototype = getEntityPrototype(
+    table,
+    '_columnPrototype',
+    'assignColumnPrototype',
+  )
   const column = Object.create(columnPrototype) as Column_CoreProperties<
     TFeatures,
     TData,

@@ -64,6 +64,34 @@ export function isStockFlatRowModel(rowModel: object): boolean {
   return stockFlatRowModels.has(rowModel)
 }
 
+export function getEntityPrototype<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  propKey:
+    | '_cellPrototype'
+    | '_columnPrototype'
+    | '_headerPrototype'
+    | '_rowPrototype',
+  hook:
+    | 'assignCellPrototype'
+    | 'assignColumnPrototype'
+    | 'assignHeaderPrototype'
+    | 'assignRowPrototype',
+  init?: (proto: object) => void,
+): object {
+  let proto = table[propKey]
+  if (!proto) {
+    proto = table[propKey] = { table }
+    init?.(proto)
+    for (const feature of Object.values(table._features)) {
+      feature[hook]?.(proto, table)
+    }
+  }
+  return proto
+}
+
 export function markPlainAccessorFn(
   fn: object,
   key: string,
