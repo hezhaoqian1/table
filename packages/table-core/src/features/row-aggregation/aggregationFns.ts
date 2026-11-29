@@ -65,6 +65,24 @@ function reduceRange(
     if (typeof v0 === 'number') {
       let lo = v0
       let hi = v0
+      if (mode > 0) {
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && v < lo) lo = v
+        }
+        return lo
+      }
+      if (mode < 0) {
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && v > hi) hi = v
+        }
+        return hi
+      }
       for (let i = 1; i < rows.length; i++) {
         const v = (
           rows[i]!.original as Record<string, unknown> | null | undefined
@@ -74,7 +92,7 @@ function reduceRange(
           if (v > hi) hi = v
         }
       }
-      return mode === 0 ? [lo, hi] : mode > 0 ? lo : hi
+      return [lo, hi]
     }
   }
   // 0=none, 1=number, 2=date
