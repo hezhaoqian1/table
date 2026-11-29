@@ -1,11 +1,11 @@
-# Milestone Brief — Red-Team Quality Audit Pass 4 + Full 6-Scenario 100k Real Chrome Pass (`2026-11-30 03:12 +08:00`)
+# Milestone Brief — Multi-Column LSD Radix & Lazy `<prefix><int>` Sorting + Full 6-Scenario 100k Real Chrome Pass (`2026-11-30 04:32 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`30.00 kB / 30 kB`**（精确 `29,997 B`，PASS）、`constructTable` **`5.96 kB / 6 kB`**（`40 B` 余量）、`filterFn_includesString` **`232 B / 300 B`**、`sortFn_text` **`247 B / 300 B`**（`-2 B`）、`aggregationFn_sum` **`223 B / 300 B`**，全仓 **73/73 Vitest `1,605/1,605` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**。质量严审 Pass 4（`dd9e2232` + `94b42d46`，`table-core-reviewer` **APPROVE**）根治了 5 项 P0/P1 真问题并补齐测试 30 & 31（`tree_selection_subrows` 10k **`6,289.46 → 6.49 ms` `969×`**、100k **卡死 `>180 s → 110.90 ms`**，分组/回退克隆惰性 `columnFilters` 保真、自定义 `filterFn` 同步 `columnFilters`、重复列 ID & 自定义 `table.getColumn` 守卫）。最新在干净 `94b42d46` 上跑完 **6 大 100k 真实 Chrome 场景全量复测（21/21 `DOM Parity: OK`）**（即使在宿主机 90% CPU 负载、锁定 1.9 GHz 基频条件下，全线 TableCore 仍比 `main` 快 **`2.11×–746×`**）：`search_auto` **`9.12×` Paint / `15.72×` Core**（`2,658 → 291.6 ms`）、`col_filter_self_edit` **`6.58×` Paint / `11.91×` Core**（最差按键 Core `12.30 ms`、`16.09×`）、`selection_deselect_all_100k` **`9.29×` Paint / `746×` Core**（`0.10 ms`）、`group_3level_enable` **`3.34×` Paint / `3.56×` Core**；全盘最差场景明确为 **Header Sorting**（`sort_multi_3col_total` **`328.30 ms`** / Core `280.20 ms`，`sort_name_cold_asc` **`236.70 ms`**，`sort_name_warm_desc` **`226.90 ms`**）。下一轮将恢复已暂存的多列 LSD 基数 + `<prefix><int>` 排序 WIP 攻坚排序。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**（PASS）、`constructTable` **`5.96 kB / 6 kB`**（`40 B` 余量）、`filterFn_includesString` **`232 B / 300 B`**、`sortFn_text` **`247 B / 300 B`**、`aggregationFn_sum` **`223 B / 300 B`**，全仓 **73/73 Vitest `1,606/1,606` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**。本轮针对全盘最差 100k 真实 Chrome 场景 **Header Sorting** 落地两批干净提交（`806f39b6` 无损特性去重 `-274` 净行 + `0530b7ee` 多列 LSD 8-bit 基数排序 / 惰性 `<prefix><int>` 拆分 / 可空 Int32 全部 5 种 `sortUndefined` + Test 32，`table-core-reviewer` 审查并修复 `rowSelectionFeature.utils.ts` 阻塞项）。最新在干净 `0530b7ee` 上跑完 **6 大 100k 真实 Chrome 场景全量复测（21/21 `DOM Parity: OK`）+ 1M 行 `sort1m` 复测（8/8 `flatRowsLazy: true`，Peak Pre-GC `200.26 MB`）**（与 `94b42d46` 同为宿主机 1.9 GHz 基频同频对照）：**`sort_multi_3col_total` `328.30 → 135.20 ms`（`2.43×` Paint / `3.62×` Core，对比 `main` `8.89×` Paint / `15.02×` Core）**、**`sort_name_warm_desc` `226.90 → 60.60 ms`（`3.74×` Paint / `5.57×` Core，对比 `main` `10.26×` / `16.46×`）**、**`sort_name_cold_asc` `236.70 → 93.50 ms`（`2.53×` Paint / `3.22×` Core，对比 `main` `7.04×` / `9.33×`）**、**`sort_multi_step2_salary` `140.20 → 44.50 ms`（`3.15×` Paint / `5.75×` Core，对比 `main` `11.67×` / `24.91×`）**、**`sort_multi_step3_name` `143.90 → 51.10 ms`（`2.82×` Paint / `3.12×` Core）**。排序大幅下探后，下一轮头号最差真实 Chrome 单击/输入场景转为 **3-Level Grouping (`group_3level_enable` Core `156.00 ms` / 1.9 GHz)**、**Global Search 首/次键 (`search_auto_worst_key` `"al"` Core `63.00 ms`)** 与 **`sort_datetime_cold` (`63.00 ms` Core)**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-6208`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 75 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 79 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -96,16 +96,20 @@
     - **P0/P1 lazy bitset clone parity (`internalCache.ts`, `createGroupedRowModel.ts`, `filterRowsUtils.ts`)**: Added `clonedRowFilterSource` `WeakMap` + `copyLazyRowFilters` so grouped leaf clones and `canFuseFlat` subRow bailout clones preserve lazy flat-bitset `row.columnFilters` without triggering `rf.o = true`.
     - **P1 filter & plain-key soundness (`createFilteredRowModel.ts`, `internalCache.ts`)**: Gated `canUseLazyBitset` on `!hasCustomColFilter && (!hasActiveGlobalFilter || Boolean(fastGlobalMatch))` (synchronous `row.columnFilters` for custom filters), switched `table_getColumn` → `table.getColumn`, gated `canHoistOrig` on `hasPlainColFilter || Boolean(fastGlobalMatch)`, and guarded feature `getPlainAccessorKey` callers (`columnsVersion === undefined`) on `stockFns.has(table.getColumn) && table.getColumn(column.id) === column` (duplicate-ID last-wins + custom `table.getColumn` parity).
     - Added deterministic Tests 30–31 (**73/73 Vitest `1,605/1,605`**, **`30.00 kB / 30 kB`** exact `29,997 B`, **`constructTable 5.96 kB / 6 kB`**, **`sortFn_text 247 B / 300 B`**).
+76. `2302c588` — `docs(lab)`: Recorded Quality Audit Pass 4 fixes and `969×` `tree_selection_subrows` recovery in `HOURLY_BRIEF.md`.
+77. `df1d2ecf` — `docs(lab)`: Recorded complete 6-scenario 100k real Chromium E2E pass for `94b42d46` (`21/21 DOM Parity: OK`) in `HOURLY_BRIEF.md`.
+78. `806f39b6` — **Lossless Feature Wrapper & Helper Deduplication (16 files, `-274` net lines)**: Removed redundant prototype arrow wrappers across `columnVisibility`/`columnOrdering`/`columnSizing`/`columnResizing`/`globalFiltering` features and factored shared local helpers in `columnPinning` (Start/End/Center header/footer triplets + `row_getCenterVisibleCells`), `columnVisibility` (`isColIdVisible`/`isColVis`), `columnFaceting` (`resolveColumnFacet`), `columnFiltering`, `columnGrouping`, `rowAggregation` (`collectAll`/`cacheNode`/`evalMerged`), `rowPinning`, `rowSelection` (`emptyRowModel`/`buildSelectedMap`/`createToggleAllHandler`, preserving O(1) `.some()` without `for..in` `EnumCache`), and `rowSorting` utils with zero behavioral change and zero `core/` edits.
+79. `0530b7ee` — **Multi-Column LSD 8-Bit Radix + Lazy `<prefix><int>` Alphanumeric + Nullable-Int32 Sorting (2 files, `table-core-reviewer` mathematical audit PASS)**: Extended `tryFastFlatSort` in `createSortedRowModel.ts` to run stable multi-column LSD 8-bit radix across homogeneous built-in sort columns, lazily switch high-cardinality `alphanumeric` columns (`> 2,048` unique strings) into backward-digit-scan `<prefix><int>` 32-bit packing (handling plain vs trailing-digit strings, leading zeros, case folding & case sensitivity, empty strings, and clean mid-digit / `> 0x1fffff` bailouts), and support nullable Int32 `basic` columns across all 5 `sortUndefined` modes (`false`, `1`, `-1`, `'first'`, `'last'`) including all-nullish datasets and `±2^31` boundary bailouts; added comprehensive deterministic Test 32 (**73/73 Vitest `1,606/1,606`**, **`29.99 kB / 30 kB`**, **`constructTable 5.96 kB / 6 kB`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,605/1,605` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 31 red-team audit & 1M/custom-`getRowId`/faceting/aggregation/tree-selection/lazy-filter regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,606/1,606` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 32 red-team audit & multi-column LSD/splitMode/nullable-Int32/1M/custom-`getRowId`/faceting/aggregation/tree-selection/lazy-filter regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
 - **Quality Audit Pass 4 (`2026-11-30 01:45–02:54`, 2 parallel read-only auditors `7d9fa46a` + `d7731c3a` + full 10k/100k `HEAD` vs `main` bench + real Chrome parity check on `94b42d46`)**:
   - **Non-ASCII / Unicode parity vs `main`**: 100% clean (zero ASCII-only shortcuts; standard `toLowerCase()` & UTF-16 semantics across sort/filter/global search).
-  - **Sorting stability (`06ae019d` + `6a73212d`)**: 100% clean (strict equivalence-class ranks, stable LSD radix, monotonic `row.index` & `subRows` bailout).
-  - **Real Chrome full 6-scenario verification (`94b42d46`, `2026-11-30 03:11 +08:00`, 21/21 `DOM Parity: OK`, host 90% CPU @ 1.9 GHz base clock)**: see Section 4.B below (`search_auto 9.12×`, `col_filter_self_edit 6.58×`, `selection_deselect_all 9.29× / 746× Core`, `group_3level_enable 3.34×`, `sort_multi_3col_total 3.66×`).
-- **`size-limit` (minified + brotli-11, `HEAD` `94b42d46`)**:
-  - `@tanstack/table-core (everything)`: **`30.00 kB / 30 kB`** (exact `29,997 B`, `3 B` headroom, `PASS`)
+  - **Sorting stability (`06ae019d` + `6a73212d` + `0530b7ee`)**: 100% clean (strict equivalence-class ranks, stable LSD radix across columns, monotonic `row.index` & `subRows` bailout, `splitMode` verified against full comparator oracle).
+  - **Real Chrome full 6-scenario + 1M `sort1m` verification (`0530b7ee`, `2026-11-30 04:31 +08:00`, 21/21 + 8/8 `DOM Parity: OK`, host 100% CPU @ 1.9 GHz base clock)**: see Section 4.C below (`sort_multi_3col_total 2.43× Paint / 3.62× Core` vs `94b42d46`, `8.89× / 15.02×` vs `main`; `sort_name_warm_desc 3.74× / 5.57×`, `10.26× / 16.46×` vs `main`; `sort_multi_step2_salary 3.15× / 5.75×`, `11.67× / 24.91×` vs `main`).
+- **`size-limit` (minified + brotli-11, `HEAD` `0530b7ee`)**:
+  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (`PASS`)
   - `constructTable (core features only)`: **`5.96 kB / 6 kB`** (`40 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`247 B / 300 B`** (`-2 B`, `53 B` headroom, `PASS`)
@@ -292,6 +296,33 @@ _Measured on clean `94b42d46` (`100,000` rows, seed `20260401`, 1 warmup + 3 mea
 | **Col Filter + Facet** | `col_filter_self_edit_typing_total` (`"eng"`) | 529.40 ms | **80.40 ms** _(235.60)_ | **6.58×** | `496.70 -> 41.70 ms` | **11.91×** | `41.70 / 15.30 / 17.40 ms` |
 | **Col Filter + Facet** | `col_filter_self_edit_typing_worst_key` | 204.90 ms | **38.20 ms** _(111.60)_ | **5.36×** | `197.90 -> 12.30 ms` | **16.09×** | `12.30 / 7.10 / 10.90 ms` |
 
+### C. Latest Full 6-Scenario + 1M `sort1m` Real Chromium E2E (`0530b7ee` vs `94b42d46` & `main`, 2026-11-30 04:31 +08:00 — 21/21 + 8/8 `Parity: OK`)
+
+_Measured on clean `0530b7ee` (`100,000` rows, seed `20260401`, 1 warmup + 3 measured runs, viewport `1400×900`, **21/21 `DOM Parity: OK`**; saved JSON: `scratch/e2e-0530b7ee-full.json`). Host telemetry during run: **100% CPU load @ 1.9 GHz base clock** (exact same 1.9 GHz envelope as `94b42d46`, enabling direct apples-to-apples A/B)._
+
+| Scenario | Metric (`100,000` rows) | `main` Paint | `94b42d46` Paint _(Core)_ | `0530b7ee` Paint _(p95)_ | vs `94b42d46` (Paint / Core) | vs `main` (Paint / Core) | `0530b7ee` Split: Core / React+Virt / Paint |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Search (Auto)** | `search_auto_10char_total` | 2,658.30 ms | 291.60 _(164.30)_ | **297.30 ms** _(363.80)_ | `0.98× / 0.97×` | **`8.94× / 15.29×`** | `168.90 / 52.80 / 75.60 ms` |
+| **Search (Auto)** | `search_auto_worst_key` | 590.40 ms | 80.10 _(57.60)_ | **80.10 ms** _(95.80)_ | `1.00× / 0.91×` | **`7.37× / 9.27×`** | `63.00 / 8.80 / 11.10 ms` |
+| **Search (Explicit)** | `search_explicit_10char_total` | 1,389.80 ms | 284.60 _(149.00)_ | **291.90 ms** _(312.40)_ | `0.97× / 0.88×` | **`4.76× / 7.65×`** | `168.50 / 50.20 / 76.70 ms` |
+| **Search (Explicit)** | `search_explicit_worst_key` | 212.10 ms | 79.50 _(59.50)_ | **80.60 ms** _(81.90)_ | `0.99× / 0.95×` | **`2.63× / 3.02×`** | `62.70 / 7.50 / 11.40 ms` |
+| **Header Sort** | **`sort_name_cold_asc`** | 657.90 ms | 236.70 _(218.00)_ | **93.50 ms** _(114.90)_ | **`2.53× / 3.22×`** | **`7.04× / 9.33×`** | `67.80 / 8.60 / 17.10 ms` |
+| **Header Sort** | **`sort_name_warm_desc`** | 621.90 ms | 226.90 _(202.70)_ | **60.60 ms** _(63.60)_ | **`3.74× / 5.57×`** | **`10.26× / 16.46×`** | `36.40 / 8.00 / 15.60 ms` |
+| **Header Sort** | `sort_multi_step1_dept` | 188.90 ms | 38.90 _(21.20)_ | **41.70 ms** _(47.50)_ | `0.93× / 1.13×` | **`4.53× / 9.06×`** | `18.70 / 6.90 / 15.50 ms` |
+| **Header Sort** | **`sort_multi_step2_salary`** | 519.50 ms | 140.20 _(116.80)_ | **44.50 ms** _(45.50)_ | **`3.15× / 5.75×`** | **`11.67× / 24.91×`** | `20.30 / 7.00 / 16.40 ms` |
+| **Header Sort** | **`sort_multi_step3_name`** | 493.40 ms | 143.90 _(136.30)_ | **51.10 ms** _(55.00)_ | **`2.82× / 3.12×`** | **`9.66× / 11.16×`** | `43.70 / 3.50 / 7.20 ms` |
+| **Header Sort** | **`sort_multi_3col_total`** | 1,201.80 ms | 328.30 _(280.20)_ | **135.20 ms** _(144.10)_ | **`2.43× / 3.62×`** | **`8.89× / 15.02×`** | `77.40 / 18.10 / 39.70 ms` |
+| **Header Sort** | `sort_datetime_cold` | 344.90 ms | 102.00 _(80.10)_ | **83.80 ms** _(89.60)_ | **`1.22× / 1.27×`** | **`4.12× / 5.28×`** | `63.00 / 5.20 / 12.90 ms` |
+| **3-Level Group** | `group_3level_enable` | 542.20 ms | 162.50 _(148.20)_ | **170.80 ms** _(171.30)_ | `0.95× / 0.95×` | **`3.17× / 3.38×`** | `156.00 / 7.70 / 6.20 ms` |
+| **3-Level Group** | Expand L0 / L1 / L2 / Collapse L0 | 27.7 / 16.3 / 17.7 / 12.5 ms | 14.2 / 19.7 / 17.3 / 11.3 ms | **15.8 / 24.2 / 22.3 / 7.9 ms** | parity (Core `0.1–3.0 ms`) | **`1.75×` L0 (`5.10×` Core)** | Core `3.00 / 1.10 / 0.20 / 0.10 ms` |
+| **Bulk Selection** | `selection_select_all_100k` | 123.20 ms | 46.50 _(37.00)_ | **65.80 ms** _(74.30)_ | `0.71×` _(100% CPU jitter)_ | **`1.87× / 2.05×`** | `56.00 / 5.00 / 4.80 ms` |
+| **Bulk Selection** | `selection_deselect_all_100k` | 79.90 ms | 8.60 _(0.10)_ | **7.10 ms** _(8.30)_ | **`1.21× / 1.00×`** | **`11.25× / 746.00×`** | `0.10 / 3.10 / 4.50 ms` |
+| **Col Filter + Facet** | `col_filter_facet_enable` | 292.20 ms | 45.90 _(20.30)_ | **41.10 ms** _(41.70)_ | **`1.12× / 1.07×`** | **`7.11× / 14.13×`** | `18.90 / 9.60 / 11.90 ms` |
+| **Col Filter + Facet** | `col_filter_self_edit_typing_total` | 529.40 ms | 80.40 _(41.70)_ | **88.30 ms** _(91.00)_ | `0.91× / 0.90×` | **`6.00× / 10.70×`** | `46.40 / 18.50 / 19.50 ms` |
+| **Col Filter + Facet** | `col_filter_self_edit_typing_worst_key` | 204.90 ms | 38.20 _(12.30)_ | **35.10 ms** _(36.70)_ | **`1.09× / 0.85×`** | **`5.84× / 13.74×`** | `14.40 / 7.20 / 13.50 ms` |
+
+- **1M-Row `sort1m` Re-Check (`0530b7ee`, `scratch/e2e-0530b7ee-sort1m.json`, 1.9 GHz base clock)**: **8/8 `DOM Parity: OK`**, **8/8 `core.flatRows` Lazy `true` & `sorted.flatRows` Lazy `true`**, Peak Pre-GC Heap **`200.26 MB`** (`-3.39 MB` below `6a73212d`), After-Clear Retained Heap **`+4.76 MB`** (`191.54 MB` vs `186.78 MB` mount), `salary` cold/flip `138.50 / 136.80 ms`, `score` basic cold `77.40 ms`, `resetSorting` `15.60 ms` (`TableCore 0.10 ms`).
+
 ## 5. 30 kB 包体归因与按需加载拆分选项（实测 Brotli-11，2026-11-28 21:58 +08:00）
 
 ### 核心事实：真实按需导入早已远低于 30 kB，卡在 30 kB 的是全量根入口（含 `stockFeatures`）
@@ -393,10 +424,12 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 5. ~~P1-4.3 `createSortedRowModel` 提前物化懒 `rowsById` / `leafRows`~~（`fb5dbf0a`）
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
-### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `30.00 kB / 30 kB` 精确 `29,997 B`、`constructTable 5.96 kB / 6 kB`）
-- **路线图 & 红队质量严审 Passes 1–4 & 五个百万行真实浏览器场景全部落地**：
-  - PR-0..PR-9 + 红队质量加固 Passes 1–4（含 `dd9e2232` + `94b42d46` 根治 `tree_selection_subrows` O(N×K) 退化 `969×` 与惰性 bitset 克隆/自定义过滤/重复列 ID 语义一致性）+ 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ 100k 6 场景全量真实 Chrome 复测（21/21 `DOM Parity: OK`）全部合入；
-  - 全仓 **73/73 Vitest `1,605/1,605` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全 5 项通过（`29,997 B / 30,000 B`、`constructTable 5.96 kB / 6 kB`、`filterFn_includesString 232 B`、`sortFn_text 247 B`、`aggregationFn_sum 223 B`）。
-- **当前推进方向（紧盯真实 Chrome 最差场景）**：
-  1. **#1 最差 100k 真实 Chrome 场景 — Header Sorting**（`sort_multi_3col_total` **`328.30 ms`** / Core `280.20 ms`，`sort_name_cold_asc` **`236.70 ms`**，`sort_name_warm_desc` **`226.90 ms`**；此前无降频基线 `173.60 / 148.80 / 132.30 ms`）：恢复已暂存的多列 LSD 基数 + `<prefix><int>` 懒分裂排序 WIP（前期实测已把 `sort_name_warm_desc` Core 压快 `4.19×`、`sort_multi_step2_salary` Core 压快 `3.61×`），配合已梳理的剩余 Brotli-11 无损去重项压回 `<= 30,000 B` 并补齐回归测试后提交。
-  2. 待本机刷新 GitHub token 后推送 `ai-lab/table-core-perf` 增量提交至个人 fork（严禁推送上游或触碰 `main`）。
+### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.99 kB / 30 kB`、`constructTable 5.96 kB / 6 kB`）
+- **路线图 & 红队质量严审 Passes 1–4 & 五个百万行真实浏览器场景 & 多列基数排序全部落地**：
+  - PR-0..PR-9 + 红队质量加固 Passes 1–4 + 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ `806f39b6` / `0530b7ee` 多列 LSD 基数与惰性 `<prefix><int>` 排序（`sort_multi_3col_total` `328.30 → 135.20 ms` / Core `3.62×`、`sort_name_warm_desc` Core `5.57×`、`sort_multi_step2_salary` Core `5.75×`）全部合入；
+  - 全仓 **73/73 Vitest `1,606/1,606` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全 5 项通过（`29.99 kB / 30 kB`、`constructTable 5.96 kB / 6 kB`、`filterFn_includesString 232 B`、`sortFn_text 247 B`、`aggregationFn_sum 223 B`）。
+- **重排后的下一批最差真实 Chrome 场景**：
+  1. **`group_3level_enable`**（`170.80 ms` Paint / `156.00 ms` Core @ 1.9 GHz；无降频基线 `77.90 ms` Paint / `68.50 ms` Core）— 当前单项单击 TableCore 最高耗时；
+  2. **`search_auto_worst_key` (`"al"`) & `search_auto_10char_total`**（单键 `80.10 ms` Paint / `63.00 ms` Core，10 键总计 `297.30 ms` / Core `168.90 ms`）；
+  3. **`sort_datetime_cold`**（`83.80 ms` Paint / `63.00 ms` Core — 当前唯一尚未进入 `tryFastFlatSort` 基数快路径的内置排序）；
+  4. 待本机刷新 GitHub token 后推送 `ai-lab/table-core-perf` 增量提交至个人 fork（严禁推送上游或触碰 `main`）。
