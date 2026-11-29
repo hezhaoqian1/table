@@ -1,11 +1,11 @@
-# Milestone Brief — 5× 1M-Row Chromium Scenarios + Compiled Monomorphic Column Filters + Bitset Faceting (`2026-11-30 00:08 +08:00`)
+# Milestone Brief — 5× 1M-Row Chromium Scenarios + Monomorphic 3-Level Aggregation (`2.45×`) + Compiled Column Filters (`2026-11-30 00:44 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**（精确 `29,987 B`，`13 B` 余量，PASS）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量），全仓 **73/73 Vitest `1,602/1,602` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**，真实 Chromium **五个 100 万行虚拟化场景 + 100k 自定义 `getRowId` 全套场景全部跑通并校验等价**。最新 `7380ccb1`（`Object.hasOwn` 回收 `-69 B` + `checkPlainRows` 短路 + 分组纯键 3 槽展开）与 `df1fe278`（编译单态列过滤闭包 + 行级 `orig` 提升共享 + `filterRowsByFlags` 扁平位图快路径 + `rf.o` 守卫与回归测试 28）：真实 Chrome **1M 行 `filter1m` Step 2 多列过滤 (`dept`+`salary`)** **`144.10 → 129.00 ms`**（`FilterModel` **`122.10 → 98.50 ms` `1.24×`**，vs 初始 `207.70 ms` 快 **`1.61×`**），**100k `colFilterFacet` 自编辑连续打字总延迟** **`92.80 → 68.30 ms`（`1.36×`，p95 `178.60 → 68.80 ms` `2.60×`；Core `56.60 → 39.10 ms` `1.45×`）**、最慢单键 **`38.80 → 27.90 ms`（`1.39×`，p95 `126.50 → 28.50 ms` `4.44×`；Core `17.80 → 11.90 ms` `1.50×`，比 `main` `204.9 ms` 快 `7.34×`）**，独立 `searchAuto` 10 键 Core **`135.10 → 123.90 ms`（`1.09×`）**、首键 `"a"` **`53.00 → 30.80 ms`（Core `36.20 → 25.00 ms` `1.45×`）**。下一目标：当前最差真实浏览器场景 **`group_3level_enable`（`191.10 ms` Paint / `178.30 ms` Core）**。
+> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**（精确 `29,995 B`，`5 B` 余量，PASS）、`constructTable` **`5.92 kB / 6 kB`**（`80 B` 余量）、`aggregationFn_sum` **`223 B / 300 B`**（`77 B` 余量），全仓 **73/73 Vitest `1,603/1,603` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**。最新 `7e0399d8` 针对当时最差真实 Chrome 场景 `group_3level_enable`（`191.10 ms`），为 `min`/`max`/`extent(number)`/`extent(Date)`/`sum`/`median` 拆分单态纯键循环（消除 V8 `KeyedLoadGeneric` 多键退化与 `directRead` 多态闭包、保持内层算术循环零调用），统一 `mergeRange`，并修复 `column_getAutoAggregationFn` 懒 `core.flatRows`：真实 Chrome **`group_3level_enable`** Paint **`191.10 → 77.90 ms`（`2.45×`，比 `main` `542.2 ms` 快 `6.96×`；p95 `257.10 → 100.90 ms` `2.55×`）**、TableCore **`178.30 → 68.50 ms`（`2.60×`，比 `main` `527.7 ms` 快 `7.70×`）**；**`expand_level0/1/2` 与 `collapse_level0` 全线压进 `12.9–15.2 ms`（60fps）**，5/5 `DOM Parity: OK`。下一目标：当前新的最差 100k 真实浏览器场景 **Header Sorting**（`sort_multi_3col_total` **`173.60 ms`** / Core `148.60 ms`，`sort_name_cold_asc` **`148.80 ms`** / `sort_name_warm_desc` **`132.30 ms`**）。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
 **Workflow**: 15-min quiet heartbeat (`task-5434`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 70 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 72 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -87,16 +87,18 @@
 68. `708adbdd` — `docs(lab)`: Recorded real Chromium `07f1867a` custom-`getRowId` results in `HOURLY_BRIEF.md`.
 69. `7380ccb1` — **`Object.hasOwn` + `checkPlainRows` Short-Circuit + Grouping Plain-Key Unroll (3 files, `APPROVE`)**: Switched `hasOwn` in `utils.ts` to ES2022 `Object.hasOwn(obj, key)` (`-69 B` net Brotli-11 headroom), short-circuited `checkPlainRows` in `rowAggregationFeature.utils.ts` on `hasOwn(row, '_valuesCache')`, and unrolled 3-slot monomorphic plain keys (`pk0`/`pk1`/`pk2`) with `hasOwn` guard in `createGroupedRowModel.ts` (**73/73 Vitest `1,601/1,601`**, **`29.93 kB / 30 kB`**, **`constructTable 5.92 kB / 6 kB`**).
 70. `df1fe278` — **Compiled Monomorphic Column Filters + Hoisted `orig` + Flat Bitset Faceting (4 files, `APPROVE`)**: Replaced `evalFastColumnFilter` with per-filter `makeFastColMatcher` keeping `orig[pk]` inline per filter kind (monomorphic V8 ICs for `inNumberRange` & string filters; 1M Node `dept+salary` `128 → 50.7 ms`), hoisted `orig` once per row (`!hasCustomColFilter` guard) shared across all compiled column matchers and `fastGlobalMatch`, replaced recursive `filterRows` in `filterRowsByFlags` with a direct flat bitmask loop guarded by `!rf.o` (`setTableFlatRowFilters` optional 5th `o` arg preserving bailout soundness on dynamic `subRows` / own `columnFilters`), and added deterministic Test 28 (**73/73 Vitest `1,602/1,602`**, **`29.99 kB / 30 kB`** exact `29,987 B`, **`constructTable 5.92 kB / 6 kB`**).
+71. `7df58adf` — `docs(lab)`: Recorded real Chromium `filter1m` and `colFilterFacet` gains for `df1fe278` in `HOURLY_BRIEF.md`.
+72. `7e0399d8` — **Monomorphic Plain-Key Range/Sum/Median Aggregations + Lazy Auto-Aggregation (4 files, `APPROVE`)**: Eliminated megamorphic `directRead` closure in `rowAggregationFeature.utils.ts` and passed verified-plain `plainKey` directly into `aggregationFn_sum`, `reduceRange`, and `aggregationFn_median` (keeping `checkPlainRows` outside arithmetic loops so inner loops stay 100% call-free); split `reduceRange` plain numeric fast paths for `min` (`mode > 0`), `max` (`mode < 0`), and `extent` (`mode === 0`) so each column (`age`, `score`, `rating`, `createdAt`) keeps its own monomorphic V8 `KeyedLoadIC` instead of degrading to `KeyedLoadGeneric`; unified `reduceRange` fallback & `mergeRange` (merging `extent.merge`), preserved lazy `coreRowModel.flatRows` in `column_getAutoAggregationFn`, shortened private column cache fields `_agv`/`_agf`, and added deterministic Test 29 (**73/73 Vitest `1,603/1,603`**, **`29.99 kB / 30 kB`** exact `29,995 B`, **`constructTable 5.92 kB / 6 kB`**, **`aggregationFn_sum 223 B / 300 B`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,602/1,602` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 28 red-team audit & 1M/custom-`getRowId`/faceting regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **`size-limit` (minified + brotli-11, `HEAD` `df1fe278`)**:
-  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (exact `29,987 B`, `13 B` headroom, `PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,603/1,603` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + 29 red-team audit & 1M/custom-`getRowId`/faceting/aggregation regression tests + 20-column unrolled global search tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **`size-limit` (minified + brotli-11, `HEAD` `7e0399d8`)**:
+  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (exact `29,995 B`, `5 B` headroom, `PASS`)
   - `constructTable (core features only)`: **`5.92 kB / 6 kB`** (`80 B` headroom, `PASS`)
   - `filterFn_includesString`: **`232 B / 300 B`** (`-6 B` vs `main`!)
   - `sortFn_text`: **`249 B / 300 B`**
-  - `aggregationFn_sum`: **`206 B / 300 B`**
+  - `aggregationFn_sum`: **`223 B / 300 B`** (`77 B` headroom, `PASS`)
 
 ## 3. 100k Node Microbenchmarks (`main` Baseline vs Commit 7 vs Commit 8 PR-2b)
 
@@ -225,7 +227,8 @@ _Latest 100k custom-`getRowId` (`VirtualEmployeeTable`) real Chromium re-verific
 - **`col_filter_self_edit_typing_total` (`"eng"` 3 keys)**: `136.00` → `92.80` → **`68.30 ms`** Paint (**`1.36×` vs `07f1867a`**, **`7.75×` vs `main`**, p95 **`1,303.7 → 178.6 → 68.80 ms` `2.60×` tighter!**; **TableCore `114.70 → 56.60 → 39.10 ms` `1.45×`**, **`12.70×` vs `main`**);
 - **`col_filter_self_edit_typing_worst_key`**: `51.00` → `38.80` → **`27.90 ms`** Paint (**`1.39×` vs `07f1867a`**, **`7.34×` vs `main`**, p95 **`1,062.3 → 126.5 → 28.50 ms` `4.44×` tighter!!**; **TableCore `40.60 → 17.80 → 11.90 ms` `1.50×`**, Facet `3.1–5.5 ms`);
 - **`search_auto_10char_total` (isolated `df1fe278` run)**: **TableCore `298.70 → 135.10 → 123.90 ms` (`1.09×` vs `07f1867a`, `20.84×` vs `main`)**, Key #1 `"a"` **`90.90 → 53.00 → 30.80 ms`** Paint (**Core `79.80 → 36.20 → 25.00 ms` `1.45×`**);
-- **`group_3level_enable` / `expand_level0`** *(next worst target!)*: `191.10 ms` Paint (`178.30 ms` Core) / **`14.50 ms`** (`Core 3.40 ms`).
+- **`group_3level_enable` (`7e0399d8`, 3 runs, 5/5 `Parity: OK`)**: **`191.10 → 77.90 ms`** Paint (**`2.45×` vs `df1fe278`**, **`6.96×` vs `main` `542.2 ms`**, p95 **`257.10 → 100.90 ms` `2.55×`**; **TableCore `178.30 → 68.50 ms` `2.60×`**, **`7.70×` vs `main` `527.7 ms`**); Expand L0 / L1 / L2 / Collapse L0: **`13.90 / 15.20 / 15.20 / 12.90 ms`** (all 4 `< 16.6 ms` 60fps; Core `1.50 / 0.50 / 0.20 / 0.10 ms`).
+- **New #1 Worst 100k Baseline (`7e0399d8`, `--only=sorting`, 3 runs, all `Parity: OK`)**: `sort_multi_3col_total` **`173.60 ms`** (`Core 148.60 ms`, Step 1 `dept` `21.50 ms` / Step 2 `salary` `80.80 ms` / Step 3 `name` `71.30 ms`), `sort_name_cold_asc` **`148.80 ms`** (`Core 135.90 ms`), `sort_name_warm_desc` **`132.30 ms`** (`Core 116.40 ms`), `sort_datetime_cold` **`57.90 ms`** (`Core 44.90 ms`).
 
 ---
 
@@ -355,9 +358,9 @@ _校准：当前实测 `size-limit` 为 `26.35 kB`，脚本直打 `dist/index.js
 6. ~~P1-1.2 `createFilteredRowModel` `getCausalKeys` 漏项~~（Commit 18 / B2，含 React 内联箭头不误重置与懒 `rowsById` 保护）+ 4/4 P2 清理全部完成。
 
 ### 当前状态与下一步安排（严守 `30 kB` 根包硬线与 `6.00 kB` `constructTable` 硬线；当前 `29.99 kB / 30 kB`、`constructTable 5.92 kB / 6 kB`）
-- **路线图 & 独立审计 P0/P1 & 五个百万行真实浏览器场景 + 自定义 `getRowId` + 编译单态过滤全部落地**：
-  - PR-0..PR-9 + 红队质量加固 Passes 1–3 + 独立审计 P0 #4.1 / #4.2 + P1 #4.4 + 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ `07f1867a`（自定义 `getRowId` 懒位图）+ `7380ccb1` + `df1fe278`（编译单态列过滤 + 扁平位图分面）全部合入；
-  - 全仓 **73/73 Vitest `1,602/1,602` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全过（`29.99 kB / 30 kB`，精确 `29,987 B`；`constructTable 5.92 kB / 6 kB`）。
+- **路线图 & 独立审计 P0/P1 & 五个百万行真实浏览器场景 + 自定义 `getRowId` + 编译单态过滤 + 单态 3 级聚合全部落地**：
+  - PR-0..PR-9 + 红队质量加固 Passes 1–3 + 独立审计 P0 #4.1 / #4.2 + P1 #4.4 + 五大 1M 真实 Chromium 场景（`scroll1m` / `pin1m` / `select1m` / `sort1m` / `filter1m`）+ `07f1867a`（自定义 `getRowId` 懒位图）+ `7380ccb1` + `df1fe278`（编译单态列过滤 + 扁平位图分面）+ `7e0399d8`（单态纯键聚合 `group_3level_enable 191.1 → 77.9 ms` `2.45×`）全部合入；
+  - 全仓 **73/73 Vitest `1,603/1,603` 全绿**、`0 expected fail`、`0` `@ts-ignore`、`publint --strict` PASS、`size-limit` 全过（`29.99 kB / 30 kB`，精确 `29,995 B`；`constructTable 5.92 kB / 6 kB`；`aggregationFn_sum 223 B / 300 B`）。
 - **当前推进方向（紧盯真实 Chrome 最差场景）**：
-  1. **最差场景 `group_3level_enable`（`191.10 ms` Paint / `178.30 ms` Core）**：将 `sum`/`min`/`max`/`extent`/`median` 与 `accumPartial` 融合成单趟内联纯键读取（保留各函数独立低多态 `KeyedLoadIC`），删除 `checkPlainRows` 700k 行前置扫描与 `directRead` 多态闭包，并消除 `reduceRange` 浮点装箱（预期净省 Brotli 体积并大幅拉低 Core 延迟）。
+  1. **新的 #1 最差 100k 真实 Chrome 场景 — Header Sorting**（`sort_multi_3col_total` **`173.60 ms`** / Core `148.60 ms`，`sort_name_cold_asc` **`148.80 ms`**，`sort_name_warm_desc` **`132.30 ms`**）：正在剖析同列 `asc↔desc` 稳定 O(N) 翻转、多列增量并列组细分、高基数 `alphanumeric` 排序路径及 `row-sorting` 内部无损体积回收。
   2. 待本机刷新 GitHub token 后推送 `ai-lab/table-core-perf` 增量提交至个人 fork（严禁推送上游或触碰 `main`）。
