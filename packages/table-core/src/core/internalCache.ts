@@ -17,6 +17,8 @@ interface TableColumnsVersionHost {
   _cv?: number
   _cvc?: unknown
   _cvd?: unknown
+  _ro?: () => TableColumnsVersionHost['options']
+  _cm?: Record<string, unknown>
 }
 
 let nextRowModelRevision = 0
@@ -339,7 +341,7 @@ export function getTableColumnsVersion<
   const t = table as unknown as TableColumnsVersionHost
   const options =
     t.optionsStore && t._reactivity
-      ? t._reactivity.untrack(() => t.options)
+      ? t._reactivity.untrack((t._ro ??= () => t.options))
       : t.options
   const columns = options?.columns
   const defaultColumn = options?.defaultColumn
@@ -347,6 +349,7 @@ export function getTableColumnsVersion<
     t._cvc = columns
     t._cvd = defaultColumn
     t._cv = (t._cv ?? 0) + 1
+    t._cm = undefined
   }
   return t._cv
 }

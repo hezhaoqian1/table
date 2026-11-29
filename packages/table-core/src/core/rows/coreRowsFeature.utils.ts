@@ -4,11 +4,13 @@ import {
   getOwnValuesCache,
   getPlainAccessorKey,
   getTableColumnsVersion,
+  isStockFn,
 } from '../internalCache'
 import { getRowAllCellsCached } from './constructRow'
 import type { Table_Internal } from '../../types/Table'
 import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
+import type { Column } from '../../types/Column'
 import type { Row } from '../../types/Row'
 import type { Cell } from '../../types/Cell'
 
@@ -95,9 +97,20 @@ export function row_getValue<
     return vc[columnId]
   }
 
-  const column = table.optionsStore
-    ? table._reactivity.untrack(() => table.getColumn(columnId))
-    : table.getColumn(columnId)
+  const t = table as Table_Internal<TFeatures, TData> & {
+    _cm?: Record<string, Column<TFeatures, TData, unknown> | undefined>
+  }
+  const stockGetCol = isStockFn(table.getColumn)
+  let column = stockGetCol ? t._cm?.[columnId] : undefined
+
+  if (!column) {
+    column = table.optionsStore
+      ? table._reactivity.untrack(() => table.getColumn(columnId))
+      : table.getColumn(columnId)
+    if (column && stockGetCol) {
+      ;(t._cm ??= makeObjectMap())[columnId] = column
+    }
+  }
 
   if (!column?.accessorFn) {
     return undefined

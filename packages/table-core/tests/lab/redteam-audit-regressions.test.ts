@@ -683,4 +683,61 @@ describe('red-team audit regressions', () => {
       typeof Object.getOwnPropertyDescriptor(core, 'flatRows')?.get,
     ).toBe('function')
   })
+
+  it('13. cell.getValue matches row.getValue on duplicate column IDs both before and after _valuesCache materializes', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'dup', accessorKey: 'groupA' },
+      { id: 'dup', accessorKey: 'groupB' },
+      { id: 'calc', accessorFn: (r) => r.score * 2 },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(2),
+      columns,
+    })
+
+    const row = table.getCoreRowModel().rows[0]!
+    const cells = row.getAllCells()
+
+    // Before _valuesCache materializes, cells[0] must match row.getValue('dup') ('P', last wins)
+    expect(row.getValue('dup')).toBe('P')
+    expect(cells[0]!.getValue()).toBe('P')
+
+    // Materialize row._valuesCache via accessorFn column
+    expect(row.getValue('calc')).toBe(20)
+
+    // Value must remain consistent after _valuesCache exists
+    expect(cells[0]!.getValue()).toBe('P')
+    expect(row.getValue('dup')).toBe('P')
+  })
+
+  it('14. cell.getValue and row.getValue honor custom table.getColumn overrides before and after _valuesCache materializes', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'groupB', accessorKey: 'groupB' },
+      { id: 'calc', accessorFn: (r) => r.score * 2 },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(2),
+      columns,
+    })
+
+    const origGetColumn = table.getColumn
+    table.getColumn = (id) =>
+      origGetColumn(id === 'groupA' ? 'groupB' : id)
+
+    const row = table.getCoreRowModel().rows[0]!
+    const cellA = row.getAllCells()[0]!
+
+    expect(row.getValue('groupA')).toBe('P')
+    expect(cellA.getValue()).toBe('P')
+
+    // Materialize _valuesCache and verify still consistent
+    expect(row.getValue('calc')).toBe(20)
+    expect(cellA.getValue()).toBe('P')
+    expect(row.getValue('groupA')).toBe('P')
+  })
 })

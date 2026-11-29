@@ -1,4 +1,5 @@
 import { assignPrototypeAPIs, assignTableAPIs } from '../../utils'
+import { markStockFn } from '../internalCache'
 import {
   column_getFlatColumns,
   column_getLeafColumns,
@@ -74,5 +75,6 @@ export const coreColumnsFeature: TableFeature = {
         fn: (columnId) => table_getColumn(table, columnId),
       },
     })
+    markStockFn(table.getColumn)
   },
 }
