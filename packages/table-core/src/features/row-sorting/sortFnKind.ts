@@ -19,57 +19,42 @@ function basicTypeRank(type: string): number {
         ? 2
         : type === 'object'
           ? 3
-          : 4
+          : type === 'symbol'
+            ? 5
+            : 4
 }
 
 export function compareBasic(a: unknown, b: unknown): number {
-  if (a === b) {
-    return 0
-  }
-
-  // Hot paths for homogeneous numbers and strings
-  if (typeof a === 'number' && typeof b === 'number') {
-    if (Number.isNaN(a)) return Number.isNaN(b) ? 0 : 1
-    if (Number.isNaN(b)) return -1
-    return a > b ? 1 : -1
-  }
-  if (typeof a === 'string' && typeof b === 'string') {
-    return a > b ? 1 : -1
-  }
-
-  // Strict weak ordering for NaN, nullish, and Symbol values (never throws on Symbol)
-  if (Number.isNaN(a)) return 1
+  if (a === b) return 0
+  if (Number.isNaN(a)) return Number.isNaN(b) ? 0 : 1
   if (Number.isNaN(b)) return -1
+
+  const aType = typeof a
+  const bType = typeof b
+  if (
+    aType === bType &&
+    (aType === 'number' || aType === 'string' || aType === 'boolean')
+  ) {
+    return (a as number) > (b as number) ? 1 : -1
+  }
 
   if (a == null || b == null) {
     return a == null && b == null ? 0 : a == null ? -1 : 1
   }
 
-  const aType = typeof a
-  const bType = typeof b
-  if (aType === 'symbol' || bType === 'symbol') {
-    return aType === bType ? 0 : aType === 'symbol' ? 1 : -1
-  }
-
   const aRank = basicTypeRank(aType)
   const bRank = basicTypeRank(bType)
-  if (aRank !== bRank) {
-    return aRank > bRank ? 1 : -1
-  }
-
-  if (aType === 'boolean') {
-    return (a as boolean) ? 1 : -1
-  }
+  if (aRank !== bRank) return aRank > bRank ? 1 : -1
+  if (aType === 'symbol') return 0
 
   const aDate = a instanceof Date
   const bDate = b instanceof Date
   if (aDate || bDate) {
-    if (!aDate || !bDate) return aDate ? -1 : 1
-    const at = a.getTime()
-    const bt = b.getTime()
-    if (Number.isNaN(at)) return Number.isNaN(bt) ? 0 : 1
-    if (Number.isNaN(bt)) return -1
-    return at > bt ? 1 : at < bt ? -1 : 0
+    return aDate && bDate
+      ? compareBasic(a.getTime(), b.getTime())
+      : aDate
+        ? -1
+        : 1
   }
 
   try {

@@ -128,7 +128,6 @@ export function column_getAutoSortFn<
   const firstRows = getAutoSampleRows(column)
 
   let sortFnName: string | undefined
-  let isString = false
 
   for (let i = 0; i < firstRows.length && i < 10; i++) {
     const value = firstRows[i]!.getValue(column.id)
@@ -139,17 +138,12 @@ export function column_getAutoSortFn<
     }
 
     if (typeof value === 'string') {
-      isString = true
-
       if (/\d/.test(value)) {
         sortFnName = 'alphanumeric'
         break
       }
+      sortFnName = 'text'
     }
-  }
-
-  if (!sortFnName && isString) {
-    sortFnName = 'text'
   }
 
   if (sortFnName) {
@@ -273,7 +267,7 @@ export function column_toggleSorting<
   // this needs to be outside of table.setSorting to be in sync with rerender
   const canMulti = Boolean(multi && column_getCanMultiSort(column))
   const nextSortingOrder = column_getNextSortingOrder(column, canMulti)
-  const hasManualValue = typeof desc !== 'undefined'
+  const hasManualValue = desc !== undefined
 
   table_setSorting(column.table, (old) => {
     const nextDesc = hasManualValue ? desc : nextSortingOrder === 'desc'

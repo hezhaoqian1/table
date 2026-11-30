@@ -237,50 +237,34 @@ function compareAlphanumeric(aStr: string, bStr: string) {
       continue
     }
 
-    // Both are numeric chunks: skip leading zeros while finding chunk ends
-    let aSigStart = ai
-    while (aSigStart < aLen && aStr.charCodeAt(aSigStart) === 48) {
-      aSigStart++
-    }
-    let aEnd = aSigStart
-    while (aEnd < aLen && isDigit(aStr.charCodeAt(aEnd))) {
-      aEnd++
-    }
-
-    let bSigStart = bi
-    while (bSigStart < bLen && bStr.charCodeAt(bSigStart) === 48) {
-      bSigStart++
-    }
-    let bEnd = bSigStart
-    while (bEnd < bLen && isDigit(bStr.charCodeAt(bEnd))) {
-      bEnd++
-    }
-
-    const aSigLen = aEnd - aSigStart
-    const bSigLen = bEnd - bSigStart
-
-    if (aSigLen !== 0 || bSigLen !== 0) {
-      if (aSigLen <= 15 && bSigLen <= 15) {
-        if (aSigLen !== bSigLen) {
-          return aSigLen > bSigLen ? 1 : -1
-        }
-        for (let k = 0; k < aSigLen; k++) {
-          const ac = aStr.charCodeAt(aSigStart + k)
-          const bc = bStr.charCodeAt(bSigStart + k)
-          if (ac !== bc) {
-            return ac > bc ? 1 : -1
-          }
-        }
-      } else {
-        // Preserve parseInt precision-collapse behavior for unusually large chunks.
-        const an = parseInt(aStr.slice(ai, aEnd), 10)
-        const bn = parseInt(bStr.slice(bi, bEnd), 10)
-        if (an !== bn) return an > bn ? 1 : -1
+    // Both are numeric chunks: single-pass accumulation up to 15 sig digits
+    const aStart = ai
+    const bStart = bi
+    let an = 0
+    let aSigLen = 0
+    let c = 0
+    while (ai < aLen && isDigit((c = aStr.charCodeAt(ai)))) {
+      if (aSigLen || c !== 48) {
+        an = an * 10 + (c - 48)
+        aSigLen++
       }
+      ai++
     }
-
-    ai = aEnd
-    bi = bEnd
+    let bn = 0
+    let bSigLen = 0
+    while (bi < bLen && isDigit((c = bStr.charCodeAt(bi)))) {
+      if (bSigLen || c !== 48) {
+        bn = bn * 10 + (c - 48)
+        bSigLen++
+      }
+      bi++
+    }
+    if (aSigLen > 15 || bSigLen > 15) {
+      // Preserve parseInt precision-collapse behavior for unusually large chunks.
+      an = parseInt(aStr.slice(aStart, ai), 10)
+      bn = parseInt(bStr.slice(bStart, bi), 10)
+    }
+    if (an !== bn) return an > bn ? 1 : -1
   }
 
   // One side is exhausted — compare the counts of remaining non-empty chunks
