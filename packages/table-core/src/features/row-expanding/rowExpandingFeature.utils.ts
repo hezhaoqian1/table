@@ -320,18 +320,57 @@ export function table_getExpandedDepth<
 
   if (!expanded) return 0
 
-  let rowsById: Record<string, Row<TFeatures, TData>> | undefined
+  let rm: RowModel<TFeatures, TData> | undefined
+  let flat = false
+  let pending: Record<string, true> | undefined
+  let remaining = 0
+
   for (const id in expanded) {
     if (hasOwn(expanded, id) && expanded[id]) {
-      const rm = table.getPrePaginatedRowModel()
-      maxDepth = Math.max(
-        maxDepth,
-        !id.includes('.') && isStockFlatRowModel(rm)
-          ? 1
-          : hasOwn((rowsById ??= rm.rowsById), id)
-            ? rowsById[id]!.depth + 1
-            : id.split('.').length,
+      if (!rm) flat = isStockFlatRowModel((rm = table.getPreExpandedRowModel()))
+      if (flat && !id.includes('.')) {
+        maxDepth ||= 1
+      } else {
+        ;(pending ??= makeObjectMap<true>())[id] = true
+        remaining++
+      }
+    }
+  }
+
+  if (remaining) {
+    const deferred: Array<Row<TFeatures, TData>> = []
+    const visit = (
+      rows: ReadonlyArray<Row<TFeatures, TData>>,
+      baseDepth?: number,
+    ) => {
+      for (const r of rows) {
+        const depth = baseDepth ?? r.depth
+        if (pending![r.id]) {
+          delete pending![r.id]
+          if (depth >= maxDepth) maxDepth = depth + 1
+          if (!--remaining) return
+        }
+        const raw = getGroupedRowRawRows(r) as
+          | ReadonlyArray<Row<TFeatures, TData>>
+          | undefined
+        if (raw) {
+          if (baseDepth == null) deferred.push(r)
+        } else if (r.subRows.length) {
+          visit(r.subRows, baseDepth == null ? undefined : depth + 1)
+          if (!remaining) return
+        }
+      }
+    }
+    visit(rm!.rows)
+    for (const g of deferred) {
+      if (!remaining) break
+      visit(
+        getGroupedRowRawRows(g) as ReadonlyArray<Row<TFeatures, TData>>,
+        g.depth + 1,
       )
+    }
+    for (const id in pending) {
+      maxDepth = Math.max(maxDepth, id.split('.').length)
     }
   }
 

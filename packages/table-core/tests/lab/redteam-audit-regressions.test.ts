@@ -4672,4 +4672,92 @@ describe('red-team audit regressions', () => {
     expect(hasLazyOwnGetter(grpModel, 'rowsById')).toBe(true)
     expect(isLazyProtoProp(deepestNA, 'subRows')).toBe(true)
   })
+
+  it('51. grouped getExpandedDepth never materializes lazy grouped.rowsById or deepest subRows across group, leaf, tree-leaf, stale, and prototype-key IDs', () => {
+    const hasLazyOwnGetter = (obj: object, prop: string) =>
+      typeof Object.getOwnPropertyDescriptor(obj, prop)?.get === 'function'
+
+    // 51a-c: 3-level grouped table
+    const grpData = Array.from({ length: 300 }, (_, i) => ({
+      id: `g${i}`,
+      region: i % 2 === 0 ? 'NA' : 'EU',
+      dept: i % 4 < 2 ? 'Eng' : 'Sales',
+      team: `T${i % 3}`,
+    }))
+    const grpTable = constructTable({
+      features: fullFeatures,
+      data: grpData,
+      columns: [
+        { accessorKey: 'region' },
+        { accessorKey: 'dept' },
+        { accessorKey: 'team' },
+      ],
+      getRowId: (r) => r.id,
+      initialState: {
+        grouping: ['region', 'dept', 'team'],
+        expanded: { 'region:NA': true },
+      },
+    })
+    const grpModel = grpTable.getGroupedRowModel()
+    const deepestNA = grpModel.rows[0]!.subRows[0]!.subRows[0]!
+    const deepestEU = grpModel.rows[1]!.subRows[0]!.subRows[0]!
+
+    // Top-level group expanded
+    expect(grpTable.getExpandedDepth()).toBe(1)
+    expect(hasLazyOwnGetter(grpModel, 'flatRows')).toBe(true)
+    expect(hasLazyOwnGetter(grpModel, 'rowsById')).toBe(true)
+    expect(isLazyProtoProp(deepestNA, 'subRows')).toBe(true)
+    expect(isLazyProtoProp(deepestEU, 'subRows')).toBe(true)
+
+    // Collapsed deepest group ID resolves exact depth (2 + 1 = 3) without cloning leaves
+    grpTable.setExpanded({ 'region:EU>dept:Sales>team:T2': true })
+    expect(grpTable.getExpandedDepth()).toBe(3)
+    expect(hasLazyOwnGetter(grpModel, 'rowsById')).toBe(true)
+    expect(isLazyProtoProp(deepestNA, 'subRows')).toBe(true)
+    expect(isLazyProtoProp(deepestEU, 'subRows')).toBe(true)
+
+    // Real leaf row ID inside a collapsed deepest group resolves exact grouped depth (3 + 1 = 4) without cloning leaves
+    grpTable.setExpanded({ g0: true })
+    expect(grpTable.getExpandedDepth()).toBe(4)
+    expect(hasLazyOwnGetter(grpModel, 'rowsById')).toBe(true)
+    expect(isLazyProtoProp(deepestNA, 'subRows')).toBe(true)
+
+    // Stale dotted ID & prototype-key ID never false-match Object.prototype or clone leaves
+    grpTable.setExpanded({ 'stale.a.b.c.d': true })
+    expect(grpTable.getExpandedDepth()).toBe(5)
+    grpTable.setExpanded({ toString: true })
+    expect(grpTable.getExpandedDepth()).toBe(1)
+    expect(hasLazyOwnGetter(grpModel, 'rowsById')).toBe(true)
+    expect(isLazyProtoProp(deepestNA, 'subRows')).toBe(true)
+
+    // 51d: Tree-input grouped table — nested child inside collapsed deepest group resolves exact shifted depth without cloning leaves
+    interface TreeGrpRow {
+      id: string
+      cat: string
+      subRows?: Array<TreeGrpRow>
+    }
+    const treeGrpTable = constructTable({
+      features: fullFeatures,
+      data: [
+        {
+          id: 'rootLeaf',
+          cat: 'A',
+          subRows: [{ id: 'nestedChild', cat: 'A' }],
+        },
+      ] as Array<TreeGrpRow>,
+      columns: [{ accessorKey: 'cat' }],
+      getRowId: (r) => r.id,
+      getSubRows: (r) => r.subRows,
+      initialState: {
+        grouping: ['cat'],
+        expanded: { nestedChild: true },
+      },
+    })
+    const treeGrpModel = treeGrpTable.getGroupedRowModel()
+    const deepestA = treeGrpModel.rows[0]!
+    // cat:A is depth 0, rootLeaf is depth 1, nestedChild is depth 2 -> expanded depth = 3
+    expect(treeGrpTable.getExpandedDepth()).toBe(3)
+    expect(isLazyProtoProp(deepestA, 'subRows')).toBe(true)
+    expect(hasLazyOwnGetter(treeGrpModel, 'rowsById')).toBe(true)
+  })
 })
