@@ -168,8 +168,6 @@ function tryFastFlatSort<
     } else {
       const keys = scratchKeys ?? new Uint32Array(len)
       let dict: Record<string, number> | undefined
-      let hashSlots: Uint16Array | undefined
-      let prefRaw: Array<string> | undefined
       const unique: Array<string> = []
       let splitMode = false
       let maxN = 0
@@ -193,77 +191,20 @@ function tryFastFlatSort<
         }
         if (dict) {
           if (typeof raw !== 'string') return undefined
-          if (splitMode) {
-            const rLen = raw.length
-            let p = rLen
-            while (p > 0) {
-              const c = raw.charCodeAt(p - 1)
-              if (c < 48 || c > 57) break
-              p--
-            }
-            const hasNum = p < rLen ? 1 : 0
-            let num = 0
-            if (hasNum) {
-              for (let k = p; k < rLen; k++) {
-                num = num * 10 + (raw.charCodeAt(k) - 48)
-                if (num > 0x1fffff) return undefined
+          let id = dict[raw]
+          if (id === undefined) {
+            id = unique.length
+            if (id === 2048) {
+              if (bk !== 1 || /\d\D/.test(raw) || /\d\D/.test(unique[0]!)) {
+                return undefined
               }
-              if (num > maxN) maxN = num
+              splitMode = true
+              break
             }
-            let h = p + (hasNum << 10)
-            for (let k = 0; k < p; k++) {
-              h = ((h << 5) - h + raw.charCodeAt(k)) | 0
-            }
-            const slot = h & 8191
-            const e = hashSlots![slot]!
-            let id: number | undefined
-            if (e && e >>> 15 === hasNum) {
-              const cand = prefRaw![(e & 0x7fff) - 1]!
-              if (cand.length === p && raw.startsWith(cand)) {
-                id = (e & 0x7fff) - 1
-              }
-            }
-            if (id === undefined) {
-              const pref = hasNum ? raw.slice(0, p) : raw
-              const dk = hasNum ? pref + '0' : pref
-              id = dict[dk]
-              if (id === undefined) {
-                id = unique.length
-                if (id === 2048 || /\d/.test(pref)) return undefined
-                dict[dk] = id
-                prefRaw!.push(pref)
-                unique.push(col[7] ? dk.toLowerCase() : dk)
-              }
-              hashSlots![slot] = (id + 1) | (hasNum << 15)
-            }
-            keys[i] = id
-            nKeys![i] = num
-          } else {
-            let id = dict[raw]
-            if (id === undefined) {
-              id = unique.length
-              if (id === 2048) {
-                if (
-                  bk !== 1 ||
-                  /\d\D/.test(raw) ||
-                  /\d\D/.test(unique[0]!)
-                ) {
-                  return undefined
-                }
-                splitMode = true
-                nKeys ??= new Uint32Array(len)
-                dict = makeObjectMap()
-                hashSlots = new Uint16Array(8192)
-                prefRaw = []
-                unique.length = 0
-                i = -1
-                continue
-              }
-              dict[raw] = id
-              unique.push(col[7] ? raw.toLowerCase() : raw)
-            }
-            keys[i] = id
+            dict[raw] = id
+            unique.push(col[7] ? raw.toLowerCase() : raw)
           }
+          keys[i] = id
         } else {
           if (bk < 3) return undefined
           let u: number
@@ -288,6 +229,79 @@ function tryFastFlatSort<
             if (u > maxU) maxU = u
           }
           keys[i] = u
+        }
+      }
+
+      if (splitMode) {
+        nKeys ??= new Uint32Array(len)
+        const sDict = makeObjectMap<number>()
+        const hashSlots = new Uint16Array(16384)
+        const prefRaw: Array<string> = []
+        const lc = col[7]
+        unique.length = 0
+        for (let i = 0; i < len; i++) {
+          const row = rows[i]!
+          const raw =
+            pk !== undefined
+              ? (row.original as Record<string, unknown> | null | undefined)?.[
+                  pk
+                ]
+              : readRowPlainOrCachedValue(
+                  row,
+                  col[0],
+                  col[2],
+                  columnsVersion,
+                  protoGetValue,
+                )
+          if (typeof raw !== 'string') return undefined
+          const rLen = raw.length
+          let p = rLen
+          let num = 0
+          let mult = 1
+          while (p > 0) {
+            const d = raw.charCodeAt(p - 1) - 48
+            if (d < 0 || d > 9) break
+            if (d && (num += d * mult) > 0x1fffff) return undefined
+            mult *= 10
+            p--
+          }
+          const hasNum = p < rLen ? 1 : 0
+          if (num > maxN) maxN = num
+          const slot = p
+            ? (((((raw.charCodeAt(0) * 31 + raw.charCodeAt(p >> 1)) * 31 +
+                raw.charCodeAt((p * 3) >> 2)) *
+                31 +
+                raw.charCodeAt(p > 1 ? p - 2 : 0)) *
+                31 +
+                raw.charCodeAt(p - 1)) ^
+                (p * 131) ^
+                (hasNum << 13)) &
+              16383
+            : hasNum
+          const e = hashSlots[slot]!
+          let id: number | undefined
+          if (e && e >>> 15 === hasNum) {
+            const idx = (e & 0x7fff) - 1
+            const cand = prefRaw[idx]!
+            if (cand.length === p && raw.startsWith(cand)) {
+              id = idx
+            }
+          }
+          if (id === undefined) {
+            const pref = hasNum ? raw.slice(0, p) : raw
+            const dk = hasNum ? pref + '0' : pref
+            id = sDict[dk]
+            if (id === undefined) {
+              id = unique.length
+              if (id === 2048 || /\d/.test(pref)) return undefined
+              sDict[dk] = id
+              prefRaw.push(pref)
+              unique.push(lc ? dk.toLowerCase() : dk)
+            }
+            hashSlots[slot] = (id + 1) | (hasNum << 15)
+          }
+          keys[i] = id
+          nKeys[i] = num
         }
       }
 

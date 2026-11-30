@@ -3685,4 +3685,115 @@ describe('red-team audit regressions', () => {
       rootDG.subRows[0]!.subRows[0]!.groupingValue,
     )
   })
+
+  it('42. splitMode fused backward digit scan and 5-sample hashSlots preserve exact alphanumeric parity', () => {
+    const sortOracle = (
+      rows: Array<{ id: string; v: unknown }>,
+      desc: boolean,
+      caseSensitive = false,
+    ) => {
+      const tbl = constructTable({
+        features: fullFeatures,
+        data: rows,
+        columns: [
+          {
+            accessorKey: 'v',
+            id: 'v',
+            sortFn: (a, b, colId) =>
+              (caseSensitive
+                ? sortFns.alphanumericCaseSensitive
+                : sortFns.alphanumeric)(a, b, colId),
+          },
+        ],
+        initialState: { sorting: [{ id: 'v', desc }] },
+      })
+      return tbl.getSortedRowModel().rows.map((r) => r.original.id)
+    }
+
+    const sortFast = (
+      rows: Array<{ id: string; v: unknown }>,
+      desc: boolean,
+      caseSensitive = false,
+    ) => {
+      const tbl = constructTable({
+        features: fullFeatures,
+        data: rows,
+        columns: [
+          {
+            accessorKey: 'v',
+            id: 'v',
+            sortFn: caseSensitive ? 'alphanumericCaseSensitive' : 'alphanumeric',
+          },
+        ],
+        initialState: { sorting: [{ id: 'v', desc }] },
+      })
+      return tbl.getSortedRowModel().rows.map((r) => r.original.id)
+    }
+
+    // > 2,048 unique strings forces splitMode; include leading zeros, max 0x1fffff,
+    // pure digits (p=0), empty string, 1-2 char prefixes, and deliberate 5-sample
+    // hash collisions (identical chars at 0, p>>1, 3p>>2, p-2, p-1; differing at index 1).
+    const baseRows: Array<{ id: string; v: unknown }> = []
+    for (let i = 0; i < 2100; i++) {
+      baseRows.push({
+        id: `b${i}`,
+        v: `Prefix${String.fromCharCode(65 + (i % 10))} ${2100 - i}`,
+      })
+    }
+    const edgeVals: Array<string> = [
+      '',
+      '0',
+      '000000000000000000000000000000000000',
+      '000000000000000000000000000000000001',
+      '1',
+      '12345',
+      '2097151',
+      'A',
+      'A0',
+      'A1',
+      'AB',
+      'AB2',
+      'PrefixA 0000000000000000000000000000000001',
+      'PrefixA 1',
+      'PrefixA 0000000000000000000000000000000000',
+      `PrefixA ${'0'.repeat(320)}`,
+      'PrefixA 0',
+      'PrefixA 2097151',
+      'PrefixA',
+      // Deliberate 5-sample hash collision pair (len p=12, same at 0, 6, 9, 10, 11; differ at index 1):
+      'AaXXXXmXXyZ 9',
+      'AbXXXXmXXyZ 9',
+      'AaXXXXmXXyZ 2',
+      'AbXXXXmXXyZ 2',
+      'aaXXXXmXXyZ 5',
+    ]
+    edgeVals.forEach((v, idx) => baseRows.push({ id: `e${idx}`, v }))
+
+    for (const desc of [false, true]) {
+      expect(sortFast(baseRows, desc, false), `ci desc=${desc}`).toEqual(
+        sortOracle(baseRows, desc, false),
+      )
+      expect(sortFast(baseRows, desc, true), `cs desc=${desc}`).toEqual(
+        sortOracle(baseRows, desc, true),
+      )
+    }
+
+    // Bailout cases in splitMode: > 0x1fffff, huge leading-1 + 32 zeros, mid-string digit, non-string
+    const bailoutVals: Array<{ label: string; extra: unknown }> = [
+      { label: '0x200000 overflow', extra: 'PrefixA 2097152' },
+      { label: '1e32 overflow', extra: 'PrefixA 100000000000000000000000000000000' },
+      { label: '1e320 mult=Infinity overflow', extra: `PrefixA 1${'0'.repeat(320)}` },
+      { label: 'mid-digit in pref', extra: 'Pre9fixA 5' },
+      { label: 'non-string after 2048', extra: null },
+    ]
+    for (const b of bailoutVals) {
+      const rows = [...baseRows, { id: 'bail', v: b.extra }]
+      expect(sortFast(rows, false, false), b.label).toEqual(
+        sortOracle(rows, false, false),
+      )
+      expect(sortFast(rows, true, false), `${b.label} desc`).toEqual(
+        sortOracle(rows, true, false),
+      )
+    }
+  })
 })
