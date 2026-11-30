@@ -2974,4 +2974,335 @@ describe('red-team audit regressions', () => {
       cancelable: false,
     } as unknown as Event)
   })
+
+  it('39. 11-bit LSD radix, zero-slice DirectMap splitMode, radixKeysCache invalidation, and grouped->sorted parity', () => {
+    // 1. 11-bit LSD radix boundary values, 54-bit negative/positive Dates, null/undefined across sortUndefined modes
+    interface RadixRow {
+      id: number
+      num: number | null | undefined
+      dt: Date | undefined
+      flt: number
+    }
+    const baseDates = [
+      new Date('1900-01-01T00:00:00.000Z'),
+      new Date('1969-12-31T23:59:59.999Z'),
+      new Date(0),
+      new Date('2038-01-19T03:14:07.000Z'),
+      new Date('2100-06-01T12:00:00.000Z'),
+    ]
+    const baseNums = [
+      -2147483640, -50, 0, 2047, 2048, 4096, 2147483640, null, undefined,
+    ]
+    const radixData: Array<RadixRow> = []
+    for (let i = 0; i < 300; i++) {
+      radixData.push({
+        id: i,
+        num: baseNums[i % baseNums.length],
+        dt: i % 11 === 0 ? undefined : baseDates[i % baseDates.length],
+        flt: ((i * 37) % 100) + 0.25,
+      })
+    }
+
+    for (const sortUndefined of [false, 'first', 'last', 1, -1] as const) {
+      const makeTbl = (useCustomOracle: boolean) =>
+        constructTable({
+          features: fullFeatures,
+          data: radixData,
+          columns: [
+            {
+              id: 'num',
+              accessorKey: 'num',
+              sortUndefined,
+              sortFn: useCustomOracle
+                ? (a, b, colId) => sortFns.basic(a, b, colId)
+                : 'basic',
+            },
+            {
+              id: 'dt',
+              accessorKey: 'dt',
+              sortUndefined,
+              sortFn: useCustomOracle
+                ? (a, b, colId) => sortFns.datetime(a, b, colId)
+                : 'datetime',
+            },
+            { id: 'flt', accessorKey: 'flt', sortFn: 'basic' },
+          ],
+        })
+
+      const fast = makeTbl(false)
+      const oracle = makeTbl(true)
+      for (const colId of ['num', 'dt'] as const) {
+        for (const desc of [false, true]) {
+          fast.setSorting([{ id: colId, desc }])
+          oracle.setSorting([{ id: colId, desc }])
+          expect(
+            fast.getSortedRowModel().rows.map((r) => r.original.id),
+          ).toEqual(oracle.getSortedRowModel().rows.map((r) => r.original.id))
+        }
+      }
+      // Float O(1) first-row bailout must still produce exact sorted order
+      fast.setSorting([{ id: 'flt', desc: true }])
+      const fltVals = fast
+        .getSortedRowModel()
+        .rows.map((r) => r.original.flt)
+      for (let i = 1; i < fltVals.length; i++) {
+        expect(fltVals[i]!).toBeLessThanOrEqual(fltVals[i - 1]!)
+      }
+    }
+
+    // 2. DirectMap zero-slice splitMode (>2,048 raw strings, edge prefixes, Turkish İ, hash collisions, /\d\D/ bailout)
+    interface SplitRow {
+      id: number
+      name: string
+      colliding: string
+      iso: string
+      score: number
+      computedTag: string
+    }
+    const edgeNames = [
+      '',
+      '0',
+      '5',
+      '10',
+      'alice',
+      'alice ',
+      'alice 0',
+      'alice 01',
+      'Alice 1',
+      'alice 2',
+      'alice 10',
+      'alice 2048',
+      'alice 2097151',
+      'alice0',
+      'alice1',
+      'İzmir 2',
+      'İzmir 10',
+      'izmir 5',
+    ]
+    const splitData: Array<SplitRow> = []
+    for (let i = 0; i < 2400; i++) {
+      const name =
+        i < edgeNames.length
+          ? edgeNames[i]!
+          : `${i % 2 === 0 ? 'User ' : 'Admin '}${i}`
+      // 1,200 distinct prefixes × 2 trailing numbers => 2,400 raw strings > 2,048 (triggers splitMode & hash collisions)
+      const pIdx = i % 1200
+      const colliding = `grp_${String.fromCharCode(65 + (pIdx % 26))}_${String.fromCharCode(97 + ((pIdx >> 5) % 26))}_${String.fromCharCode(65 + ((pIdx >> 10) % 26))} ${i % 13}`
+      splitData.push({
+        id: i,
+        name,
+        colliding,
+        iso: `2026-0${(i % 9) + 1}-${String((i % 28) + 1).padStart(2, '0')}`,
+        score: (i * 17) % 50,
+        computedTag: `c-${i}`,
+      })
+    }
+
+    const makeSplitCols = (
+      oracle: boolean,
+      nameSortFn: 'alphanumeric' | 'text' = 'alphanumeric',
+    ): Array<ColumnDef<typeof fullFeatures, SplitRow, unknown>> => [
+      {
+        id: 'name',
+        accessorKey: 'name',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns[nameSortFn](a, b, colId)
+          : nameSortFn,
+      },
+      {
+        id: 'colliding',
+        accessorKey: 'colliding',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns.alphanumeric(a, b, colId)
+          : 'alphanumeric',
+      },
+      {
+        id: 'iso',
+        accessorKey: 'iso',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns.alphanumeric(a, b, colId)
+          : 'alphanumeric',
+      },
+      {
+        id: 'score',
+        accessorKey: 'score',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns.basic(a, b, colId)
+          : 'basic',
+      },
+      { id: 'computed', accessorFn: (r) => r.computedTag },
+    ]
+    const splitFast = constructTable({
+      features: fullFeatures,
+      data: splitData,
+      columns: makeSplitCols(false),
+    })
+    const splitOracle = constructTable({
+      features: fullFeatures,
+      data: splitData,
+      columns: makeSplitCols(true),
+    })
+
+    // Warming an unrelated accessorFn column on row 0 must NOT poison plain sorting or materialize other rows' _valuesCache
+    const splitCore = splitFast.getCoreRowModel().rows
+    expect(splitCore[0]!.getValue('computed')).toBe('c-0')
+    expect(Object.hasOwn(splitCore[0]!, '_valuesCache')).toBe(true)
+
+    for (const sorting of [
+      [{ id: 'name', desc: false }],
+      [{ id: 'name', desc: true }],
+      [
+        { id: 'name', desc: false },
+        { id: 'score', desc: true },
+      ],
+      [
+        { id: 'name', desc: true },
+        { id: 'score', desc: false },
+      ],
+      [{ id: 'colliding', desc: false }],
+      [{ id: 'colliding', desc: true }],
+      [{ id: 'iso', desc: false }],
+    ]) {
+      splitFast.setSorting(sorting)
+      splitOracle.setSorting(sorting)
+      expect(
+        splitFast.getSortedRowModel().rows.map((r) => r.original.id),
+      ).toEqual(splitOracle.getSortedRowModel().rows.map((r) => r.original.id))
+    }
+
+    for (let i = 1; i < splitCore.length; i++) {
+      expect(Object.hasOwn(splitCore[i]!, '_valuesCache')).toBe(false)
+    }
+
+    // Swapping columns (alphanumeric -> text) must invalidate radixKeysCache via columnsVersion
+    splitFast.setOptions((prev) => ({
+      ...prev,
+      columns: makeSplitCols(false, 'text'),
+    }))
+    splitOracle.setOptions((prev) => ({
+      ...prev,
+      columns: makeSplitCols(true, 'text'),
+    }))
+    splitFast.setSorting([{ id: 'name', desc: false }])
+    splitOracle.setSorting([{ id: 'name', desc: false }])
+    expect(
+      splitFast.getSortedRowModel().rows.map((r) => r.original.id),
+    ).toEqual(splitOracle.getSortedRowModel().rows.map((r) => r.original.id))
+
+    // 3. Bug #7 regression: mutating row._valuesCache[targetCol] must invalidate sort on BOTH <256 (sortLevel) and >=256 (tryFastFlatSort)
+    for (const count of [5, 300]) {
+      const mutData = Array.from({ length: count }, (_, i) => ({
+        id: i,
+        name: i === 0 ? 'Alpha' : `Item ${String(i).padStart(3, '0')}`,
+      }))
+      const mutTable = constructTable({
+        features: fullFeatures,
+        data: mutData,
+        columns: [{ id: 'name', accessorKey: 'name', sortFn: 'alphanumeric' }],
+      })
+      mutTable.setSorting([{ id: 'name', desc: false }])
+      expect(mutTable.getSortedRowModel().rows[0]!.original.id).toBe(0)
+
+      // Mutate cached value of row 0 directly and flip direction
+      mutTable.getCoreRowModel().rows[0]!._valuesCache.name = 'Zebra'
+      mutTable.setSorting([{ id: 'name', desc: true }])
+      expect(mutTable.getSortedRowModel().rows[0]!.original.id).toBe(0)
+    }
+
+    // 4. Sorting-over-grouping (grouped -> sorted): 3-level & >256 root groups (triggers tryFastFlatSort guard)
+    interface GroupSortRow {
+      id: number
+      bucket: string
+      region: string
+      tier: string
+      amount: number | undefined
+      tag: string
+    }
+    const gsData: Array<GroupSortRow> = []
+    for (let i = 0; i < 600; i++) {
+      gsData.push({
+        id: i,
+        bucket: `B-${String(i % 300).padStart(3, '0')}`,
+        region: ['EU', 'US', 'APAC'][i % 3]!,
+        tier: ['T1', 'T2'][i % 2]!,
+        amount: i % 29 === 0 ? undefined : ((i * 53) % 500) + 10,
+        tag: `t${i % 7}`,
+      })
+    }
+    const makeGsCols = (
+      oracle: boolean,
+    ): Array<ColumnDef<typeof fullFeatures, GroupSortRow, unknown>> => [
+      { id: 'bucket', accessorKey: 'bucket' },
+      { id: 'region', accessorKey: 'region' },
+      { id: 'tier', accessorKey: 'tier' },
+      {
+        id: 'sumAmt',
+        accessorKey: 'amount',
+        aggregationFn: 'sum',
+        sortUndefined: 'last',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns.basic(a, b, colId)
+          : 'basic',
+      },
+      {
+        id: 'meanAmt',
+        accessorKey: 'amount',
+        aggregationFn: 'mean',
+        sortUndefined: 'first',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns.basic(a, b, colId)
+          : 'basic',
+      },
+      {
+        id: 'uniqTag',
+        accessorKey: 'tag',
+        aggregationFn: 'uniqueCount',
+        sortFn: oracle
+          ? (a, b, colId) => sortFns.basic(a, b, colId)
+          : 'basic',
+      },
+    ]
+    const gsFast = constructTable({
+      features: fullFeatures,
+      data: gsData,
+      columns: makeGsCols(false),
+    })
+    const gsOracle = constructTable({
+      features: fullFeatures,
+      data: gsData,
+      columns: makeGsCols(true),
+    })
+
+    for (const grouping of [['bucket'], ['region', 'tier']]) {
+      gsFast.setGrouping(grouping)
+      gsOracle.setGrouping(grouping)
+      gsFast.setExpanded(true)
+      gsOracle.setExpanded(true)
+      for (const sorting of [
+        [{ id: 'sumAmt', desc: true }],
+        [{ id: 'sumAmt', desc: false }],
+        [{ id: 'meanAmt', desc: true }],
+        [{ id: 'uniqTag', desc: false }],
+        [
+          { id: grouping[0]!, desc: true },
+          { id: 'sumAmt', desc: false },
+        ],
+      ]) {
+        gsFast.setSorting(sorting)
+        gsOracle.setSorting(sorting)
+        const smF = gsFast.getSortedRowModel()
+        const smO = gsOracle.getSortedRowModel()
+        expect(smF.rows.map((r) => r.id)).toEqual(smO.rows.map((r) => r.id))
+        expect(smF.flatRows.map((r) => r.id)).toEqual(
+          smO.flatRows.map((r) => r.id),
+        )
+        for (const r of smF.flatRows) {
+          expect(smF.rowsById[r.id]).toBe(r)
+        }
+        expect(
+          gsFast.getExpandedRowModel().rows.map((r) => r.id),
+        ).toEqual(gsOracle.getExpandedRowModel().rows.map((r) => r.id))
+      }
+    }
+  })
 })

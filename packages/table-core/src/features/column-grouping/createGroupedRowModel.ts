@@ -173,7 +173,7 @@ function _createGroupedRowModel<
     depthCount <= 3 &&
     protoGetValue !== undefined &&
     groupingPlainKeys.every((pk, d) => pk !== undefined && !groupingGetFns[d]) &&
-    checkPlainRows(sourceRows, columnsVersion, protoGetValue, existingGrouping)
+    checkPlainRows(sourceRows, columnsVersion, protoGetValue, existingGrouping) === 1
   ) {
     for (let i = 0; i < sourceLen; i++) {
       const row = sourceRows[i]!

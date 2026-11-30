@@ -628,7 +628,7 @@ export function aggregateColumnValue<
         singleMeta.kind !== 3 &&
         plainKey !== undefined &&
         protoGetValue !== undefined &&
-        checkPlainRows(leafRows, columnsVersion, protoGetValue, columnId)
+        checkPlainRows(leafRows, columnsVersion, protoGetValue, columnId) === 1
       let res: unknown
       if (singlePartialKind) {
         res = accumPartial(
@@ -674,7 +674,7 @@ export function aggregateColumnValue<
     singleMeta !== undefined &&
     singleMeta.kind !== 3 &&
     willScanLeaves &&
-    checkPlainRows(getAggregationRows(), columnsVersion, protoGetValue, columnId)
+    checkPlainRows(getAggregationRows(), columnsVersion, protoGetValue, columnId) === 1
 
   const execute = (entry: ResolvedAggregationFn<TFeatures, TData>) => {
     const definition = entry.aggregationFn

@@ -400,31 +400,52 @@ export function checkPlainRows<
   columnsVersion: number,
   protoGetValue: unknown,
   colIds: string | ReadonlyArray<string>,
-): boolean {
+  requireFlat?: boolean,
+): -1 | 0 | 1 {
   const prev = peekVC
   peekVC = true
   const isSingle = typeof colIds === 'string'
+  let plain = protoGetValue !== undefined && (isSingle || colIds.length > 0)
+  let prevIndex = -Infinity
   try {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!
-      if (row.getValue !== protoGetValue) return false
-      const vc = (row as { _valuesCache?: Record<string, unknown> })
-        ._valuesCache
-      if (vc) {
-        const ver = (row as { _valuesCacheVersion?: number })
-          ._valuesCacheVersion
-        if (ver === columnsVersion || ver === undefined) {
+      if (requireFlat) {
+        const idx = row.index
+        if (!(idx > prevIndex) || row.subRows.length) return -1
+        prevIndex = idx
+      }
+      if (plain) {
+        const vc =
+          row.getValue === protoGetValue
+            ? (row as { _valuesCache?: Record<string, unknown> })._valuesCache
+            : null
+        if (vc === null) {
+          if (!requireFlat) return 0
+          plain = false
+        } else if (
+          vc &&
+          ((row as { _valuesCacheVersion?: number })._valuesCacheVersion ??
+            columnsVersion) === columnsVersion
+        ) {
           if (isSingle) {
-            if (hasOwn(vc, colIds)) return false
+            if (hasOwn(vc, colIds)) {
+              if (!requireFlat) return 0
+              plain = false
+            }
           } else {
             for (let j = 0; j < colIds.length; j++) {
-              if (hasOwn(vc, colIds[j]!)) return false
+              if (hasOwn(vc, colIds[j]!)) {
+                if (!requireFlat) return 0
+                plain = false
+                break
+              }
             }
           }
         }
       }
     }
-    return true
+    return plain ? 1 : 0
   } finally {
     peekVC = prev
   }
