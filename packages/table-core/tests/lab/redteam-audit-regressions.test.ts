@@ -4558,4 +4558,118 @@ describe('red-team audit regressions', () => {
         .leafRows.map((r) => r.original.id),
     ).toEqual(['c1', 'c2'])
   })
+
+  it('50. row-expanding preserves lazy flatRows/rowsById/grouped subRows and exact detail-panel/paginated/grouped semantics', () => {
+    const hasLazyOwnGetter = (obj: object, prop: string) =>
+      typeof Object.getOwnPropertyDescriptor(obj, prop)?.get === 'function'
+
+    // 50a: Stock flat table (default no getRowCanExpand) never materializes flatRows/rowsById
+    const flatData = Array.from({ length: 1000 }, (_, i) => ({
+      id: `r${i}`,
+      name: `Row ${i}`,
+    }))
+    const flatTable = constructTable({
+      features: fullFeatures,
+      data: flatData,
+      columns: [{ accessorKey: 'name' }],
+      getRowId: (r) => r.id,
+    })
+    const flatCore = flatTable.getCoreRowModel()
+    expect(hasLazyOwnGetter(flatCore, 'flatRows')).toBe(true)
+    expect(hasLazyOwnGetter(flatCore, 'rowsById')).toBe(true)
+
+    expect(flatTable.getCanSomeRowsExpand()).toBe(false)
+    expect(flatTable.getIsAllRowsExpanded()).toBe(false)
+    expect(flatTable.getIsSomeRowsExpanded()).toBe(false)
+    expect(flatTable.getExpandedDepth()).toBe(0)
+    expect(flatTable.getExpandedRowModel()).toBe(flatCore)
+    flatTable.setExpanded(true)
+    expect(flatTable.getExpandedDepth()).toBe(0)
+    expect(flatTable.getExpandedRowModel()).toBe(flatCore)
+    flatTable.setExpanded({ r0: true })
+    expect(flatTable.getExpandedDepth()).toBe(1)
+    expect(flatTable.getIsAllRowsExpanded()).toBe(false)
+    expect(hasLazyOwnGetter(flatCore, 'flatRows')).toBe(true)
+    expect(hasLazyOwnGetter(flatCore, 'rowsById')).toBe(true)
+
+    // Dotted flat row ID falls back to rowsById (depth 0 + 1 = 1), stale dotted ID uses segment count
+    const dottedTable = constructTable({
+      features: fullFeatures,
+      data: [{ id: 'a.b', name: 'Dotted' }],
+      columns: [{ accessorKey: 'name' }],
+      getRowId: (r) => r.id,
+      initialState: { expanded: { 'a.b': true } },
+    })
+    expect(dottedTable.getExpandedDepth()).toBe(1)
+    dottedTable.setExpanded({ 'stale.x.y': true })
+    expect(dottedTable.getExpandedDepth()).toBe(3)
+
+    // 50b: Detail-panel flat table (getRowCanExpand) with pagination — expandAll -> collapse 1
+    // keeps all other pages expanded without materializing core flatRows/rowsById
+    const detailData = Array.from({ length: 50 }, (_, i) => ({
+      id: `d${i}`,
+      canExpand: i % 2 === 0,
+    }))
+    const detailTable = constructTable({
+      features: fullFeatures,
+      data: detailData,
+      columns: [{ accessorKey: 'id' }],
+      getRowId: (r) => r.id,
+      getRowCanExpand: (row) => row.original.canExpand,
+      initialState: { pagination: { pageIndex: 0, pageSize: 10 } },
+    })
+    const detailCore = detailTable.getCoreRowModel()
+    expect(detailTable.getCanSomeRowsExpand()).toBe(true)
+    detailTable.toggleAllRowsExpanded(true)
+    expect(detailTable.getExpandedDepth()).toBe(1)
+    expect(detailTable.getIsAllRowsExpanded()).toBe(true)
+    expect(hasLazyOwnGetter(detailCore, 'flatRows')).toBe(true)
+    expect(hasLazyOwnGetter(detailCore, 'rowsById')).toBe(true)
+
+    // Collapse row d0 from expanded=true -> materializes all 24 other expandable rows across all pages
+    detailCore.rows[0]!.toggleExpanded(false)
+    const expAfterCollapse = detailTable.store.state.expanded as Record<
+      string,
+      boolean
+    >
+    expect(Object.keys(expAfterCollapse)).toHaveLength(24)
+    expect(expAfterCollapse['d0']).toBeUndefined()
+    expect(expAfterCollapse['d2']).toBe(true)
+    expect(expAfterCollapse['d48']).toBe(true)
+    expect(hasLazyOwnGetter(detailCore, 'flatRows')).toBe(true)
+    expect(hasLazyOwnGetter(detailCore, 'rowsById')).toBe(true)
+
+    // Collapsing from a map strips both the toggled id and stale falsy entries
+    detailTable.setExpanded({ d2: true, d4: true, stale: false })
+    detailCore.rows[2]!.toggleExpanded(false)
+    expect(detailTable.store.state.expanded).toEqual({ d4: true })
+
+    // 50c: 3-level grouped table — partial expansion never materializes grouped.flatRows or deepest subRows
+    const grpData = Array.from({ length: 200 }, (_, i) => ({
+      id: `g${i}`,
+      region: i % 2 === 0 ? 'NA' : 'EU',
+      dept: i % 4 < 2 ? 'Eng' : 'Sales',
+      team: `T${i % 3}`,
+    }))
+    const grpTable = constructTable({
+      features: fullFeatures,
+      data: grpData,
+      columns: [
+        { accessorKey: 'region' },
+        { accessorKey: 'dept' },
+        { accessorKey: 'team' },
+      ],
+      initialState: {
+        grouping: ['region', 'dept', 'team'],
+        expanded: { 'region:NA': true },
+      },
+    })
+    const grpModel = grpTable.getGroupedRowModel()
+    const deepestNA = grpModel.rows[0]!.subRows[0]!.subRows[0]!
+    expect(grpTable.getCanSomeRowsExpand()).toBe(true)
+    expect(grpTable.getIsAllRowsExpanded()).toBe(false)
+    expect(hasLazyOwnGetter(grpModel, 'flatRows')).toBe(true)
+    expect(hasLazyOwnGetter(grpModel, 'rowsById')).toBe(true)
+    expect(isLazyProtoProp(deepestNA, 'subRows')).toBe(true)
+  })
 })
