@@ -365,30 +365,24 @@ function _createGroupedRowModel<
           _aggregationValuesCache?: Record<string, unknown>
           _agcv?: number
         }
-        if (
-          aggHost._agcv !== undefined &&
-          aggHost._agcv !== curColsVer
-        ) {
+        if (aggHost._agcv !== undefined && aggHost._agcv !== curColsVer) {
           aggHost._aggregationValuesCache = undefined
         }
-        const aggregationCache = aggHost._aggregationValuesCache
-        if (aggregationCache && hasOwn(aggregationCache, colId)) {
-          return aggregationCache[colId]
-        }
+        const aggCache = aggHost._aggregationValuesCache
+        if (aggCache && hasOwn(aggCache, colId)) return aggCache[colId]
 
-        if (this !== row) {
-          const orig = row as unknown as typeof aggHost
-          const origCache = orig._aggregationValuesCache
-          if (
-            origCache &&
-            (orig._agcv === undefined || orig._agcv === curColsVer) &&
-            hasOwn(origCache, colId)
-          ) {
-            aggHost._agcv = curColsVer
-            return ((aggHost._aggregationValuesCache ??= makeObjectMap())[
-              colId
-            ] = origCache[colId])
-          }
+        const orig =
+          this !== row ? (row as unknown as typeof aggHost) : undefined
+        const origCache = orig?._aggregationValuesCache
+        if (
+          orig &&
+          origCache &&
+          (orig._agcv ?? curColsVer) === curColsVer &&
+          hasOwn(origCache, colId)
+        ) {
+          aggHost._agcv = curColsVer
+          return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] =
+            origCache[colId])
         }
 
         // rowAggregationFeature provides the executor, so grouping

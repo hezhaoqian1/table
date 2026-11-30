@@ -27,23 +27,23 @@ import type {
   ResolvedAggregationFn,
 } from './rowAggregationFeature.types'
 
-interface AggregationCacheEntry {
-  o: unknown
-  d: unknown
-  m: number
-  r: unknown
-  v: unknown
-}
+type AggregationCacheEntry = readonly [
+  unknown,
+  unknown,
+  number,
+  unknown,
+  unknown,
+]
 
-interface ResolvedAggregationFnsCacheEntry<
+type ResolvedAggregationFnsCacheEntry<
   TFeatures extends TableFeatures,
   TData extends RowData,
-> {
-  c: unknown
-  o: unknown
-  r: unknown
-  v: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>
-}
+> = readonly [
+  unknown,
+  unknown,
+  unknown,
+  ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>,
+]
 
 function isAggregationFnDescriptor(
   value: unknown,
@@ -195,22 +195,22 @@ export function column_getAggregationFns<
 
   if (
     previous &&
-    previous.o === option &&
-    previous.r === registry &&
-    previous.c === coreRowModel
+    previous[0] === option &&
+    previous[1] === registry &&
+    previous[2] === coreRowModel
   ) {
-    return previous.v
+    return previous[3]
   }
 
   const finish = (
     value: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>,
   ) => {
-    ;(column as any)._agf = {
-      c: coreRowModel,
-      o: option,
-      r: registry,
-      v: value,
-    } satisfies ResolvedAggregationFnsCacheEntry<TFeatures, TData>
+    ;(column as any)._agf = [
+      option,
+      registry,
+      coreRowModel,
+      value,
+    ] satisfies ResolvedAggregationFnsCacheEntry<TFeatures, TData>
     return value
   }
 
@@ -798,12 +798,12 @@ export function column_getAggregationValue<
 
   if (
     previous &&
-    previous.d === model &&
-    previous.m === resolvedMaxDepth &&
-    previous.r === registry &&
-    previous.o === aggregationFnOption
+    previous[0] === aggregationFnOption &&
+    previous[1] === model &&
+    previous[2] === resolvedMaxDepth &&
+    previous[3] === registry
   ) {
-    return previous.v as any
+    return previous[4] as any
   }
 
   const value = aggregateColumnValue({
@@ -812,13 +812,13 @@ export function column_getAggregationValue<
     rows: model.rows,
     uniqueRows: true,
   })
-  ;(column as any)._agv = {
-    o: aggregationFnOption,
-    d: model,
-    m: resolvedMaxDepth,
-    r: registry,
-    v: value,
-  } satisfies AggregationCacheEntry
+  ;(column as any)._agv = [
+    aggregationFnOption,
+    model,
+    resolvedMaxDepth,
+    registry,
+    value,
+  ] satisfies AggregationCacheEntry
   return value as any
 }
 

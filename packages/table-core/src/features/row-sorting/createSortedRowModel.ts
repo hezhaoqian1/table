@@ -612,77 +612,56 @@ function _createSortedRowModel<
       }
     }
 
-    const tieBreak = strictlyIncreasingIndex
-      ? (ia: number, ib: number) => ia - ib
-      : (ia: number, ib: number) => rows[ia]!.index - rows[ib]!.index
-    let onTie = tieBreak
-    if (sortCount > 1) {
-      const secondaryKeys: Array<Array<unknown> | undefined> = []
-
-      const getSecondaryKey = (
-        k: number,
-        entry: ResolvedSortEntry<TFeatures, TData>,
-        rowIdx: number,
-      ): unknown => {
-        const arr =
-          secondaryKeys[k] ??
-          (secondaryKeys[k] = new Array<unknown>(len).fill(UNRESOLVED_KEY))
-        let val = arr[rowIdx]
-        if (val === UNRESOLVED_KEY) {
-          val = arr[rowIdx] = resolveKeyValue(
-            rows[rowIdx]!,
-            entry,
-            columnsVersion,
-            protoGetValue,
-          )
-        }
-        return val
+    const secondaryKeys: Array<Array<unknown> | undefined> = []
+    const getSecondaryKey = (
+      k: number,
+      entry: ResolvedSortEntry<TFeatures, TData>,
+      rowIdx: number,
+    ): unknown => {
+      const arr =
+        secondaryKeys[k] ??
+        (secondaryKeys[k] = new Array<unknown>(len).fill(UNRESOLVED_KEY))
+      let val = arr[rowIdx]
+      if (val === UNRESOLVED_KEY) {
+        val = arr[rowIdx] = resolveKeyValue(
+          rows[rowIdx]!,
+          entry,
+          columnsVersion,
+          protoGetValue,
+        )
       }
-
-      onTie = (ia, ib) => {
-        for (let k = 1; k < sortCount; k++) {
-          const entry = resolvedSorting[k]!
-          const undefOrder = entry.uo
-          let va: unknown
-          let vb: unknown
-
-          if (entry.s || undefOrder !== 0) {
-            va = getSecondaryKey(k, entry, ia)
-            vb = getSecondaryKey(k, entry, ib)
-
-            if (
-              undefOrder !== 0 &&
-              (va === UNDEFINED_KEY || vb === UNDEFINED_KEY)
-            ) {
-              if (va === vb) continue
-              return va === UNDEFINED_KEY ? undefOrder : -undefOrder
-            }
-          }
-
-          const r = comparePreparedValues(entry, va, vb, rows, ia, ib)
-          if (r !== 0) return r
-        }
-
-        return tieBreak(ia, ib)
-      }
+      return val
     }
 
-    const undefOrder0 = col0.uo
     indices.sort((ia, ib) => {
-      const va = keys0?.[ia]
-      const vb = keys0?.[ib]
-      if (
-        hasPrimaryUndefined &&
-        (va === UNDEFINED_KEY || vb === UNDEFINED_KEY)
-      ) {
-        return va === vb
-          ? onTie(ia, ib)
-          : va === UNDEFINED_KEY
-            ? undefOrder0
-            : -undefOrder0
+      for (let k = 0; k < sortCount; k++) {
+        const entry = resolvedSorting[k]!
+        const undefOrder = entry.uo
+        let va: unknown
+        let vb: unknown
+
+        if (k === 0) {
+          va = keys0?.[ia]
+          vb = keys0?.[ib]
+        } else if (entry.s || undefOrder !== 0) {
+          va = getSecondaryKey(k, entry, ia)
+          vb = getSecondaryKey(k, entry, ib)
+        }
+
+        if (
+          (k ? undefOrder !== 0 : hasPrimaryUndefined) &&
+          (va === UNDEFINED_KEY || vb === UNDEFINED_KEY)
+        ) {
+          if (va === vb) continue
+          return va === UNDEFINED_KEY ? undefOrder : -undefOrder
+        }
+
+        const r = comparePreparedValues(entry, va, vb, rows, ia, ib)
+        if (r !== 0) return r
       }
-      const r = comparePreparedValues(col0, va, vb, rows, ia, ib)
-      return r !== 0 ? r : onTie(ia, ib)
+      return strictlyIncreasingIndex
+        ? ia - ib
+        : rows[ia]!.index - rows[ib]!.index
     })
 
     const sortedData = new Array<Row<TFeatures, TData>>(len)
