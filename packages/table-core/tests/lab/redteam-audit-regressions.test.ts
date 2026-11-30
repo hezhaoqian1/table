@@ -3434,4 +3434,255 @@ describe('red-team audit regressions', () => {
     dynTable.setGlobalFilter('alpha-dyn')
     expect(dynTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['d0'])
   })
+
+  it('41. median 256-bucket histogram, 3-level uniqueCount 31-bit bitmask, and hoisted topPlain parity', () => {
+    const medianOracle = (vals: Array<unknown>): number | undefined => {
+      const nums = vals.filter(
+        (v): v is number => typeof v === 'number' && !Number.isNaN(v),
+      )
+      if (!nums.length) return undefined
+      nums.sort((a, b) => a - b)
+      const mid = nums.length >> 1
+      return nums.length & 1
+        ? nums[mid]
+        : (nums[mid - 1]! + nums[mid]!) / 2
+    }
+
+    const medianCases: Array<{ name: string; vals: Array<unknown> }> = [
+      {
+        name: 'even 0..255',
+        vals: Array.from({ length: 256 }, (_, i) => 255 - i),
+      },
+      {
+        name: 'even bimodal 0 and 255',
+        vals: Array.from({ length: 260 }, (_, i) => (i < 130 ? 0 : 255)),
+      },
+      {
+        name: 'odd with NaN/null/string skips',
+        vals: [
+          ...Array.from({ length: 257 }, (_, i) => i % 20),
+          Number.NaN,
+          null,
+          undefined,
+          '99',
+        ],
+      },
+      {
+        name: 'single numeric + 260 null/NaN',
+        vals: [
+          ...Array.from({ length: 130 }, () => null),
+          42,
+          ...Array.from({ length: 130 }, () => Number.NaN),
+        ],
+      },
+      {
+        name: 'all null/NaN',
+        vals: Array.from({ length: 260 }, (_, i) =>
+          i & 1 ? null : Number.NaN,
+        ),
+      },
+      {
+        name: 'all -0 preserves Object.is(-0)',
+        vals: Array.from({ length: 260 }, () => -0),
+      },
+      {
+        name: 'negative integer bailout',
+        vals: [...Array.from({ length: 256 }, (_, i) => i), -1],
+      },
+      {
+        name: '256 upper bound bailout',
+        vals: [...Array.from({ length: 256 }, (_, i) => i), 256],
+      },
+      {
+        name: 'float bailout',
+        vals: [...Array.from({ length: 256 }, (_, i) => i % 10), 1.5],
+      },
+      {
+        name: 'Infinity bailout',
+        vals: [
+          ...Array.from({ length: 256 }, (_, i) => i % 10),
+          Number.POSITIVE_INFINITY,
+        ],
+      },
+    ]
+
+    for (const tc of medianCases) {
+      const rows = tc.vals.map((v, i) => ({ id: `m${i}`, g: 'A', v }))
+      const tbl = constructTable({
+        features: fullFeatures,
+        data: rows,
+        columns: [
+          { accessorKey: 'g', id: 'g' },
+          { accessorKey: 'v', id: 'v', aggregationFn: 'median' },
+        ],
+        initialState: { grouping: ['g'] },
+      })
+      const expected = medianOracle(tc.vals)
+      const colVal = tbl.getColumn('v')!.getAggregationValue()
+      const grpVal = tbl.getGroupedRowModel().rows[0]!.getValue('v')
+      expect(Object.is(colVal, expected), `${tc.name} col`).toBe(true)
+      expect(Object.is(grpVal, expected), `${tc.name} grp`).toBe(true)
+    }
+
+    // 3-level grouping uniqueCount 31-bit bitmask: exact 31 uniques (incl. proto keys)
+    const protoAnd31 = [
+      '__proto__',
+      'constructor',
+      'toString',
+      'valueOf',
+      '',
+      ...Array.from({ length: 26 }, (_, i) => `k${i}`),
+    ]
+    expect(protoAnd31).toHaveLength(31)
+
+    const make3LevelRows = (tags: Array<unknown>) =>
+      tags.map((tag, i) => ({
+        id: `r${i}`,
+        g0: 'R0',
+        g1: i < 16 ? 'D0' : 'D1',
+        g2: `T${i % 4}`,
+        tag,
+        salary: (i + 1) * 10,
+        other: `o${i}`,
+      }))
+
+    const buildGrouped = (
+      data: Array<{
+        id: string
+        g0: string
+        g1: string
+        g2: string
+        tag: unknown
+        salary: number
+        other: string
+      }>,
+      grouping: Array<string> = ['g0', 'g1', 'g2'],
+    ) =>
+      constructTable({
+        features: fullFeatures,
+        data,
+        columns: [
+          { accessorKey: 'g0', id: 'g0' },
+          { accessorKey: 'g1', id: 'g1' },
+          { accessorKey: 'g2', id: 'g2' },
+          { accessorKey: 'tag', id: 'tag', aggregationFn: 'uniqueCount' },
+          { accessorKey: 'salary', id: 'salary', aggregationFn: 'mean' },
+          { accessorKey: 'other', id: 'other' },
+        ],
+        initialState: { grouping },
+      })
+
+    const assertGroupParity = (
+      tbl: ReturnType<typeof buildGrouped>,
+      colId: 'tag' | 'salary',
+    ) => {
+      const model = tbl.getGroupedRowModel()
+      // Evaluate L0 first (before touching leafRows/subRows on deepest groups)
+      // so the unmaterialized raw-rows fast path is genuinely exercised.
+      const l0Vals = model.rows.map((r) => r.getValue(colId))
+      const walk = (row: (typeof model.rows)[number], preVal?: unknown) => {
+        const actual = preVal !== undefined ? preVal : row.getValue(colId)
+        const leaves = row.getLeafRows().filter((l) => !l.getIsGrouped())
+        const expected =
+          colId === 'tag'
+            ? new Set(leaves.map((l) => l.getValue('tag'))).size
+            : leaves.reduce((s, l) => s + Number(l.getValue('salary')), 0) /
+              leaves.length
+        expect(actual, `${row.id}:${colId}`).toBe(expected)
+        for (const child of row.subRows) {
+          if (child.getIsGrouped()) walk(child)
+        }
+      }
+      model.rows.forEach((r, idx) => walk(r, l0Vals[idx]))
+    }
+
+    // 1) Exact 31 unique strings (top-down L0 -> L1 -> L2) + root mean (storePartial=false)
+    const t31 = buildGrouped(make3LevelRows(protoAnd31))
+    assertGroupParity(t31, 'tag')
+    assertGroupParity(t31, 'salary')
+
+    // 2) 32nd unique string in L1 #1 triggers mid-tree bitmask bailout cleanly
+    const t32 = buildGrouped(make3LevelRows([...protoAnd31, 'k31-overflow']))
+    assertGroupParity(t32, 'tag')
+    assertGroupParity(t32, 'salary')
+
+    // 3) Non-string value (null, 42) in L1 #1 triggers mid-tree bitmask bailout cleanly
+    const tNonStr = buildGrouped(
+      make3LevelRows([...protoAnd31.slice(0, 20), null, 42, 'extra']),
+    )
+    assertGroupParity(tNonStr, 'tag')
+
+    // 4) Bottom-up read preserves 0 redundant leaf reads on L0 uniqueCount
+    let tagReads = 0
+    const trackedRows = make3LevelRows(protoAnd31.slice(0, 24)).map((row) => {
+      const val = row.tag
+      const clone = { ...row }
+      Object.defineProperty(clone, 'tag', {
+        enumerable: true,
+        get() {
+          tagReads++
+          return val
+        },
+      })
+      return clone
+    })
+    const tBottomUp = buildGrouped(trackedRows)
+    const rootBU = tBottomUp.getGroupedRowModel().rows[0]!
+    for (const l1 of rootBU.subRows) {
+      for (const l2 of l1.subRows) {
+        l2.getValue('tag')
+      }
+    }
+    const readsAfterL2 = tagReads
+    expect(readsAfterL2).toBe(trackedRows.length)
+    expect(rootBU.getValue('tag')).toBe(24)
+    expect(tagReads).toBe(readsAfterL2)
+
+    // 5) Hoisted topPlain invalidation when one deep row overrides _valuesCache[colId]
+    const tOverride = buildGrouped(make3LevelRows(protoAnd31.slice(0, 20)))
+    const coreRows = tOverride.getCoreRowModel().rows
+    // Warm unrelated column on row 0, override target columns on row 19
+    coreRows[0]!.getValue('other')
+    coreRows[19]!.getValue('other')
+    coreRows[19]!._valuesCache.tag = 'injected-tag'
+    coreRows[19]!._valuesCache.salary = 1_000_000
+    assertGroupParity(tOverride, 'tag')
+    assertGroupParity(tOverride, 'salary')
+
+    // 6) Mutated L2.subRows on L1 #1 with custom _valuesCache proves atomic bitmask rollback
+    const tMutated = buildGrouped(make3LevelRows(protoAnd31.slice(0, 20)))
+    const rootMut = tMutated.getGroupedRowModel().rows[0]!
+    const l2InSecondL1 = rootMut.subRows[1]!.subRows[0]!
+    const slicedLeaves = l2InSecondL1.subRows.slice(0, 1)
+    slicedLeaves[0]!.getValue('other')
+    slicedLeaves[0]!._valuesCache.tag = 'mutated-non-plain-tag'
+    l2InSecondL1.subRows = slicedLeaves
+    const expectedMutCount = new Set(
+      rootMut.subRows.flatMap((l1) =>
+        l1.subRows.flatMap((l2) =>
+          l2.subRows.map((leaf) => leaf.getValue('tag')),
+        ),
+      ),
+    ).size
+    expect(rootMut.getValue('tag')).toBe(expectedMutCount)
+    expect(rootMut.subRows[1]!.getValue('tag')).toBe(
+      new Set(
+        rootMut.subRows[1]!.subRows.flatMap((l2) =>
+          l2.subRows.map((leaf) => leaf.getValue('tag')),
+        ),
+      ).size,
+    )
+
+    // 7) Deeper grouping column aggregation (['g0', 'g1', 'tag'] aggregating 'tag' on L0)
+    const tDeepGroup = buildGrouped(make3LevelRows(protoAnd31.slice(0, 20)), [
+      'g0',
+      'g1',
+      'tag',
+    ])
+    const rootDG = tDeepGroup.getGroupedRowModel().rows[0]!
+    expect(rootDG.getValue('tag')).toBe(20)
+    expect(rootDG.subRows[0]!.subRows[0]!.getValue('tag')).toBe(
+      rootDG.subRows[0]!.subRows[0]!.groupingValue,
+    )
+  })
 })

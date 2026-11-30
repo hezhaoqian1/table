@@ -358,10 +358,39 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn<
       key?: string,
     ) => {
       const rows = context.rows
-      if (!rows.length) return undefined
-      const values = new Float64Array(rows.length)
+      const len = rows.length
+      if (!len) return undefined
+      if (key !== undefined && len >= 256) {
+        const hist = new Uint32Array(256)
+        let count = 0
+        let i = 0
+        for (; i < len; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && !Number.isNaN(v)) {
+            if ((v & 255) !== v || (!v && 1 / v < 0)) break
+            hist[v]!++
+            count++
+          }
+        }
+        if (i === len) {
+          if (!count) return undefined
+          const mid = count >> 1
+          const even = !(count & 1)
+          let acc = 0
+          let prev = 0
+          for (let b = 0; b < 256; b++) {
+            const next = acc + hist[b]!
+            if (even && acc < mid && next >= mid) prev = b
+            acc = next
+            if (acc > mid) return even ? (prev + b) / 2 : b
+          }
+        }
+      }
+      const values = new Float64Array(len)
       let count = 0
-      for (let i = 0; i < rows.length; i++) {
+      for (let i = 0; i < len; i++) {
         const value =
           key !== undefined
             ? (
