@@ -52,6 +52,12 @@ function cloneRowWithSubRows<
   return newRow
 }
 
+const flatFilteredRowModels = /* @__PURE__ */ new WeakSet<object>()
+
+export function isFlatFilteredRowModel(rowModel: object): boolean {
+  return flatFilteredRowModels.has(rowModel)
+}
+
 export function buildFilteredRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -77,6 +83,7 @@ export function buildFilteredRowModel<
     }
     return map
   })
+  if (isFlat) flatFilteredRowModels.add(out)
   return out
 }
 

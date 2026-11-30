@@ -1,5 +1,6 @@
-import { tableMemo } from '../../utils'
+import { makeObjectMap, tableMemo } from '../../utils'
 import {
+  checkPlainRows,
   getRowProtoGetValue,
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
@@ -57,6 +58,58 @@ function _createFacetedUniqueValues<
   const cols = getFacetedColumns(table, columnId, true)
   const colCount = cols.length
   if (!colCount) return facetedUniqueValues
+
+  if (colCount === 1 && !cols[0]![2]) {
+    const colId = cols[0]![0]
+    const pk = cols[0]![1]
+    if (
+      pk !== undefined &&
+      protoGetValue !== undefined &&
+      checkPlainRows(flatRows, columnsVersion, protoGetValue, colId) === 1
+    ) {
+      const dict = makeObjectMap<number>()
+      const keys: Array<string> = []
+      const counts: Array<number> = []
+      let bailVal: unknown
+      let i = 0
+      for (; i < rowCount; i++) {
+        const v = (
+          flatRows[i]!.original as Record<string, unknown> | null | undefined
+        )?.[pk]
+        if (typeof v !== 'string') {
+          bailVal = v
+          break
+        }
+        const idx = dict[v]
+        if (idx !== undefined) {
+          counts[idx]!++
+        } else {
+          if (keys.length === 2048) {
+            bailVal = v
+            break
+          }
+          dict[v] = keys.length
+          keys.push(v)
+          counts.push(1)
+        }
+      }
+      for (let k = 0; k < keys.length; k++) {
+        facetedUniqueValues.set(keys[k]!, counts[k]!)
+      }
+      if (i < rowCount) {
+        addFacetCount(facetedUniqueValues, bailVal)
+        for (i++; i < rowCount; i++) {
+          addFacetCount(
+            facetedUniqueValues,
+            (
+              flatRows[i]!.original as Record<string, unknown> | null | undefined
+            )?.[pk],
+          )
+        }
+      }
+      return facetedUniqueValues
+    }
+  }
 
   for (let i = 0; i < rowCount; i++) {
     const row = flatRows[i]!

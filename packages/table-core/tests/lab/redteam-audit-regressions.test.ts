@@ -12,7 +12,9 @@ import {
   constructSortFn,
   constructTable,
   createExpandedRowModel,
+  createFacetedMinMaxValues,
   createFacetedRowModel,
+  createFacetedUniqueValues,
   createFilteredRowModel,
   createGroupedRowModel,
   createPaginatedRowModel,
@@ -3795,5 +3797,186 @@ describe('red-team audit regressions', () => {
         sortOracle(rows, true, false),
       )
     }
+  })
+
+  it('43. single-plain-column faceted unique/minMax fast paths preserve lazy core.flatRows, Map insertion order, and bailouts', () => {
+    const facetFeatures = testFeatures({
+      ...fullFeatures,
+      columnFacetingFeature,
+      facetedRowModel: createFacetedRowModel(),
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+
+    // 1) Lazy core.flatRows + exact Map insertion order for numeric-looking & proto keys
+    const ordData = [
+      { id: '0', tag: '10', num: 20, other: 'x' },
+      { id: '1', tag: '__proto__', num: 5, other: 'y' },
+      { id: '2', tag: '2', num: 100, other: 'z' },
+      { id: '3', tag: 'constructor', num: -10, other: 'w' },
+      { id: '4', tag: '', num: 42, other: 'v' },
+      { id: '5', tag: '10', num: 0, other: 'u' },
+      { id: '6', tag: 'toString', num: 50, other: 't' },
+      { id: '7', tag: '2', num: 15, other: 's' },
+    ]
+    const tOrd = constructTable({
+      features: facetFeatures,
+      data: ordData,
+      columns: [
+        { accessorKey: 'tag', id: 'tag' },
+        { accessorKey: 'num', id: 'num' },
+        { accessorKey: 'other', id: 'other' },
+      ],
+    })
+    const uniq = tOrd.getColumn('tag')!.getFacetedUniqueValues()
+    const mm = tOrd.getColumn('num')!.getFacetedMinMaxValues()
+    expect(Array.from(uniq.entries())).toEqual([
+      ['10', 2],
+      ['__proto__', 1],
+      ['2', 2],
+      ['constructor', 1],
+      ['', 1],
+      ['toString', 1],
+    ])
+    expect(mm).toEqual([-10, 100])
+    // Lazy core.flatRows must NOT have been materialized by faceting
+    expect(
+      typeof Object.getOwnPropertyDescriptor(
+        tOrd.getCoreRowModel(),
+        'flatRows',
+      )?.get,
+    ).toBe('function')
+
+    // 2) Mid-scan non-string bailout preserves counts (incl. repeated earlier strings) and Map order
+    const mixedData: Array<{ id: string; tag: unknown; num: unknown }> = [
+      { id: 'm0', tag: 'beta', num: undefined },
+      { id: 'm1', tag: 'alpha', num: Number.NaN },
+      { id: 'm2', tag: 'beta', num: '42' },
+      { id: 'm3', tag: null, num: null }, // Number(null) === 0
+      { id: 'm4', tag: 7, num: Symbol('skip') },
+      { id: 'm5', tag: 'alpha', num: 12 }, // seen before bailout: must sum to 2, not overwrite
+      { id: 'm6', tag: undefined, num: new Date(1000) },
+      { id: 'm7', tag: 'gamma', num: 3 },
+    ]
+    const tMix = constructTable({
+      features: facetFeatures,
+      data: mixedData,
+      columns: [
+        { accessorKey: 'tag', id: 'tag' },
+        { accessorKey: 'num', id: 'num' },
+      ],
+    })
+    expect(
+      Array.from(tMix.getColumn('tag')!.getFacetedUniqueValues().entries()),
+    ).toEqual([
+      ['beta', 2],
+      ['alpha', 2],
+      [null, 1],
+      [7, 1],
+      [undefined, 1],
+      ['gamma', 1],
+    ])
+    expect(tMix.getColumn('num')!.getFacetedMinMaxValues()).toEqual([0, 1000])
+
+    // 3) > 2,048 unique strings saturation bailout preserves exact Map order & repeated counts
+    const hiCardData: Array<{ id: string; tag: string }> = []
+    for (let i = 0; i < 2100; i++) {
+      hiCardData.push({ id: `h${i}`, tag: `val-${2100 - i}` })
+    }
+    hiCardData.push({ id: 'h-dup-pre', tag: 'val-2100' }) // repeat key from before cap
+    hiCardData.push({ id: 'h-dup-post', tag: 'val-1' }) // repeat key from after cap
+    const tHi = constructTable({
+      features: facetFeatures,
+      data: hiCardData,
+      columns: [{ accessorKey: 'tag', id: 'tag' }],
+    })
+    const hiMap = tHi.getColumn('tag')!.getFacetedUniqueValues()
+    expect(hiMap.size).toBe(2100)
+    expect(hiMap.get('val-2100')).toBe(2)
+    expect(hiMap.get('val-1')).toBe(2)
+    expect(Array.from(hiMap.keys()).slice(0, 3)).toEqual([
+      'val-2100',
+      'val-2099',
+      'val-2098',
+    ])
+    expect(Array.from(hiMap.keys()).slice(-2)).toEqual(['val-2', 'val-1'])
+
+    // 4) _valuesCache override on target column invalidates checkPlainRows cleanly;
+    //    custom getUniqueValues bypasses fast path cleanly
+    const tCache = constructTable({
+      features: facetFeatures,
+      data: [
+        { id: 'c0', tag: 'a', num: 10, multi: ['x', 'y'], other: 'o0' },
+        { id: 'c1', tag: 'b', num: 20, multi: ['y', 'z'], other: 'o1' },
+      ],
+      columns: [
+        { accessorKey: 'tag', id: 'tag' },
+        { accessorKey: 'num', id: 'num' },
+        {
+          accessorKey: 'multi',
+          id: 'multi',
+          getUniqueValues: (row) => row.multi,
+        },
+        { accessorKey: 'other', id: 'other' },
+      ],
+    })
+    const cRows = tCache.getCoreRowModel().rows
+    cRows[0]!.getValue('other')
+    cRows[0]!._valuesCache.tag = 'overridden'
+    cRows[0]!._valuesCache.num = 999
+    expect(
+      Array.from(tCache.getColumn('tag')!.getFacetedUniqueValues().entries()),
+    ).toEqual([
+      ['overridden', 1],
+      ['b', 1],
+    ])
+    expect(tCache.getColumn('num')!.getFacetedMinMaxValues()).toEqual([20, 999])
+    expect(
+      Array.from(tCache.getColumn('multi')!.getFacetedUniqueValues().entries()),
+    ).toEqual([
+      ['x', 1],
+      ['y', 2],
+      ['z', 1],
+    ])
+
+    // 5) Getter on bailout row (non-string) is evaluated strictly once,
+    //    and active-filter facetedRowModel keeps filtered flatRows lazy
+    let bailGetterCalls = 0
+    const bailRow = {
+      id: 'g1',
+      num: 50,
+      get tag(): unknown {
+        bailGetterCalls++
+        return 42
+      },
+    }
+    const tFilt = constructTable({
+      features: facetFeatures,
+      data: [
+        { id: 'g0', tag: 'ok', num: 10 },
+        bailRow,
+        { id: 'g2', tag: 'ok', num: 80 },
+      ],
+      initialState: {
+        columnFilters: [{ id: 'num', value: [20, 100] }],
+      },
+      columns: [
+        { accessorKey: 'tag', id: 'tag' },
+        { accessorKey: 'num', id: 'num' },
+      ],
+    })
+    const filtTagMap = tFilt.getColumn('tag')!.getFacetedUniqueValues()
+    expect(bailGetterCalls).toBe(1)
+    expect(Array.from(filtTagMap.entries())).toEqual([
+      [42, 1],
+      ['ok', 1],
+    ])
+    expect(tFilt.getColumn('num')!.getFacetedMinMaxValues()).toEqual([10, 80])
+    expect(
+      typeof Object.getOwnPropertyDescriptor(
+        tFilt.getFilteredRowModel(),
+        'flatRows',
+      )?.get,
+    ).toBe('function')
   })
 })

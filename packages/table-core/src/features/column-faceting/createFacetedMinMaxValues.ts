@@ -1,5 +1,6 @@
 import { tableMemo } from '../../utils'
 import {
+  checkPlainRows,
   getRowProtoGetValue,
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
@@ -65,6 +66,28 @@ function _createFacetedMinMaxValues<
   const cols = getFacetedColumns(table, columnId, protoGetValue !== undefined)
   const colCount = cols.length
   if (!colCount) return undefined
+
+  if (colCount === 1) {
+    const colId = cols[0]![0]
+    const pk = cols[0]![1]
+    if (
+      pk !== undefined &&
+      protoGetValue !== undefined &&
+      checkPlainRows(flatRows, columnsVersion, protoGetValue, colId) === 1
+    ) {
+      for (let i = 0; i < rowCount; i++) {
+        const raw = (
+          flatRows[i]!.original as Record<string, unknown> | null | undefined
+        )?.[pk]
+        const value = typeof raw === 'number' ? raw : toFacetNumber(raw)
+        if (Number.isNaN(value)) continue
+        foundAny = true
+        if (value < facetedMinValue) facetedMinValue = value
+        if (value > facetedMaxValue) facetedMaxValue = value
+      }
+      return foundAny ? [facetedMinValue, facetedMaxValue] : undefined
+    }
+  }
 
   for (let i = 0; i < rowCount; i++) {
     const row = flatRows[i]!

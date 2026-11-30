@@ -1,6 +1,10 @@
 import { callMemoOrStaticFn } from '../../utils'
 import { getCanGlobalFilter } from '../../core/featureStubs'
-import { getPlainAccessorKey } from '../../core/internalCache'
+import {
+  getPlainAccessorKey,
+  isStockFlatRowModel,
+} from '../../core/internalCache'
+import { isFlatFilteredRowModel } from '../column-filtering/filterRowsUtils'
 import {
   column_getFacetedRowModel,
   table_getGlobalFacetedRowModel,
@@ -55,20 +59,24 @@ export function getFacetedMemoDeps<
 ): [Array<Row<TFeatures, TData>>, ...Array<unknown>] {
   const isGlobal = columnId === '__global__'
   const column = isGlobal ? undefined : table.getColumn(columnId)
-  const flatRows = isGlobal
+  const rowModel = isGlobal
     ? callMemoOrStaticFn(
         table,
         'getGlobalFacetedRowModel',
         table_getGlobalFacetedRowModel,
-      ).flatRows
+      )
     : column
       ? callMemoOrStaticFn(
           column,
           'getFacetedRowModel',
           column_getFacetedRowModel,
           table,
-        ).flatRows
-      : table.getPreFilteredRowModel().flatRows
+        )
+      : table.getPreFilteredRowModel()
+  const flatRows =
+    isStockFlatRowModel(rowModel) || isFlatFilteredRowModel(rowModel)
+      ? rowModel.rows
+      : rowModel.flatRows
 
   return [
     flatRows,
