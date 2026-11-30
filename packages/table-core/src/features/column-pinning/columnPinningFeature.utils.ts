@@ -1,28 +1,24 @@
-import { buildHeaderGroups } from '../../core/headers/buildHeaderGroups'
 import {
-  getIsColumnVisible,
   getVisibleCells,
   getVisibleLeafColumns,
 } from '../../core/featureStubs'
-import { hasOwnCacheKey } from '../../core/internalCache'
+import { cloneState, setStateSlice } from '../../utils'
+import { getPinnedColumnMap } from './orderByColumnPinning'
 import {
-  callMemoOrStaticFn,
-  cloneState,
-  hasOwn,
-  makeObjectMap,
-  setStateSlice,
-} from '../../utils'
-import {
-  getLeafColumnIndexMap,
-  getPinnedColumnMap,
-} from './orderByColumnPinning'
+  getRegionHeaders,
+  pickRegion,
+  row_getPinnedVisibleCells,
+  table_getRegionHeaderGroups,
+  table_getRegionLeafColumns,
+  table_getRegionVisibleLeafColumns,
+} from './columnPinningInternal'
 import type { HeaderGroup } from '../../types/HeaderGroup'
 import type { Cell } from '../../types/Cell'
 import type { Row } from '../../types/Row'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
-import type { Column, Column_Internal } from '../../types/Column'
+import type { Column_Internal } from '../../types/Column'
 import type {
   ColumnPinningPosition,
   ColumnPinningState,
@@ -202,83 +198,6 @@ export function row_getCenterVisibleCells<
     : allCells
 }
 
-function row_getPinnedVisibleCells<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  row: Row<TFeatures, TData>,
-  position: 'start' | 'end',
-): Array<Cell<TFeatures, TData, unknown>> {
-  const pinnedIds = row.table.atoms.columnPinning?.get()?.[position]
-  if (!pinnedIds?.length) return []
-
-  const hasVisibilityFeature =
-    typeof (row as { getVisibleCellsByColumnId?: unknown })
-      .getVisibleCellsByColumnId === 'function'
-  const columnVisibility = hasVisibilityFeature
-    ? row.table.atoms.columnVisibility?.get()
-    : undefined
-  const hasVisibilityMap =
-    columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
-
-  const allCells = row.getAllCells()
-  const leafColumns = row.table.getAllLeafColumns()
-  const indexMap =
-    allCells.length === leafColumns.length
-      ? getLeafColumnIndexMap(leafColumns)
-      : undefined
-  let fallbackMap: Record<string, Cell<TFeatures, TData, unknown>> | undefined
-
-  const getFallbackCell = (columnId: string) => {
-    if (!fallbackMap) {
-      fallbackMap = makeObjectMap<Cell<TFeatures, TData, unknown>>()
-      for (let j = 0; j < allCells.length; j++) {
-        const c = allCells[j]!
-        fallbackMap[c.column.id] = c
-      }
-    }
-    return fallbackMap[columnId]
-  }
-
-  const cells: Array<Cell<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < pinnedIds.length; i++) {
-    const columnId = pinnedIds[i]!
-    if (
-      hasVisibilityMap &&
-      !((hasOwn(columnVisibility, columnId)
-        ? columnVisibility[columnId]
-        : undefined) ?? true)
-    ) {
-      continue
-    }
-
-    let cell: Cell<TFeatures, TData, unknown> | undefined
-    if (indexMap) {
-      const idx = indexMap[columnId]
-      if (idx !== undefined) {
-        const candidate = allCells[idx]
-        cell =
-          candidate?.column.id === columnId
-            ? candidate
-            : getFallbackCell(columnId)
-      }
-    } else {
-      cell = getFallbackCell(columnId)
-    }
-
-    if (cell) {
-      // Assign position property directly to preserve prototype chain
-      ;(
-        cell as Cell<TFeatures, TData, unknown> & {
-          position?: ColumnPinningPosition
-        }
-      ).position = position
-      cells.push(cell)
-    }
-  }
-  return cells
-}
-
 /**
  * Collects visible cells for columns pinned to the start region.
  *
@@ -397,21 +316,6 @@ export function table_getIsSomeColumnsPinned<
 
 // header groups
 
-function table_getRegionHeaderGroups<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  position: 'start' | 'end' | 'center',
-): Array<HeaderGroup<TFeatures, TData>> {
-  return buildHeaderGroups(
-    table.getAllColumns(),
-    table_getPinnedVisibleLeafColumns(table, position),
-    table,
-    position,
-  )
-}
-
 /**
  * Builds header groups for visible columns pinned to the start region.
  *
@@ -469,51 +373,6 @@ export function table_getCenterHeaderGroups<
 }
 
 // footer groups / flat headers / leaf headers
-
-function getRegionHeaders<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  position: 'start' | 'end' | 'center',
-  mode: 0,
-): Array<HeaderGroup<TFeatures, TData>>
-function getRegionHeaders<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  position: 'start' | 'end' | 'center',
-  mode: 1 | 2,
-): HeaderGroup<TFeatures, TData>['headers']
-function getRegionHeaders<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  position: 'start' | 'end' | 'center',
-  mode: 0 | 1 | 2,
-) {
-  if (mode === 2) {
-    return pickRegion(
-      table,
-      position,
-      'FlatHeaders',
-      table_getStartFlatHeaders,
-      table_getEndFlatHeaders,
-      table_getCenterFlatHeaders,
-    ).filter((header) => !header.subHeaders.length)
-  }
-  const groups = pickRegion(
-    table,
-    position,
-    'HeaderGroups',
-    table_getStartHeaderGroups,
-    table_getEndHeaderGroups,
-    table_getCenterHeaderGroups,
-  )
-  return mode ? groups.flatMap((g) => g.headers) : [...groups].reverse()
-}
 
 /**
  * Builds footer groups for the start pinned region.
@@ -674,21 +533,6 @@ export function table_getCenterLeafHeaders<
 
 // leaf columns
 
-function table_getSideLeafColumns<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(table: Table_Internal<TFeatures, TData>, position: 'start' | 'end') {
-  const pinnedIds = table.atoms.columnPinning?.get()?.[position]
-  if (!pinnedIds?.length) return []
-  const leafColumnsById = table.getAllLeafColumnsById()
-  const result: Array<Column<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < pinnedIds.length; i++) {
-    const column = leafColumnsById[pinnedIds[i]!]
-    if (column) result.push(column)
-  }
-  return result
-}
-
 /**
  * Resolves leaf columns pinned to the start region.
  *
@@ -704,7 +548,7 @@ export function table_getStartLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getSideLeafColumns(table, 'start')
+  return table_getRegionLeafColumns(table, 'start')
 }
 
 /**
@@ -722,7 +566,7 @@ export function table_getEndLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getSideLeafColumns(table, 'end')
+  return table_getRegionLeafColumns(table, 'end')
 }
 
 /**
@@ -739,26 +583,7 @@ export function table_getCenterLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const allLeafColumns = table.getAllLeafColumns()
-  const pinnedMap = getPinnedColumnMap(table.atoms.columnPinning?.get())
-  return pinnedMap
-    ? allLeafColumns.filter((c) => !pinnedMap[c.id])
-    : allLeafColumns
-}
-
-function pickRegion<TFeatures extends TableFeatures, TData extends RowData, T>(
-  table: Table_Internal<TFeatures, TData>,
-  position: 'start' | 'end' | 'center',
-  suffix: string,
-  startFn: (t: Table_Internal<TFeatures, TData>) => T,
-  endFn: (t: Table_Internal<TFeatures, TData>) => T,
-  centerFn: (t: Table_Internal<TFeatures, TData>) => T,
-): T {
-  return position === 'start'
-    ? callMemoOrStaticFn(table, 'getStart' + suffix, startFn)
-    : position === 'end'
-      ? callMemoOrStaticFn(table, 'getEnd' + suffix, endFn)
-      : callMemoOrStaticFn(table, 'getCenter' + suffix, centerFn)
+  return table_getRegionLeafColumns(table, 'center')
 }
 
 /**
@@ -781,14 +606,7 @@ export function table_getPinnedLeafColumns<
 ) {
   return !position
     ? table.getAllLeafColumns()
-    : pickRegion(
-        table,
-        position,
-        'LeafColumns',
-        table_getStartLeafColumns,
-        table_getEndLeafColumns,
-        table_getCenterLeafColumns,
-      )
+    : pickRegion(table, position, 'LeafColumns', table_getRegionLeafColumns)
 }
 
 // visible leaf columns
@@ -807,7 +625,7 @@ export function table_getStartVisibleLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getPinnedLeafColumns(table, 'start').filter(getIsColumnVisible)
+  return table_getRegionVisibleLeafColumns(table, 'start')
 }
 
 /**
@@ -824,7 +642,7 @@ export function table_getEndVisibleLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getPinnedLeafColumns(table, 'end').filter(getIsColumnVisible)
+  return table_getRegionVisibleLeafColumns(table, 'end')
 }
 
 /**
@@ -842,7 +660,7 @@ export function table_getCenterVisibleLeafColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getPinnedLeafColumns(table, 'center').filter(getIsColumnVisible)
+  return table_getRegionVisibleLeafColumns(table, 'center')
 }
 
 /**
@@ -869,8 +687,6 @@ export function table_getPinnedVisibleLeafColumns<
         table,
         position,
         'VisibleLeafColumns',
-        table_getStartVisibleLeafColumns,
-        table_getEndVisibleLeafColumns,
-        table_getCenterVisibleLeafColumns,
+        table_getRegionVisibleLeafColumns,
       )
 }

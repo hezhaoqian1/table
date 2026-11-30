@@ -11,34 +11,22 @@ import {
   column_getPinnedIndex,
   column_pin,
   row_getCenterVisibleCells,
-  row_getEndVisibleCells,
-  row_getStartVisibleCells,
-  table_getCenterFlatHeaders,
-  table_getCenterFooterGroups,
-  table_getCenterHeaderGroups,
-  table_getCenterLeafColumns,
-  table_getCenterLeafHeaders,
-  table_getCenterVisibleLeafColumns,
-  table_getEndFlatHeaders,
-  table_getEndFooterGroups,
-  table_getEndHeaderGroups,
-  table_getEndLeafColumns,
-  table_getEndLeafHeaders,
-  table_getEndVisibleLeafColumns,
   table_getIsSomeColumnsPinned,
   table_getPinnedLeafColumns,
   table_getPinnedVisibleLeafColumns,
-  table_getStartFlatHeaders,
-  table_getStartFooterGroups,
-  table_getStartHeaderGroups,
-  table_getStartLeafColumns,
-  table_getStartLeafHeaders,
-  table_getStartVisibleLeafColumns,
   table_resetColumnPinning,
   table_setColumnPinning,
 } from './columnPinningFeature.utils'
+import {
+  getRegionHeaders,
+  row_getPinnedVisibleCells,
+  table_getRegionHeaderGroups,
+  table_getRegionLeafColumns,
+  table_getRegionVisibleLeafColumns,
+} from './columnPinningInternal'
 import { orderByColumnPinning } from './orderByColumnPinning'
 import type { TableFeature, TableFeatures } from '../../types/TableFeatures'
+import type { Cell } from '../../types/Cell'
 import type { Row } from '../../types/Row'
 import type { RowData } from '../../types/type-utils'
 
@@ -64,7 +52,7 @@ function getPinnedCellsCached<
         ? (entry.e ??= [undefined, undefined, undefined, undefined])
         : (entry.s ??= [undefined, undefined, undefined, undefined])
   if (slot[0] && slot[1] === allCells && slot[2] === key && slot[3] === vis) {
-    return slot[0] as ReturnType<typeof row_getStartVisibleCells>
+    return slot[0] as Array<Cell<TFeatures, TData, unknown>>
   }
   slot[1] = allCells
   slot[2] = key
@@ -72,9 +60,7 @@ function getPinnedCellsCached<
   return (slot[0] =
     mode === 2
       ? row_getCenterVisibleCells(row)
-      : mode === 1
-        ? row_getEndVisibleCells(row)
-        : row_getStartVisibleCells(row))
+      : row_getPinnedVisibleCells(row, mode ? 'end' : 'start'))
 }
 
 /**
@@ -126,27 +112,7 @@ export const columnPinningFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
-    const t = table as typeof table & {
-      getStartHeaderGroups: () => unknown
-      getCenterHeaderGroups: () => unknown
-      getEndHeaderGroups: () => unknown
-      getStartLeafColumns: () => unknown
-      getCenterLeafColumns: () => unknown
-      getEndLeafColumns: () => unknown
-    }
-    const startH = () => [t.getStartHeaderGroups()]
-    const centerH = () => [t.getCenterHeaderGroups()]
-    const endH = () => [t.getEndHeaderGroups()]
-    const headerDeps = (getPin: () => unknown) => () => [
-      table.getAllColumns(),
-      getVisibleLeafColumns(table),
-      getPin(),
-      table.atoms.columnOrder?.get(),
-    ]
-    const visLeafDeps = (getLeaf: () => unknown) => () => [
-      getLeaf(),
-      table.atoms.columnVisibility?.get(),
-    ]
+    const t = table as unknown as Record<string, () => unknown>
     assignTableAPIs('columnPinningFeature', table, {
       table_setColumnPinning: {
         fn: (updater) => table_setColumnPinning(table, updater),
@@ -163,101 +129,60 @@ export const columnPinningFeature: TableFeature = {
         fn: (items, getColumnId, getItemsByColumnId) =>
           orderByColumnPinning(table, items, getColumnId, getItemsByColumnId),
       },
-      // header groups
-      table_getStartHeaderGroups: {
-        fn: () => table_getStartHeaderGroups(table),
-        memoDeps: headerDeps(() => table.atoms.columnPinning?.get()?.start),
-      },
-      table_getCenterHeaderGroups: {
-        fn: () => table_getCenterHeaderGroups(table),
-        memoDeps: headerDeps(() => table.atoms.columnPinning?.get()),
-      },
-      table_getEndHeaderGroups: {
-        fn: () => table_getEndHeaderGroups(table),
-        memoDeps: headerDeps(() => table.atoms.columnPinning?.get()?.end),
-      },
-      // footer groups
-      table_getStartFooterGroups: {
-        fn: () => table_getStartFooterGroups(table),
-        memoDeps: startH,
-      },
-      table_getCenterFooterGroups: {
-        fn: () => table_getCenterFooterGroups(table),
-        memoDeps: centerH,
-      },
-      table_getEndFooterGroups: {
-        fn: () => table_getEndFooterGroups(table),
-        memoDeps: endH,
-      },
-      // flat headers
-      table_getStartFlatHeaders: {
-        fn: () => table_getStartFlatHeaders(table),
-        memoDeps: startH,
-      },
-      table_getEndFlatHeaders: {
-        fn: () => table_getEndFlatHeaders(table),
-        memoDeps: endH,
-      },
-      table_getCenterFlatHeaders: {
-        fn: () => table_getCenterFlatHeaders(table),
-        memoDeps: centerH,
-      },
-      // leaf headers
-      table_getStartLeafHeaders: {
-        fn: () => table_getStartLeafHeaders(table),
-        memoDeps: startH,
-      },
-      table_getEndLeafHeaders: {
-        fn: () => table_getEndLeafHeaders(table),
-        memoDeps: endH,
-      },
-      table_getCenterLeafHeaders: {
-        fn: () => table_getCenterLeafHeaders(table),
-        memoDeps: centerH,
-      },
-      // leaf columns
-      table_getStartLeafColumns: {
-        fn: () => table_getStartLeafColumns(table),
-        memoDeps: () => [
-          table.getAllLeafColumnsById(),
-          table.atoms.columnPinning?.get()?.start,
-        ],
-      },
-      table_getEndLeafColumns: {
-        fn: () => table_getEndLeafColumns(table),
-        memoDeps: () => [
-          table.getAllLeafColumnsById(),
-          table.atoms.columnPinning?.get()?.end,
-        ],
-      },
-      table_getCenterLeafColumns: {
-        fn: () => table_getCenterLeafColumns(table),
-        memoDeps: () => [
-          table.getAllLeafColumns(),
-          table.atoms.columnPinning?.get(),
-        ],
-      },
       table_getPinnedLeafColumns: {
         fn: (position) => table_getPinnedLeafColumns(table, position),
         // must not memo here as it's just a shortcut function
-      },
-      // visible leaf columns
-      table_getStartVisibleLeafColumns: {
-        fn: () => table_getStartVisibleLeafColumns(table),
-        memoDeps: visLeafDeps(() => t.getStartLeafColumns()),
-      },
-      table_getCenterVisibleLeafColumns: {
-        fn: () => table_getCenterVisibleLeafColumns(table),
-        memoDeps: visLeafDeps(() => t.getCenterLeafColumns()),
-      },
-      table_getEndVisibleLeafColumns: {
-        fn: () => table_getEndVisibleLeafColumns(table),
-        memoDeps: visLeafDeps(() => t.getEndLeafColumns()),
       },
       table_getPinnedVisibleLeafColumns: {
         fn: (position) => table_getPinnedVisibleLeafColumns(table, position),
         // must not memo here as it's just a shortcut function
       },
     })
+    for (const pos of ['start', 'center', 'end'] as const) {
+      const P = pos[0]!.toUpperCase() + pos.slice(1)
+      const isCenter = pos === 'center'
+      const getPin = () =>
+        isCenter
+          ? table.atoms.columnPinning?.get()
+          : table.atoms.columnPinning?.get()?.[pos]
+      const hDeps = () => [t[`get${P}HeaderGroups`]!()]
+      assignTableAPIs('columnPinningFeature', table, {
+        [`table_get${P}HeaderGroups`]: {
+          fn: () => table_getRegionHeaderGroups(table, pos),
+          memoDeps: () => [
+            table.getAllColumns(),
+            getVisibleLeafColumns(table),
+            getPin(),
+            table.atoms.columnOrder?.get(),
+          ],
+        },
+        [`table_get${P}FooterGroups`]: {
+          fn: () => getRegionHeaders(table, pos, 0),
+          memoDeps: hDeps,
+        },
+        [`table_get${P}FlatHeaders`]: {
+          fn: () => getRegionHeaders(table, pos, 1),
+          memoDeps: hDeps,
+        },
+        [`table_get${P}LeafHeaders`]: {
+          fn: () => getRegionHeaders(table, pos, 2),
+          memoDeps: hDeps,
+        },
+        [`table_get${P}LeafColumns`]: {
+          fn: () => table_getRegionLeafColumns(table, pos),
+          memoDeps: () => [
+            isCenter ? table.getAllLeafColumns() : table.getAllLeafColumnsById(),
+            getPin(),
+          ],
+        },
+        [`table_get${P}VisibleLeafColumns`]: {
+          fn: () => table_getRegionVisibleLeafColumns(table, pos),
+          memoDeps: () => [
+            t[`get${P}LeafColumns`]!(),
+            table.atoms.columnVisibility?.get(),
+          ],
+        },
+      })
+    }
   },
 }
