@@ -76,29 +76,16 @@ export function column_getIsResizing<
   )
 }
 
-function computeResizeDelta(
-  clientXPos: number,
-  startOffset: number,
-  startSize: number,
-  isRtl: boolean,
-): [number, number] {
-  const deltaOffset = (clientXPos - startOffset) * (isRtl ? -1 : 1)
-  return [
-    deltaOffset,
-    Math.max(startSize > 0 ? deltaOffset / startSize : 0, -0.999999),
-  ]
-}
-
-function computeColumnSizing(
+function applyColumnSizing(
+  target: ColumnSizingState,
   columnSizingStart: ReadonlyArray<[string, number]>,
   deltaOffset: number,
   deltaPercentage: number,
 ): ColumnSizingState {
-  const next: ColumnSizingState = makeObjectMap()
   for (let i = 0; i < columnSizingStart.length; i++) {
     const entry = columnSizingStart[i]!
     const headerSize = entry[1]
-    next[entry[0]] =
+    target[entry[0]] =
       Math.round(
         Math.max(
           headerSize > 0
@@ -108,7 +95,7 @@ function computeColumnSizing(
         ) * 100,
       ) / 100
   }
-  return next
+  return target
 }
 
 /**
@@ -163,25 +150,25 @@ export function header_getResizeHandler<
 
       // one notification flush per tick instead of two
       table._reactivity.batch(() => {
-        let committedSizing: ColumnSizingState | undefined
+        let committedStart: ReadonlyArray<[string, number]> | undefined
+        let committedDeltaOffset = 0
+        let committedDeltaPercentage = 0
         let isSync = true
 
         table_setColumnResizing(table, (old) => {
-          const [deltaOffset, deltaPercentage] = computeResizeDelta(
-            clientXPos,
-            old.startOffset ?? 0,
-            old.startSize ?? 0,
-            isRtl,
+          const deltaOffset =
+            (clientXPos - (old.startOffset ?? 0)) * (isRtl ? -1 : 1)
+          const oldStartSize = old.startSize ?? 0
+          const deltaPercentage = Math.max(
+            oldStartSize > 0 ? deltaOffset / oldStartSize : 0,
+            -0.999999,
           )
 
-          // new sizes are only read at commit and are recomputed from
-          // absolute positions each time, so skip them on onEnd-mode moves
+          // Capture the delta primitives without allocating an intermediate map
           if (isCommit && isSync) {
-            committedSizing = computeColumnSizing(
-              old.columnSizingStart,
-              deltaOffset,
-              deltaPercentage,
-            )
+            committedStart = old.columnSizingStart
+            committedDeltaOffset = deltaOffset
+            committedDeltaPercentage = deltaPercentage
           }
 
           return {
@@ -194,25 +181,27 @@ export function header_getResizeHandler<
 
         if (isCommit) {
           table_setColumnSizing(table, (old) => {
-            let nextSizing = committedSizing
-            if (!nextSizing) {
+            let start = committedStart
+            let dOff = committedDeltaOffset
+            let dPct = committedDeltaPercentage
+            if (!start) {
               const currentResizing = table.atoms.columnResizing?.get()
               const activeStart = currentResizing?.columnSizingStart.length
                 ? currentResizing
                 : undefined
-              const [deltaOffset, deltaPercentage] = computeResizeDelta(
-                clientXPos,
-                activeStart?.startOffset ?? clientX,
-                activeStart?.startSize ?? startSize,
-                isRtl,
-              )
-              nextSizing = computeColumnSizing(
-                activeStart?.columnSizingStart ?? columnSizingStart,
-                deltaOffset,
-                deltaPercentage,
-              )
+              start = activeStart?.columnSizingStart ?? columnSizingStart
+              dOff =
+                (clientXPos - (activeStart?.startOffset ?? clientX)) *
+                (isRtl ? -1 : 1)
+              const baseSize = activeStart?.startSize ?? startSize
+              dPct = Math.max(baseSize > 0 ? dOff / baseSize : 0, -0.999999)
             }
-            return Object.assign(makeObjectMap<number>(), old, nextSizing)
+            return applyColumnSizing(
+              Object.assign(makeObjectMap<number>(), old),
+              start,
+              dOff,
+              dPct,
+            )
           })
         }
       })

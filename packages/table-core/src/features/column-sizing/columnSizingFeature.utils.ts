@@ -94,7 +94,7 @@ function buildColumnOffsets<
   let start = 0
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!
-    const size = callMemoOrStaticFn(column, 'getSize', column_getSize)
+    const size = column_getSize(column)
     sizes[i] = size
     starts[column.id] = start
     start += size
@@ -126,27 +126,29 @@ export function table_getColumnOffsets<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): ColumnOffsetsByPosition {
+  const all = buildColumnOffsets(
+    getPinnedVisibleLeafColumns(table) as Array<
+      Column_Internal<TFeatures, TData, unknown>
+    >,
+  )
+  const startCols = getPinnedVisibleLeafColumns(table, 'start') as Array<
+    Column_Internal<TFeatures, TData, unknown>
+  >
+  const endCols = getPinnedVisibleLeafColumns(table, 'end') as Array<
+    Column_Internal<TFeatures, TData, unknown>
+  >
+  const hasPinned = startCols.length > 0 || endCols.length > 0
   return {
-    all: buildColumnOffsets(
-      getPinnedVisibleLeafColumns(table) as Array<
-        Column_Internal<TFeatures, TData, unknown>
-      >,
-    ),
-    center: buildColumnOffsets(
-      getPinnedVisibleLeafColumns(table, 'center') as Array<
-        Column_Internal<TFeatures, TData, unknown>
-      >,
-    ),
-    start: buildColumnOffsets(
-      getPinnedVisibleLeafColumns(table, 'start') as Array<
-        Column_Internal<TFeatures, TData, unknown>
-      >,
-    ),
-    end: buildColumnOffsets(
-      getPinnedVisibleLeafColumns(table, 'end') as Array<
-        Column_Internal<TFeatures, TData, unknown>
-      >,
-    ),
+    all,
+    center: hasPinned
+      ? buildColumnOffsets(
+          getPinnedVisibleLeafColumns(table, 'center') as Array<
+            Column_Internal<TFeatures, TData, unknown>
+          >,
+        )
+      : all,
+    start: buildColumnOffsets(startCols),
+    end: buildColumnOffsets(endCols),
   }
 }
 
@@ -271,7 +273,7 @@ export function header_getStart<
     if (prevSiblingHeader) {
       return (
         callMemoOrStaticFn(prevSiblingHeader, 'getStart', header_getStart) +
-        callMemoOrStaticFn(prevSiblingHeader, 'getSize', header_getSize)
+        header_getSize(prevSiblingHeader)
       )
     }
   }
@@ -336,10 +338,8 @@ function sumColumnSizes<TFeatures extends TableFeatures, TData extends RowData>(
 ): number {
   let sum = 0
   for (let i = 0; i < columns.length; i++) {
-    sum += callMemoOrStaticFn(
+    sum += column_getSize(
       columns[i] as Column_Internal<TFeatures, TData, unknown>,
-      'getSize',
-      column_getSize,
     )
   }
   return sum

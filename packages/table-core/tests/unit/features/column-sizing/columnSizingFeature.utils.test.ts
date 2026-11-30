@@ -488,6 +488,30 @@ describe('column_getSize', () => {
 
     expect(column_getSize(table.getColumn('a')!)).toBe(300)
   })
+
+  it('reflects defaultColumn.size updates immediately via column.getSize() and header.getSize()', () => {
+    const columns: Array<ColumnDef<typeof features, Item, any>> = [
+      { id: 'a', accessorKey: 'a' },
+      { id: 'b', accessorKey: 'b' },
+    ]
+    const table = constructTable({
+      features,
+      columns,
+      data,
+      defaultColumn: { size: 120 },
+    })
+
+    expect(table.getColumn('a')!.getSize()).toBe(120)
+    expect(table.getHeaderGroups()[0]!.headers[0]!.getSize()).toBe(120)
+
+    table.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { size: 220 },
+    }))
+    expect(table.getColumn('a')!.getSize()).toBe(220)
+    expect(table.getHeaderGroups()[0]!.headers[0]!.getSize()).toBe(220)
+    expect(table.getColumn('b')!.getStart()).toBe(220)
+  })
 })
 
 describe('column_resetSize', () => {
