@@ -1,4 +1,4 @@
-import { callMemoOrStaticFn, tableMemo } from '../../utils'
+import { tableMemo } from '../../utils'
 import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
   getPlainAccessorKey,
@@ -6,10 +6,7 @@ import {
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
-import {
-  column_getFacetedRowModel,
-  table_getGlobalFacetedRowModel,
-} from './columnFacetingFeature.utils'
+import { getFacetedMemoDeps } from './facetedMemoDeps'
 import type { Row } from '../../types/Row'
 import type { Table, Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -33,34 +30,7 @@ export function createFacetedUniqueValues<
       feature: 'columnFacetingFeature',
       table,
       fnName: 'table.getFacetedUniqueValues',
-      memoDeps: () => {
-        const isGlobal = columnId === '__global__'
-        const column = isGlobal ? undefined : table.getColumn(columnId)
-        const flatRows = isGlobal
-          ? callMemoOrStaticFn(
-              table,
-              'getGlobalFacetedRowModel',
-              table_getGlobalFacetedRowModel,
-            ).flatRows
-          : column
-            ? callMemoOrStaticFn(
-                column,
-                'getFacetedRowModel',
-                column_getFacetedRowModel,
-                table,
-              ).flatRows
-            : table.getPreFilteredRowModel().flatRows
-
-        return [
-          flatRows,
-          table.options.columns,
-          table.options.defaultColumn,
-          isGlobal ? table.options.enableGlobalFilter : undefined,
-          isGlobal ? table.options.enableFilters : undefined,
-          isGlobal ? table.options.getColumnCanGlobalFilter : undefined,
-          isGlobal ? table.getAllLeafColumns() : undefined,
-        ]
-      },
+      memoDeps: () => getFacetedMemoDeps(table, columnId),
       fn: (flatRows) => _createFacetedUniqueValues(table, columnId, flatRows),
     })
   }

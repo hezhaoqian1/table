@@ -345,7 +345,7 @@ export function column_getNextSortingOrder<
   if (
     isSorted !== firstSortDirection &&
     (column.table.options.enableSortingRemoval ?? true) && // If enableSortRemove, enable in general
-    (multi ? (column.table.options.enableMultiRemove ?? true) : true) // If multi, don't allow if enableMultiRemove))
+    (!multi || (column.table.options.enableMultiRemove ?? true)) // If multi, don't allow if enableMultiRemove))
   ) {
     return false
   }
@@ -457,9 +457,7 @@ export function column_clearSorting<
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
   // clear sorting for just 1 column
-  table_setSorting(column.table, (old) =>
-    old.length ? old.filter((d) => d.id !== column.id) : [],
-  )
+  table_setSorting(column.table, (old) => old.filter((d) => d.id !== column.id))
 }
 
 /**
@@ -486,9 +484,8 @@ export function column_getToggleSortingHandler<
       column,
 
       undefined,
-      column_getCanMultiSort(column)
-        ? column.table.options.isMultiSortEvent?.(e)
-        : false,
+      column_getCanMultiSort(column) &&
+        column.table.options.isMultiSortEvent?.(e),
     )
   }
 }

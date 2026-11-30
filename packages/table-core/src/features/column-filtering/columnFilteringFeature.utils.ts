@@ -79,7 +79,7 @@ export function column_getAutoFilterFn<
           ? 'arrIncludes'
           : Object.prototype.toString.call(value) === '[object Date]'
             ? 'inDateRange'
-            : t === 'boolean' || (value !== null && t === 'object')
+            : t === 'boolean' || t === 'object'
               ? 'equals'
               : 'weakEquals'
 
@@ -131,7 +131,7 @@ export function column_getFilterFn<
     )
   }
 
-  return filterFn ?? undefined
+  return filterFn
 }
 
 /**
@@ -239,10 +239,7 @@ export function column_setFilterValue<
     const filterFn = column_getFilterFn(column)
     const previousFilter = old.find((d) => d.id === column.id)
 
-    const newFilter = functionalUpdate(
-      value,
-      previousFilter ? previousFilter.value : undefined,
-    )
+    const newFilter = functionalUpdate(value, previousFilter?.value)
 
     if (shouldAutoRemoveFilter(filterFn, newFilter, column)) {
       return old.filter((d) => d.id !== column.id)
