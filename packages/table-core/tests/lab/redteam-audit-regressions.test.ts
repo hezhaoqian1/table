@@ -4106,4 +4106,77 @@ describe('red-team audit regressions', () => {
       tableNull.getGroupedRowModel().rows.map((r) => r.getValue('v')),
     ).toEqual([0, 7])
   })
+
+  it('45. direct-scatter final radix pass and 2-pass uncached bijection dict sort preserve exact asc/desc and tie stability', () => {
+    // Force allPlain = false -> canCacheRadix = false (still flatState === 0 in tryFastFlatSort)
+    // by populating _valuesCache on a non-overridden value on row 0
+    const rows = [
+      { id: 'r0', dept: 'Sales 2', tag: 'item01', score: 300, salary: 120000 },
+      { id: 'r1', dept: 'Engineering 10', tag: 'Item1', score: 100, salary: 45000 },
+      { id: 'r2', dept: 'Engineering 2', tag: 'item1', score: 200, salary: 250000 },
+      { id: 'r3', dept: 'Sales 2', tag: 'item01', score: 100, salary: 45000 },
+      { id: 'r4', dept: 'Engineering 2', tag: 'Item01', score: 300, salary: 120000 },
+      { id: 'r5', dept: 'Finance', tag: 'item2', score: 200, salary: 80000 },
+    ]
+    const tUncached = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { accessorKey: 'dept', id: 'dept', sortFn: 'alphanumeric' },
+        { accessorKey: 'tag', id: 'tag', sortFn: 'alphanumeric' },
+        { accessorKey: 'score', id: 'score', sortFn: 'basic' },
+        { accessorKey: 'salary', id: 'salary', sortFn: 'basic' },
+      ],
+    })
+    // Trigger _valuesCache on row 0 so allPlain = false -> canCacheRadix = false
+    tUncached.getCoreRowModel().rows[0]!.getValue('dept')
+    tUncached.getCoreRowModel().rows[0]!.getValue('tag')
+
+    // 1) 2-pass bijection dict sort (single-col asc & desc, exact tie stability)
+    tUncached.setSorting([{ id: 'dept', desc: false }])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r2', 'r4', 'r1', 'r5', 'r0', 'r3'],
+    )
+    tUncached.setSorting([{ id: 'dept', desc: true }])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r0', 'r3', 'r5', 'r1', 'r2', 'r4'],
+    )
+
+    // 2) 2-pass bijection dict sort WITH secondary sort (src != undefined)
+    tUncached.setSorting([
+      { id: 'dept', desc: false },
+      { id: 'score', desc: false },
+    ])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r2', 'r4', 'r1', 'r5', 'r3', 'r0'],
+    )
+    tUncached.setSorting([
+      { id: 'dept', desc: true },
+      { id: 'score', desc: true },
+    ])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r0', 'r3', 'r5', 'r1', 'r4', 'r2'],
+    )
+
+    // 3) Equivalent-rank distinct raw strings ('item01', 'Item1', 'item1', 'Item01')
+    //    must bail out of bijection shortcut (r < k - 1) and stay strictly stable
+    tUncached.setSorting([{ id: 'tag', desc: false }])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r0', 'r1', 'r2', 'r3', 'r4', 'r5'],
+    )
+    tUncached.setSorting([{ id: 'tag', desc: true }])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r5', 'r0', 'r1', 'r2', 'r3', 'r4'],
+    )
+
+    // 4) Direct-scatter 1-pass (score) and 2-pass (salary) asc/desc stability
+    tUncached.setSorting([{ id: 'salary', desc: false }])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r1', 'r3', 'r5', 'r0', 'r4', 'r2'],
+    )
+    tUncached.setSorting([{ id: 'salary', desc: true }])
+    expect(tUncached.getSortedRowModel().rows.map((r) => r.original.id)).toEqual(
+      ['r2', 'r0', 'r4', 'r5', 'r1', 'r3'],
+    )
+  })
 })

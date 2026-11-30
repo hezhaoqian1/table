@@ -188,6 +188,7 @@ function tryFastFlatSort<
               )
         if (i === 0 && !dict && !isDate && typeof raw === 'string') {
           dict = makeObjectMap()
+          counts.fill(0)
         }
         if (dict) {
           if (typeof raw !== 'string') return undefined
@@ -205,6 +206,7 @@ function tryFastFlatSort<
             unique.push(col[7] ? raw.toLowerCase() : raw)
           }
           keys[i] = id
+          counts[id]!++
         } else {
           if (bk < 3) return undefined
           let u: number
@@ -327,6 +329,26 @@ function tryFastFlatSort<
           }
           maxU = ((r << numBits) | numMask) >>> 0
         } else {
+          if (!splitMode && s === 0 && !canCacheRadix && r > 0 && r === k - 1) {
+            let sum = 0
+            for (let i = dir > 0 ? 0 : k - 1; (i >>> 0) < k; i += dir) {
+              const id = order[i]!
+              rank[id] = sum
+              sum += counts[id]!
+            }
+            const out = new Array<Row<TFeatures, TData>>(len)
+            if (src) {
+              for (let i = 0; i < len; i++) {
+                const idx = src[i]!
+                out[rank[keys[idx]!]!++] = rows[idx]!
+              }
+            } else {
+              for (let i = 0; i < len; i++) {
+                out[rank[keys[i]!]!++] = rows[i]!
+              }
+            }
+            return out
+          }
           maxU = r
           if (r > 0) {
             for (let i = 0; i < len; i++) keys[i] = rank[keys[i]!]!
@@ -356,18 +378,34 @@ function tryFastFlatSort<
       for (let shift = 0; shift < 32; shift += 11) {
         const hiS = hiB >>> shift
         const bEnd = hiS < 2048 ? hiS + 1 : 2048
+        const done =
+          shift === 22 || loB >>> (shift + 11) === hiB >>> (shift + 11)
         counts.fill(0, 0, bEnd)
         for (let i = 0; i < len; i++) {
           counts[(arr[i]! >>> shift) & 2047]!++
         }
         if (counts[(arr[0]! >>> shift) & 2047] !== len) {
-          dst ??= new Uint32Array(len)
           let sum = 0
           for (let i = dir > 0 ? 0 : bEnd - 1; (i >>> 0) < bEnd; i += dir) {
             const c = counts[i]!
             counts[i] = sum
             sum += c
           }
+          if (s === 0 && p === 1 && done) {
+            const out = new Array<Row<TFeatures, TData>>(len)
+            if (src) {
+              for (let i = 0; i < len; i++) {
+                const idx = src[i]!
+                out[counts[(arr[idx]! >>> shift) & 2047]!++] = rows[idx]!
+              }
+            } else {
+              for (let i = 0; i < len; i++) {
+                out[counts[(arr[i]! >>> shift) & 2047]!++] = rows[i]!
+              }
+            }
+            return out
+          }
+          dst ??= new Uint32Array(len)
           for (let i = 0; i < len; i++) {
             const idx = src ? src[i]! : i
             dst[counts[(arr[idx]! >>> shift) & 2047]!++] = idx
@@ -376,7 +414,7 @@ function tryFastFlatSort<
           src = dst
           dst = tmp
         }
-        if (shift === 22 || loB >>> (shift + 11) === hiB >>> (shift + 11)) break
+        if (done) break
       }
     }
   }
