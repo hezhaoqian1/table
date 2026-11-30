@@ -145,6 +145,16 @@ export const columnPinningFeature: TableFeature = {
     const startH = () => [t.getStartHeaderGroups()]
     const centerH = () => [t.getCenterHeaderGroups()]
     const endH = () => [t.getEndHeaderGroups()]
+    const headerDeps = (getPin: () => unknown) => () => [
+      table.getAllColumns(),
+      getVisibleLeafColumns(table),
+      getPin(),
+      table.atoms.columnOrder?.get(),
+    ]
+    const visLeafDeps = (getLeaf: () => unknown) => () => [
+      getLeaf(),
+      table.atoms.columnVisibility?.get(),
+    ]
     assignTableAPIs('columnPinningFeature', table, {
       table_setColumnPinning: {
         fn: (updater) => table_setColumnPinning(table, updater),
@@ -164,30 +174,15 @@ export const columnPinningFeature: TableFeature = {
       // header groups
       table_getStartHeaderGroups: {
         fn: () => table_getStartHeaderGroups(table),
-        memoDeps: () => [
-          table.getAllColumns(),
-          getVisibleLeafColumns(table),
-          table.atoms.columnPinning?.get()?.start,
-          table.atoms.columnOrder?.get(),
-        ],
+        memoDeps: headerDeps(() => table.atoms.columnPinning?.get()?.start),
       },
       table_getCenterHeaderGroups: {
         fn: () => table_getCenterHeaderGroups(table),
-        memoDeps: () => [
-          table.getAllColumns(),
-          getVisibleLeafColumns(table),
-          table.atoms.columnPinning?.get(),
-          table.atoms.columnOrder?.get(),
-        ],
+        memoDeps: headerDeps(() => table.atoms.columnPinning?.get()),
       },
       table_getEndHeaderGroups: {
         fn: () => table_getEndHeaderGroups(table),
-        memoDeps: () => [
-          table.getAllColumns(),
-          getVisibleLeafColumns(table),
-          table.atoms.columnPinning?.get()?.end,
-          table.atoms.columnOrder?.get(),
-        ],
+        memoDeps: headerDeps(() => table.atoms.columnPinning?.get()?.end),
       },
       // footer groups
       table_getStartFooterGroups: {
@@ -257,24 +252,15 @@ export const columnPinningFeature: TableFeature = {
       // visible leaf columns
       table_getStartVisibleLeafColumns: {
         fn: () => table_getStartVisibleLeafColumns(table),
-        memoDeps: () => [
-          t.getStartLeafColumns(),
-          table.atoms.columnVisibility?.get(),
-        ],
+        memoDeps: visLeafDeps(() => t.getStartLeafColumns()),
       },
       table_getCenterVisibleLeafColumns: {
         fn: () => table_getCenterVisibleLeafColumns(table),
-        memoDeps: () => [
-          t.getCenterLeafColumns(),
-          table.atoms.columnVisibility?.get(),
-        ],
+        memoDeps: visLeafDeps(() => t.getCenterLeafColumns()),
       },
       table_getEndVisibleLeafColumns: {
         fn: () => table_getEndVisibleLeafColumns(table),
-        memoDeps: () => [
-          t.getEndLeafColumns(),
-          table.atoms.columnVisibility?.get(),
-        ],
+        memoDeps: visLeafDeps(() => t.getEndLeafColumns()),
       },
       table_getPinnedVisibleLeafColumns: {
         fn: (position) => table_getPinnedVisibleLeafColumns(table, position),

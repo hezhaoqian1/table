@@ -24,24 +24,19 @@ import type {
 
 type SubRowSelectedState = boolean | 'some' | 'all'
 
-/** Module-private sub-row selection cache tuple: `[rowSelection, enableRowSelection, isNullProto, map]`. */
+/** Module-private sub-row selection cache tuple: `[rowSelection, enableRowSelection, map]`. */
 type SubRowSelectionCacheEntry = readonly [
   RowSelectionState,
   unknown,
-  boolean,
   WeakMap<object, SubRowSelectedState> | null,
 ]
 
-/** Module-private selection snapshot: `r` rowModel, `f` isFlat, `d` excludedIds. */
-interface AllSelectedRowModelEntry {
-  readonly r: RowModel<any, any>
-  readonly f: boolean
-  readonly d?: ReadonlySet<string>
-}
-
-function isNullProto(obj: object): boolean {
-  return Object.getPrototypeOf(obj) === null
-}
+/** Module-private selection snapshot tuple: `[rowModel, isFlat, excludedIds?]`. */
+type AllSelectedRowModelEntry = readonly [
+  RowModel<any, any>,
+  boolean,
+  ReadonlySet<string> | undefined,
+]
 
 function cloneMap(src: RowSelectionState): RowSelectionState {
   return Object.assign(makeObjectMap<true>(), src)
@@ -65,12 +60,8 @@ function evalRowOption<TFeatures extends TableFeatures, TData extends RowData>(
   return isFunction(opt) ? opt(row) : (opt ?? true)
 }
 
-function isIdSelected(
-  rowSelection: RowSelectionState,
-  id: string,
-  isNullProto: boolean,
-): boolean {
-  return Boolean(rowSelection[id] && (isNullProto || hasOwn(rowSelection, id)))
+function isIdSelected(rowSelection: RowSelectionState, id: string): boolean {
+  return Boolean(rowSelection[id] && hasOwn(rowSelection, id))
 }
 
 function getSelectionSubRows<
@@ -270,7 +261,7 @@ export function table_toggleAllRowsSelected<
     }
 
     const preGroupedRowModel = table.getPreGroupedRowModel()
-    const isSameAll = oldAllEntry?.r === preGroupedRowModel
+    const isSameAll = oldAllEntry?.[0] === preGroupedRowModel
 
     if (!resolvedValue) {
       if (isAlwaysTrue(enableRowSelection) && isSameAll) {
@@ -319,10 +310,11 @@ export function table_toggleAllRowsSelected<
         }
       }
       if (len > 0 && !extraKeys) {
-        allSelectedRowModelMap.set(rowSelection, {
-          r: preGroupedRowModel,
-          f: isFlat,
-        })
+        allSelectedRowModelMap.set(rowSelection, [
+          preGroupedRowModel,
+          isFlat,
+          undefined,
+        ])
       }
       return rowSelection
     }
@@ -452,14 +444,13 @@ function isAllModelRowsSelected<
     isAlwaysTrue(enableRowSelection) &&
     isAlwaysTrue(enableSubRowSelection) &&
     allEntry &&
-    allEntry.r === rowModel
+    allEntry[0] === rowModel
   ) {
-    return !allEntry.d
+    return !allEntry[2]
   }
 
   // The cheap map lookup runs first so already-selected rows skip the
   // capability checks entirely
-  const nullProto = isNullProto(rowSelection)
   const subtreeCache = isFunction(enableSubRowSelection)
     ? new Map<string, boolean>()
     : undefined
@@ -467,7 +458,7 @@ function isAllModelRowsSelected<
 
   for (let i = 0; i < flatRows.length; i++) {
     const row = flatRows[i]!
-    const isSelected = isIdSelected(rowSelection, row.id, nullProto)
+    const isSelected = isIdSelected(rowSelection, row.id)
     if (isSelected && (!isPage || saw)) {
       saw = true
       continue
@@ -636,7 +627,6 @@ export function table_getIsSomePageRowsSelected<
   const paginationRows = enableRowSelectionFn
     ? paginatedRowModel.flatRows
     : paginatedRowModel.rows
-  const nullProto = rowSelection !== undefined && isNullProto(rowSelection)
 
   for (let i = 0; i < paginationRows.length; i++) {
     const row = paginationRows[i]!
@@ -645,7 +635,7 @@ export function table_getIsSomePageRowsSelected<
     }
     if (
       rowSelection &&
-      (isIdSelected(rowSelection, row.id, nullProto) || isSubRowSelected(row))
+      (isIdSelected(rowSelection, row.id) || isSubRowSelected(row))
     ) {
       return true
     }
@@ -721,24 +711,24 @@ export function row_toggleSelected<
 
     const oldEntry = allSelectedRowModelMap.get(old)
     if (
-      oldEntry?.f &&
+      oldEntry?.[1] &&
       canMultiSelect &&
       row.parentId === undefined &&
       !getGroupedRowRawRows(row) &&
       !row.subRows.length &&
-      (!resolvedValue || (oldEntry.d?.has(row.id) && row_getCanSelect(row)))
+      (!resolvedValue || (oldEntry[2]?.has(row.id) && row_getCanSelect(row)))
     ) {
-      const nextD = new Set(oldEntry.d)
+      const nextD = new Set(oldEntry[2])
       if (resolvedValue) nextD.delete(row.id)
       else if (old[row.id]) nextD.add(row.id)
-      const rowSelection = buildSelectedMap(oldEntry.r.rows)
+      const rowSelection = buildSelectedMap(oldEntry[0].rows)
       for (const id of nextD) delete rowSelection[id]
-      if (oldEntry.r.rows.some((r) => rowSelection[r.id])) {
-        allSelectedRowModelMap.set(rowSelection, {
-          r: oldEntry.r,
-          f: true,
-          d: nextD.size ? nextD : undefined,
-        })
+      if (oldEntry[0].rows.some((r) => rowSelection[r.id])) {
+        allSelectedRowModelMap.set(rowSelection, [
+          oldEntry[0],
+          true,
+          nextD.size ? nextD : undefined,
+        ])
       }
       return rowSelection
     }
@@ -1089,14 +1079,13 @@ function selectRowsRecursively<
 >(
   rows: Array<Row<TFeatures, TData>>,
   rowSelection: RowSelectionState,
-  isNullProto: boolean,
   selectedFlatRows: Array<Row<TFeatures, TData>>,
   startIndex = 0,
   result: Array<Row<TFeatures, TData>> = [],
 ): Array<Row<TFeatures, TData>> {
   for (let i = startIndex; i < rows.length; i++) {
     const row = rows[i]!
-    const isSelected = isIdSelected(rowSelection, row.id, isNullProto)
+    const isSelected = isIdSelected(rowSelection, row.id)
     const flatIdx = selectedFlatRows.length
 
     if (isSelected) {
@@ -1109,7 +1098,6 @@ function selectRowsRecursively<
       const newSubRows = selectRowsRecursively(
         row.subRows,
         rowSelection,
-        isNullProto,
         selectedFlatRows,
       )
 
@@ -1167,13 +1155,12 @@ export function selectRowsFn<
   }
 
   const allEntry = allSelectedRowModelMap.get(rowSelection)
-  if (allEntry && allEntry.r === rowModel && allEntry.f && !allEntry.d) {
+  if (allEntry && allEntry[0] === rowModel && allEntry[1] && !allEntry[2]) {
     return makeFlatModel(rowModel.rows.slice(), () => rowModel.rowsById)
   }
 
   const rows = rowModel.rows
   const len = rows.length
-  const nullProto = isNullProto(rowSelection)
   const selectedRows: Array<Row<TFeatures, TData>> = []
 
   for (let i = 0; i < len; i++) {
@@ -1183,7 +1170,6 @@ export function selectRowsFn<
       selectRowsRecursively(
         rows,
         rowSelection,
-        nullProto,
         selectedFlatRows,
         i,
         selectedRows,
@@ -1194,7 +1180,7 @@ export function selectRowsFn<
         selectedFlatRows,
       )
     }
-    if (isIdSelected(rowSelection, row.id, nullProto)) {
+    if (isIdSelected(rowSelection, row.id)) {
       selectedRows.push(row)
     }
   }
@@ -1214,7 +1200,7 @@ export function isRowSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, rowSelection: RowSelectionState): boolean {
-  return !!(rowSelection[row.id] && hasOwn(rowSelection, row.id))
+  return isIdSelected(rowSelection, row.id)
 }
 
 function isSubRowSelectedImpl<
@@ -1223,7 +1209,6 @@ function isSubRowSelectedImpl<
 >(
   row: Row<TFeatures, TData>,
   rowSelection: RowSelectionState,
-  isNullProto: boolean,
   enableRowSelectionFn: ((row: Row<TFeatures, TData>) => boolean) | undefined,
   statusMap: WeakMap<object, SubRowSelectedState>,
 ): SubRowSelectedState {
@@ -1248,7 +1233,7 @@ function isSubRowSelectedImpl<
 
     if (!enableRowSelectionFn || enableRowSelectionFn(subRow)) {
       someSelectable = true
-      if (isIdSelected(rowSelection, subRow.id, isNullProto)) {
+      if (isIdSelected(rowSelection, subRow.id)) {
         someSelected = true
       } else {
         allChildrenSelected = false
@@ -1260,7 +1245,6 @@ function isSubRowSelectedImpl<
       const subRowChildrenSelected = isSubRowSelectedImpl(
         subRow,
         rowSelection,
-        isNullProto,
         enableRowSelectionFn,
         statusMap,
       )
@@ -1312,20 +1296,18 @@ export function isSubRowSelected<
     entry = [
       rowSelection,
       enableRowSelection,
-      isNullProto(rowSelection),
       hasSelectedRow(rowSelection)
         ? new WeakMap<object, SubRowSelectedState>()
         : null,
     ]
     subRowSelectionCache.set(table, entry)
   }
-  if (!entry[3]) return false
+  if (!entry[2]) return false
 
   return isSubRowSelectedImpl(
     row,
     rowSelection,
-    entry[2],
     enableRowSelectionFn,
-    entry[3],
+    entry[2],
   )
 }

@@ -150,6 +150,23 @@ export function table_getColumnOffsets<
   }
 }
 
+function getColumnOffset<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData,
+>(
+  column: Column_Internal<TFeatures, TData, TValue>,
+  position: ColumnPinningPosition | 'center' | undefined,
+  side: 'starts' | 'afters',
+): number {
+  const offsets = callMemoOrStaticFn(
+    column.table,
+    'getColumnOffsets',
+    table_getColumnOffsets,
+  )
+  return offsets[position || 'all'][side][column.id] ?? 0
+}
+
 export function column_getStart<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -158,12 +175,7 @@ export function column_getStart<
   column: Column_Internal<TFeatures, TData, TValue>,
   position?: ColumnPinningPosition | 'center',
 ): number {
-  const offsets = callMemoOrStaticFn(
-    column.table,
-    'getColumnOffsets',
-    table_getColumnOffsets,
-  )
-  return offsets[position || 'all'].starts[column.id] ?? 0
+  return getColumnOffset(column, position, 'starts')
 }
 
 /**
@@ -185,12 +197,7 @@ export function column_getAfter<
   column: Column_Internal<TFeatures, TData, TValue>,
   position?: ColumnPinningPosition | 'center',
 ): number {
-  const offsets = callMemoOrStaticFn(
-    column.table,
-    'getColumnOffsets',
-    table_getColumnOffsets,
-  )
-  return offsets[position || 'all'].afters[column.id] ?? 0
+  return getColumnOffset(column, position, 'afters')
 }
 
 /**

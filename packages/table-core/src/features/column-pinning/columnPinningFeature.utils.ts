@@ -397,13 +397,16 @@ export function table_getIsSomeColumnsPinned<
 
 // header groups
 
-function table_getPinnedHeaderGroups<
+function table_getRegionHeaderGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
->(table: Table_Internal<TFeatures, TData>, position: 'start' | 'end') {
+>(
+  table: Table_Internal<TFeatures, TData>,
+  position: 'start' | 'end' | 'center',
+): Array<HeaderGroup<TFeatures, TData>> {
   return buildHeaderGroups(
     table.getAllColumns(),
-    table_getSideLeafColumns(table, position).filter(getIsColumnVisible),
+    table_getPinnedVisibleLeafColumns(table, position),
     table,
     position,
   )
@@ -424,7 +427,7 @@ export function table_getStartHeaderGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getPinnedHeaderGroups(table, 'start')
+  return table_getRegionHeaderGroups(table, 'start')
 }
 
 /**
@@ -442,7 +445,7 @@ export function table_getEndHeaderGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_getPinnedHeaderGroups(table, 'end')
+  return table_getRegionHeaderGroups(table, 'end')
 }
 
 /**
@@ -462,15 +465,7 @@ export function table_getCenterHeaderGroups<
 >(
   table: Table_Internal<TFeatures, TData>,
 ): Array<HeaderGroup<TFeatures, TData>> {
-  const allColumns = table.getAllColumns()
-  const pinnedMap = getPinnedColumnMap(table.atoms.columnPinning?.get())
-  const leafColumns = getVisibleLeafColumns(table)
-  return buildHeaderGroups(
-    allColumns,
-    pinnedMap ? leafColumns.filter((c) => !pinnedMap[c.id]) : leafColumns,
-    table,
-    'center',
-  )
+  return table_getRegionHeaderGroups(table, 'center')
 }
 
 // footer groups / flat headers / leaf headers

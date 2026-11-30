@@ -81,6 +81,15 @@ export const rowSelectionFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
+    const sel = () => table.atoms.rowSelection?.get()
+    const selOnly = () => [sel()]
+    const selModel = (get: () => unknown) => () => [sel(), get()]
+    const selAllDeps = (get: () => unknown) => () => [
+      sel(),
+      get(),
+      table.options.enableRowSelection,
+      table.options.enableSubRowSelection,
+    ]
     assignTableAPIs('rowSelectionFeature', table, {
       table_setRowSelection: {
         fn: (updater) => table_setRowSelection(table, updater),
@@ -100,55 +109,36 @@ export const rowSelectionFeature: TableFeature = {
       },
       table_getSelectedRowModel: {
         fn: () => table_getSelectedRowModel(table),
-        memoDeps: () => [
-          table.atoms.rowSelection?.get(),
-          table.getCoreRowModel(),
-        ],
+        memoDeps: selModel(() => table.getCoreRowModel()),
       },
       table_getFilteredSelectedRowModel: {
         fn: () => table_getFilteredSelectedRowModel(table),
-        memoDeps: () => [
-          table.atoms.rowSelection?.get(),
-          table.getFilteredRowModel(),
-        ],
+        memoDeps: selModel(() => table.getFilteredRowModel()),
       },
       table_getGroupedSelectedRowModel: {
         fn: () => table_getGroupedSelectedRowModel(table),
-        memoDeps: () => [
-          table.atoms.rowSelection?.get(),
-          table.getSortedRowModel(),
-        ],
+        memoDeps: selModel(() => table.getSortedRowModel()),
       },
       table_getSelectedRowIds: {
         fn: () => table_getSelectedRowIds(table),
-        memoDeps: () => [table.atoms.rowSelection?.get()],
+        memoDeps: selOnly,
       },
       table_getIsAllRowsSelected: {
         fn: () => table_getIsAllRowsSelected(table),
-        memoDeps: () => [
-          table.atoms.rowSelection?.get(),
-          table.getFilteredRowModel(),
-          table.options.enableRowSelection,
-          table.options.enableSubRowSelection,
-        ],
+        memoDeps: selAllDeps(() => table.getFilteredRowModel()),
       },
       table_getIsAllPageRowsSelected: {
         fn: () => table_getIsAllPageRowsSelected(table),
-        memoDeps: () => [
-          table.atoms.rowSelection?.get(),
-          table.getPaginatedRowModel(),
-          table.options.enableRowSelection,
-          table.options.enableSubRowSelection,
-        ],
+        memoDeps: selAllDeps(() => table.getPaginatedRowModel()),
       },
       table_getIsSomeRowsSelected: {
         fn: () => table_getIsSomeRowsSelected(table),
-        memoDeps: () => [table.atoms.rowSelection?.get()],
+        memoDeps: selOnly,
       },
       table_getIsSomePageRowsSelected: {
         fn: () => table_getIsSomePageRowsSelected(table),
         memoDeps: () => [
-          table.atoms.rowSelection?.get(),
+          sel(),
           table.getPaginatedRowModel(),
           table.options.enableRowSelection,
         ],
