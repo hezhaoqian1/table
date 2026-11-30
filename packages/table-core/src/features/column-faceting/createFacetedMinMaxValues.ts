@@ -64,46 +64,33 @@ function _createFacetedMinMaxValues<
   let facetedMaxValue = -Infinity
   let foundAny = false
 
-  if (columnId !== '__global__') {
-    const column = table.getColumn(columnId)
-    if (protoGetValue !== undefined && !column?.accessorFn) return undefined
-    const plainKey = column ? getPlainAccessorKey(column) : undefined
-
-    for (let i = 0; i < rowCount; i++) {
-      const raw = readRowPlainOrCachedValue(
-        flatRows[i]!,
-        columnId,
-        plainKey,
-        columnsVersion,
-        protoGetValue,
-      )
-      const value = typeof raw === 'number' ? raw : toFacetNumber(raw)
-      if (Number.isNaN(value)) continue
-      foundAny = true
-      if (value < facetedMinValue) facetedMinValue = value
-      if (value > facetedMaxValue) facetedMaxValue = value
-    }
-
-    return foundAny ? [facetedMinValue, facetedMaxValue] : undefined
-  }
-
-  // The global context aggregates values across every column that
-  // participates in global filtering
-  const leafColumns = table.getAllLeafColumns()
   const cols: Array<{
     readonly id: string
     readonly pk: string | undefined
   }> = []
-  for (let c = 0; c < leafColumns.length; c++) {
-    const col = leafColumns[c]!
-    if (
-      getCanGlobalFilter(col) &&
-      (protoGetValue === undefined || col.accessorFn)
-    ) {
+  if (columnId !== '__global__') {
+    const column = table.getColumn(columnId)
+    if (protoGetValue === undefined || column?.accessorFn) {
       cols.push({
-        id: col.id,
-        pk: getPlainAccessorKey(col),
+        id: columnId,
+        pk: column ? getPlainAccessorKey(column) : undefined,
       })
+    }
+  } else {
+    // The global context aggregates values across every column that
+    // participates in global filtering
+    const leafColumns = table.getAllLeafColumns()
+    for (let c = 0; c < leafColumns.length; c++) {
+      const col = leafColumns[c]!
+      if (
+        getCanGlobalFilter(col) &&
+        (protoGetValue === undefined || col.accessorFn)
+      ) {
+        cols.push({
+          id: col.id,
+          pk: getPlainAccessorKey(col),
+        })
+      }
     }
   }
 

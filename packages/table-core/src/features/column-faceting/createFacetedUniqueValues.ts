@@ -56,53 +56,33 @@ function _createFacetedUniqueValues<
   const columnsVersion = getTableColumnsVersion(table)
   const protoGetValue = getRowProtoGetValue(table)
 
-  if (columnId !== '__global__') {
-    const column = table.getColumn(columnId)
-    if (!column?.accessorFn) return facetedUniqueValues
-
-    if (column.columnDef.getUniqueValues) {
-      for (let i = 0; i < rowCount; i++) {
-        const values = flatRows[i]!.getUniqueValues(columnId) as
-          | Array<unknown>
-          | undefined
-        if (!values) continue
-        for (let j = 0; j < values.length; j++) {
-          addFacetCount(facetedUniqueValues, values[j])
-        }
-      }
-      return facetedUniqueValues
-    }
-
-    const plainKey = getPlainAccessorKey(column)
-    for (let i = 0; i < rowCount; i++) {
-      const value = readRowPlainOrCachedValue(
-        flatRows[i]!,
-        columnId,
-        plainKey,
-        columnsVersion,
-        protoGetValue,
-      )
-      addFacetCount(facetedUniqueValues, value)
-    }
-    return facetedUniqueValues
-  }
-
-  // The global context aggregates unique values across every column that
-  // participates in global filtering
-  const leafColumns = table.getAllLeafColumns()
   const cols: Array<{
     readonly id: string
     readonly pk: string | undefined
     readonly u: boolean
   }> = []
-  for (let c = 0; c < leafColumns.length; c++) {
-    const col = leafColumns[c]!
-    if (col.accessorFn && getCanGlobalFilter(col)) {
+  if (columnId !== '__global__') {
+    const column = table.getColumn(columnId)
+    if (column?.accessorFn) {
       cols.push({
-        id: col.id,
-        pk: getPlainAccessorKey(col),
-        u: Boolean(col.columnDef.getUniqueValues),
+        id: columnId,
+        pk: getPlainAccessorKey(column),
+        u: Boolean(column.columnDef.getUniqueValues),
       })
+    }
+  } else {
+    // The global context aggregates unique values across every column that
+    // participates in global filtering
+    const leafColumns = table.getAllLeafColumns()
+    for (let c = 0; c < leafColumns.length; c++) {
+      const col = leafColumns[c]!
+      if (col.accessorFn && getCanGlobalFilter(col)) {
+        cols.push({
+          id: col.id,
+          pk: getPlainAccessorKey(col),
+          u: Boolean(col.columnDef.getUniqueValues),
+        })
+      }
     }
   }
 
