@@ -128,7 +128,8 @@ export function header_getResizeHandler<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(header: Header<TFeatures, TData, TValue>, _contextDocument?: Document) {
-  const column = header.table.getColumn(header.column.id)!
+  const table = header.table
+  const column = table.getColumn(header.column.id)!
   const canResize = column_getCanResize(column)
 
   return (event: unknown) => {
@@ -157,7 +158,6 @@ export function header_getResizeHandler<
         return
       }
 
-      const table = column.table
       const isCommit = table.options.columnResizeMode === 'onChange' || isEnd
       const isRtl = table.options.columnResizeDirection === 'rtl'
 
@@ -193,9 +193,8 @@ export function header_getResizeHandler<
         isSync = false
 
         if (isCommit) {
-          const snapshotSizing = committedSizing
           table_setColumnSizing(table, (old) => {
-            let nextSizing = snapshotSizing
+            let nextSizing = committedSizing
             if (!nextSizing) {
               const currentResizing = table.atoms.columnResizing?.get()
               const activeStart = currentResizing?.columnSizingStart.length
@@ -249,7 +248,13 @@ export function header_getResizeHandler<
       }
     }
 
+    const contextDocument =
+      _contextDocument || (typeof document !== 'undefined' ? document : null)
+
     const onEnd = (clientXPos?: number) => {
+      for (const [type, fn] of listeners) {
+        contextDocument?.removeEventListener(type, fn)
+      }
       if (moveRafId !== null) {
         cancelAnimationFrame(moveRafId)
         moveRafId = null
@@ -257,30 +262,22 @@ export function header_getResizeHandler<
       }
 
       // batch the 'end' commit and the reset into one notification flush
-      column.table._reactivity.batch(() => {
+      table._reactivity.batch(() => {
         // touchend events carry no touch position, so fall back to the last
         // observed move position for the final commit
         updateOffset(true, clientXPos ?? latestMoveX)
 
-        table_setColumnResizing(column.table, (old) => ({
+        table_setColumnResizing(table, (old) => ({
           ...old,
           ...getDefaultColumnResizingState(),
         }))
       })
     }
 
-    const contextDocument =
-      _contextDocument || (typeof document !== 'undefined' ? document : null)
-
     const stop = (e: Event) => {
       if (e.cancelable) {
         e.preventDefault()
         e.stopPropagation()
-      }
-    }
-    const cleanup = () => {
-      for (const [type, fn] of listeners) {
-        contextDocument?.removeEventListener(type, fn)
       }
     }
     const listeners: Array<[string, EventListener]> = isTouch
@@ -295,28 +292,15 @@ export function header_getResizeHandler<
           [
             'touchend',
             (e) => {
-              cleanup()
               stop(e)
               onEnd((e as TouchEvent).touches[0]?.clientX)
             },
           ],
-          [
-            'touchcancel',
-            () => {
-              cleanup()
-              onEnd()
-            },
-          ],
+          ['touchcancel', () => onEnd()],
         ]
       : [
           ['mousemove', (e) => onMove((e as MouseEvent).clientX)],
-          [
-            'mouseup',
-            (e) => {
-              cleanup()
-              onEnd((e as MouseEvent).clientX)
-            },
-          ],
+          ['mouseup', (e) => onEnd((e as MouseEvent).clientX)],
         ]
 
     const passiveIfSupported = passiveEventSupported()
@@ -326,7 +310,7 @@ export function header_getResizeHandler<
       contextDocument?.addEventListener(type, fn, passiveIfSupported)
     }
 
-    table_setColumnResizing(column.table, (old) => ({
+    table_setColumnResizing(table, (old) => ({
       ...old,
       startOffset: clientX,
       startSize,
@@ -402,25 +386,20 @@ let passiveSupported: boolean | null = null
  * ```
  */
 export function passiveEventSupported() {
-  if (typeof passiveSupported === 'boolean') return passiveSupported
-
-  let supported = false
-  try {
-    const options = {
-      get passive() {
-        supported = true
-        return false
-      },
+  if (passiveSupported === null) {
+    passiveSupported = false
+    try {
+      const noop = () => {}
+      window.addEventListener('test', noop, {
+        get passive() {
+          return !(passiveSupported = true)
+        },
+      })
+      window.removeEventListener('test', noop)
+    } catch {
+      passiveSupported = false
     }
-
-    const noop = () => {}
-
-    window.addEventListener('test', noop, options)
-    window.removeEventListener('test', noop)
-  } catch (err) {
-    supported = false
   }
-  passiveSupported = supported
   return passiveSupported
 }
 

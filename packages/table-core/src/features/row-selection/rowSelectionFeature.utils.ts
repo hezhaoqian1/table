@@ -104,9 +104,8 @@ function hasSelectedRow(
 ): rowSelection is RowSelectionState {
   if (!rowSelection) return false
   if (allSelectedRowModelMap.has(rowSelection)) return true
-  const nullProto = isNullProto(rowSelection)
   for (const id in rowSelection) {
-    if (isIdSelected(rowSelection, id, nullProto)) return true
+    if (rowSelection[id] && hasOwn(rowSelection, id)) return true
   }
   return false
 }
@@ -288,15 +287,10 @@ export function table_toggleAllRowsSelected<
 
       if (rowsByIdDesc && !rowsByIdDesc.get) {
         const rowsById = preGroupedRowModel.rowsById
-        const isNullProtoOld = isNullProto(old)
-        const isNullProtoById = isNullProto(rowsById)
         const next = makeObjectMap<true>()
         for (const id in old) {
-          if (isNullProtoOld || hasOwn(old, id)) {
-            const row =
-              isNullProtoById || hasOwn(rowsById, id)
-                ? rowsById[id]
-                : undefined
+          if (hasOwn(old, id)) {
+            const row = hasOwn(rowsById, id) ? rowsById[id] : undefined
             if (!row || (enableRowSelectionFn && !enableRowSelectionFn(row))) {
               next[id] = old[id]!
             }
@@ -336,9 +330,8 @@ export function table_toggleAllRowsSelected<
       const rowSelection = buildSelectedMap(preGroupedFlatRows)
       let extraKeys = false
       if (!isSameAll) {
-        const nullOld = isNullProto(old)
         for (const k in old) {
-          if ((nullOld || hasOwn(old, k)) && !(k in rowSelection)) {
+          if (hasOwn(old, k) && !(k in rowSelection)) {
             extraKeys = true
             rowSelection[k] = old[k]!
           }
@@ -1109,11 +1102,12 @@ function pruneAncestorRowIds<
   // may clear ids of rows that cannot be interactively selected — a skipped
   // ancestor would keep reporting `getIsSelected()` over a deselected child,
   // which is the exact stale-parent state this opt-in exists to remove.
-  const rowsById = row.table.getCoreRowModel().rowsById
+  const table = row.table
+  const rowsById = table.getCoreRowModel().rowsById
   let parentId = row.parentId
   while (parentId !== undefined) {
     delete rowSelection[parentId]
-    parentId = (rowsById[parentId] ?? row.table.getRow(parentId, true)).parentId
+    parentId = (rowsById[parentId] ?? table.getRow(parentId, true)).parentId
   }
 }
 
@@ -1191,9 +1185,11 @@ export function selectRowsFn<
   const makeFlatModel = (
     selectedRows: Array<Row<TFeatures, TData>>,
     getById: () => Record<string, Row<TFeatures, TData>>,
+    flatRows?: Array<Row<TFeatures, TData>>,
   ): RowModel<TFeatures, TData> => {
     const out = { rows: selectedRows } as RowModel<TFeatures, TData>
-    defineLazyProp(out, 'flatRows', () => selectedRows.slice())
+    if (flatRows) out.flatRows = flatRows
+    else defineLazyProp(out, 'flatRows', () => selectedRows.slice())
     defineLazyProp(out, 'rowsById', getById)
     return out
   }
@@ -1220,12 +1216,11 @@ export function selectRowsFn<
         i,
         selectedRows,
       )
-      const out = {
-        rows: selectedRows,
-        flatRows: selectedFlatRows,
-      } as RowModel<TFeatures, TData>
-      defineLazyProp(out, 'rowsById', () => buildRowsById(selectedFlatRows))
-      return out
+      return makeFlatModel(
+        selectedRows,
+        () => buildRowsById(selectedFlatRows),
+        selectedFlatRows,
+      )
     }
     if (isIdSelected(rowSelection, row.id, nullProto)) {
       selectedRows.push(row)
@@ -1247,7 +1242,7 @@ export function isRowSelected<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, rowSelection: RowSelectionState): boolean {
-  return isIdSelected(rowSelection, row.id, isNullProto(rowSelection))
+  return !!(rowSelection[row.id] && hasOwn(rowSelection, row.id))
 }
 
 function isSubRowSelectedImpl<

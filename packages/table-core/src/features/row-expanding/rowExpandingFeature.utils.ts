@@ -1,5 +1,5 @@
 import { cloneState, hasOwn, makeObjectMap, setStateSlice } from '../../utils'
-import { getGroupedRowRawRows } from '../../core/internalCache'
+import { getGroupedRowRawRows, hasOwnCacheKey } from '../../core/internalCache'
 import type { RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -101,7 +101,7 @@ export function table_toggleAllRowsExpanded<
     if (!table_getCanSomeRowsExpand(table)) return
     table_setExpanded(table, true)
   } else {
-    if (currentExpanded !== true && !Object.keys(currentExpanded).length) return
+    if (currentExpanded !== true && !hasOwnCacheKey(currentExpanded)) return
     table_setExpanded(table, makeObjectMap())
   }
 }
@@ -152,9 +152,7 @@ export function table_getCanSomeRowsExpand<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table
-    .getPrePaginatedRowModel()
-    .flatRows.some((row) => row_getCanExpand(row))
+  return table.getPrePaginatedRowModel().flatRows.some(row_getCanExpand)
 }
 
 /**
@@ -189,7 +187,7 @@ export function table_getIsSomeRowsExpanded<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
   if (table.options.getIsRowExpanded) {
-    return table.getRowModel().flatRows.some((row) => row_getIsExpanded(row))
+    return table.getRowModel().flatRows.some(row_getIsExpanded)
   }
   const expanded = table.atoms.expanded?.get() ?? {}
   return expanded === true || Object.values(expanded).some(Boolean)
@@ -220,7 +218,7 @@ export function table_getIsAllRowsExpanded<
       return true
     }
 
-    if (!Object.keys(expanded).length) {
+    if (!hasOwnCacheKey(expanded)) {
       return false
     }
   }
@@ -265,8 +263,7 @@ export function table_getExpandedDepth<
         row_getCanExpand(row) &&
         (!getIsRowExpanded || row_getIsExpanded(row))
       ) {
-        const d = row.depth + 1
-        if (d > maxDepth) maxDepth = d
+        maxDepth = Math.max(maxDepth, row.depth + 1)
       }
     }
     return maxDepth
@@ -279,8 +276,7 @@ export function table_getExpandedDepth<
     if (hasOwn(expanded, id) && expanded[id]) {
       rowsById ??= table.getRowModel().rowsById
       const row = hasOwn(rowsById, id) ? rowsById[id] : undefined
-      const d = row ? row.depth + 1 : id.split('.').length
-      if (d > maxDepth) maxDepth = d
+      maxDepth = Math.max(maxDepth, row ? row.depth + 1 : id.split('.').length)
     }
   }
 
@@ -307,44 +303,37 @@ export function row_toggleExpanded<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, expanded?: boolean) {
-  const currentExpanded = row.table.atoms.expanded?.get() ?? {}
-  const currentExists =
-    currentExpanded === true || isExpandedRowId(currentExpanded, row.id)
+  const table = row.table
+  const currentExists = isExpandedRowId(table.atoms.expanded?.get(), row.id)
   const targetExpanded = expanded ?? !currentExists
 
   if (targetExpanded === currentExists) return
   if (targetExpanded && !row_getCanExpand(row)) return
 
-  table_setExpanded(row.table, (old) => {
-    const exists = old === true ? true : isExpandedRowId(old, row.id)
+  table_setExpanded(table, (old) => {
+    if (isExpandedRowId(old, row.id) === targetExpanded) return old
 
-    let oldExpanded: ExpandedStateList = makeObjectMap()
+    const oldExpanded: ExpandedStateList = makeObjectMap()
 
     if (old === true) {
-      Object.values(row.table.getRowModel().rowsById).forEach((rowModelRow) => {
-        if (row_getCanExpand(rowModelRow)) {
-          oldExpanded[rowModelRow.id] = true
-        }
-      })
+      for (const r of Object.values(table.getRowModel().rowsById)) {
+        if (row_getCanExpand(r)) oldExpanded[r.id] = true
+      }
     } else {
-      oldExpanded = Object.assign(makeObjectMap<boolean | undefined>(), old)
+      Object.assign(oldExpanded, old)
     }
 
-    if (!exists && targetExpanded) {
+    if (targetExpanded) {
       oldExpanded[row.id] = true
-      return oldExpanded
-    }
-
-    if (exists && !targetExpanded) {
+    } else {
       delete oldExpanded[row.id]
       for (const rowId in oldExpanded) {
         if (oldExpanded[rowId]) oldExpanded[rowId] = true
         else delete oldExpanded[rowId]
       }
-      return oldExpanded
     }
 
-    return old
+    return oldExpanded
   })
 }
 
@@ -363,11 +352,9 @@ export function row_getIsExpanded<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
-  const expanded: ExpandedState = row.table.atoms.expanded?.get() ?? {}
-
   return !!(
     row.table.options.getIsRowExpanded?.(row) ??
-    (expanded === true || isExpandedRowId(expanded, row.id))
+    isExpandedRowId(row.table.atoms.expanded?.get(), row.id)
   )
 }
 
@@ -375,11 +362,9 @@ function isExpandedRowId(
   expanded: ExpandedState | undefined,
   rowId: string,
 ): boolean {
-  return !!(
-    expanded &&
-    expanded !== true &&
-    hasOwn(expanded, rowId) &&
-    expanded[rowId]
+  return (
+    expanded === true ||
+    !!(expanded && hasOwn(expanded, rowId) && expanded[rowId])
   )
 }
 
@@ -420,11 +405,10 @@ export function row_getIsAllParentsExpanded<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
-  let isFullyExpanded = true
   let currentRow = row
   let visited: Set<string> | undefined
 
-  while (isFullyExpanded && currentRow.parentId !== undefined) {
+  while (currentRow.parentId !== undefined) {
     const parentId = currentRow.parentId
     if (
       parentId === row.id ||
@@ -438,10 +422,10 @@ export function row_getIsAllParentsExpanded<
       visited.add(currentRow.id)
     }
     currentRow = row.table.getRow(parentId, true)
-    isFullyExpanded = row_getIsExpanded(currentRow)
+    if (!row_getIsExpanded(currentRow)) return false
   }
 
-  return isFullyExpanded
+  return true
 }
 
 /**

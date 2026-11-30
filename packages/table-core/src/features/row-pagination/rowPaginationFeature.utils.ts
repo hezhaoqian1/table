@@ -121,12 +121,11 @@ export function table_setPageIndex<
   table_setPagination(table, (old) => {
     let pageIndex = functionalUpdate(updater, old.pageIndex)
 
+    const pageCount = table.options.pageCount
     const maxPageIndex =
-      typeof table.options.pageCount === 'undefined' ||
-      table.options.pageCount === -1 ||
-      Number.isNaN(table.options.pageCount)
+      pageCount === undefined || pageCount === -1 || Number.isNaN(pageCount)
         ? Number.MAX_SAFE_INTEGER
-        : table.options.pageCount - 1
+        : pageCount - 1
 
     pageIndex = Number.isNaN(pageIndex)
       ? 0
@@ -241,12 +240,7 @@ export function table_getPageOptions<
   if (!Number.isFinite(pageCount) || pageCount <= 0) {
     return []
   }
-  const count = Math.floor(pageCount)
-  const pageOptions = new Array<number>(count)
-  for (let i = 0; i < count; i++) {
-    pageOptions[i] = i
-  }
-  return pageOptions
+  return Array.from({ length: Math.floor(pageCount) }, (_, i) => i)
 }
 
 /**
@@ -345,9 +339,7 @@ export function table_nextPage<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return table_setPageIndex(table, (old) => {
-    return old + 1
-  })
+  return table_setPageIndex(table, (old) => old + 1)
 }
 
 /**
