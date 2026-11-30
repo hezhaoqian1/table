@@ -191,24 +191,24 @@ function defineOwnProp<T>(obj: object, key: string, value: T): void {
   })
 }
 
-export function defineLazyProp<T>(
+export function defineLazyProp<T, TSelf extends object = object>(
   target: object,
   key: string,
-  compute: () => T,
-  onSet?: () => void,
+  compute: (self: TSelf) => T,
+  onSet?: (self: TSelf) => void,
   peekable?: boolean,
 ): void {
   Object.defineProperty(target, key, {
     configurable: true,
     enumerable: true,
-    get(this: object) {
+    get(this: TSelf) {
       if (peekable && peekVC) return undefined as T
-      const value = compute()
+      const value = compute(this)
       defineOwnProp(this, key, value)
       return value
     },
-    set(this: object, value: T) {
-      onSet?.()
+    set(this: TSelf, value: T) {
+      onSet?.(this)
       defineOwnProp(this, key, value)
     },
   })

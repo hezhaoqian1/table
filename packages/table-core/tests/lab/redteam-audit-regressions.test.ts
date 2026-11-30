@@ -35,6 +35,17 @@ import { aggregateColumnValue } from '../../src/static-functions'
 import { testFeatures } from '../fixtures/features'
 import type { ColumnDef } from '../../src'
 
+function isLazyProtoProp(obj: object, key: string): boolean {
+  if (Object.hasOwn(obj, key)) return false
+  let proto: object | null = Object.getPrototypeOf(obj)
+  while (proto) {
+    const desc = Object.getOwnPropertyDescriptor(proto, key)
+    if (desc) return typeof desc.get === 'function'
+    proto = Object.getPrototypeOf(proto)
+  }
+  return false
+}
+
 interface AuditRow {
   id: string
   groupA: string
@@ -197,9 +208,7 @@ describe('red-team audit regressions', () => {
     await flushMicrotasks()
     expect(table.store.state.expanded).toEqual({ 'bucket:P': true })
     expect(table.store.state.pagination.pageIndex).toBe(1)
-    expect(
-      typeof Object.getOwnPropertyDescriptor(grouped3.rows[0]!, 'subRows')?.get,
-    ).toBe('function')
+    expect(isLazyProtoProp(grouped3.rows[0]!, 'subRows')).toBe(true)
   })
 
   it('3. aggregateColumnValue does not return stale aggPartialCache entries across direct calls with different rows or maxDepth', () => {
@@ -882,9 +891,7 @@ describe('red-team audit regressions', () => {
 
     const topGroup = table.getGroupedRowModel().rows[0]!
     const deepGroup = topGroup.subRows[0]!
-    const isLazy = () =>
-      typeof Object.getOwnPropertyDescriptor(deepGroup, 'subRows')?.get ===
-      'function'
+    const isLazy = () => isLazyProtoProp(deepGroup, 'subRows')
 
     expect(isLazy()).toBe(true)
 
@@ -4432,5 +4439,123 @@ describe('red-team audit regressions', () => {
     }))
     expect(orderTable.options.columns).toBe(orderCols)
     expect(orderTable.getColumn('colY')!.getIndex()).toBe(1)
+  })
+
+  it('49. shared groupedRowProto keeps high-cardinality grouping lazy, non-circular, and collision-free across sorted clones and subRows reassignment', () => {
+    const groupSortFeatures = testFeatures({
+      columnGroupingFeature,
+      rowAggregationFeature,
+      rowSortingFeature,
+      groupedRowModel: createGroupedRowModel(),
+      sortedRowModel: createSortedRowModel(),
+      aggregationFns,
+      sortFns,
+    })
+
+    // 49a: High-cardinality 1-level grouping shares a single prototype, keeps
+    // subRows/leafRows lazy, has no circular own references, and supports pre/post
+    // materialization subRows reassignment cleanly.
+    const hiData = Array.from({ length: 2000 }, (_, i) => ({
+      id: `r${i}`,
+      k: `grp_${i}`,
+      val: i + 1,
+    }))
+    const hiTable = constructTable({
+      features: groupSortFeatures,
+      data: hiData,
+      columns: [
+        { accessorKey: 'k' },
+        { accessorKey: 'val', aggregationFn: 'sum' },
+      ],
+      initialState: { grouping: ['k'] },
+    })
+
+    const hiGrouped = hiTable.getGroupedRowModel()
+    expect(hiGrouped.rows).toHaveLength(2000)
+    const g0 = hiGrouped.rows[0]!
+    const g1 = hiGrouped.rows[1]!
+    const gLast = hiGrouped.rows[1999]!
+
+    // All deepest groups share one prototype & one getValue function
+    expect(Object.getPrototypeOf(g0)).toBe(Object.getPrototypeOf(gLast))
+    expect(Object.hasOwn(g0, 'getValue')).toBe(false)
+    expect(g0.getValue).toBe(gLast.getValue)
+    expect(isLazyProtoProp(g0, 'subRows')).toBe(true)
+    expect(isLazyProtoProp(g0, 'leafRows')).toBe(true)
+
+    // Own enumerable properties are JSON-serializable (no circular self-ref)
+    expect(() => JSON.stringify(g0)).not.toThrow()
+
+    // Aggregation works without materializing subRows
+    expect(g0.getValue('k')).toBe('grp_0')
+    expect(g0.getValue('val')).toBe(1)
+    expect(gLast.getValue('val')).toBe(2000)
+    expect(isLazyProtoProp(g0, 'subRows')).toBe(true)
+    expect(isLazyProtoProp(gLast, 'subRows')).toBe(true)
+
+    // Reassigning subRows BEFORE materialization clears rawRows and updates aggregation
+    g1.subRows = []
+    expect(isLazyProtoProp(g1, 'subRows')).toBe(false)
+    expect(g1.subRows).toEqual([])
+    expect(g1.getValue('val')).toBe(0)
+    // Sibling g0 remains untouched and lazy
+    expect(isLazyProtoProp(g0, 'subRows')).toBe(true)
+
+    // 49b: Adversarial colliding composite IDs (depth=2 with identical id/parentId/groupingValue)
+    // across grouped -> sorted cloning must resolve each group to its own exact bucket!
+    interface CollideGroupRow {
+      id: string
+      a: string
+      b: string
+      c: string
+      v: number
+    }
+    const collideData: Array<CollideGroupRow> = [
+      { id: 'c1', a: 'x', b: 'y>b:z', c: 'w', v: 10 },
+      { id: 'c2', a: 'x', b: 'y>b:z', c: 'w', v: 20 },
+      { id: 'c3', a: 'x>b:y', b: 'z', c: 'w', v: 100 },
+      { id: 'c4', a: 'x>b:y', b: 'z', c: 'w', v: 200 },
+    ]
+    const collideTable = constructTable({
+      features: groupSortFeatures,
+      data: collideData,
+      columns: [
+        { accessorKey: 'a' },
+        { accessorKey: 'b' },
+        { accessorKey: 'c' },
+        { accessorKey: 'v', aggregationFn: 'sum' },
+      ],
+      initialState: {
+        grouping: ['a', 'b', 'c'],
+        sorting: [{ id: 'v', desc: true }],
+      },
+    })
+
+    const sorted = collideTable.getSortedRowModel()
+    expect(sorted.rows).toHaveLength(2)
+    // Sorted desc by sum(v): 'a:x>b:y' (300) comes first, 'a:x' (30) second
+    const firstTop = sorted.rows[0]!
+    const secondTop = sorted.rows[1]!
+    const firstDeep = firstTop.subRows[0]!.subRows[0]!
+    const secondDeep = secondTop.subRows[0]!.subRows[0]!
+
+    // Both deepest groups have identical composite id, parentId, depth, and groupingValue!
+    expect(firstDeep.id).toBe('a:x>b:y>b:z>c:w')
+    expect(secondDeep.id).toBe('a:x>b:y>b:z>c:w')
+    expect(firstDeep.parentId).toBe(secondDeep.parentId)
+    expect(firstDeep.depth).toBe(secondDeep.depth)
+    expect(firstDeep.groupingValue).toBe(secondDeep.groupingValue)
+
+    // Despite identical id/parentId/depth/groupingValue, each resolves its exact own values & leafRows!
+    expect(firstDeep.getValue('v')).toBe(300)
+    expect(secondDeep.getValue('v')).toBe(30)
+    expect(
+      (firstDeep as typeof firstDeep & { leafRows: Array<typeof firstDeep> })
+        .leafRows.map((r) => r.original.id),
+    ).toEqual(['c3', 'c4'])
+    expect(
+      (secondDeep as typeof secondDeep & { leafRows: Array<typeof secondDeep> })
+        .leafRows.map((r) => r.original.id),
+    ).toEqual(['c1', 'c2'])
   })
 })

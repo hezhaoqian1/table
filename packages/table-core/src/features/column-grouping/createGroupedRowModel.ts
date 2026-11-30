@@ -3,7 +3,7 @@ import {
   hasOwn,
   makeObjectMap,
 } from '../../utils'
-import { constructRow } from '../../core/rows/constructRow'
+import { getRowPrototype } from '../../core/rows/constructRow'
 import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
   checkPlainRows,
@@ -96,6 +96,16 @@ interface GroupTrieNode<
   readonly rows: Array<Row<TFeatures, TData>>
   c?: Map<string, GroupTrieNode<TFeatures, TData>>
 }
+
+type GroupedRowInternal<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+> = Row<TFeatures, TData> &
+  Partial<Row_ColumnGrouping> & {
+    _gi: number
+    _displayIndexCache: number
+    _valuesCacheVersion?: number
+  }
 
 function _createGroupedRowModel<
   TFeatures extends TableFeatures,
@@ -276,9 +286,155 @@ function _createGroupedRowModel<
     return source.map((r) => clonedRowMap.get(r) ?? r)
   }
 
-  const out = {
-    rows: [] as Array<Row<TFeatures, TData>>,
-  } as RowModel<TFeatures, TData>
+  // Flat interleaved [origRow0, groupedRows0, origRow1, groupedRows1, ...]
+  // indexed by `row._gi` so cloned group rows resolve canonical originals in O(1)
+  // without circular references or per-row WeakMap/closure allocations.
+  const groupEntries: Array<unknown> = []
+
+  const getGroupedValue = function (
+    this: GroupedRowInternal<TFeatures, TData>,
+    colId: string,
+  ) {
+    const gid = this._gi
+    const origRow = groupEntries[gid] as GroupedRowInternal<TFeatures, TData>
+    const groupedRows = groupEntries[gid + 1] as Array<Row<TFeatures, TData>>
+    const isClone = this !== origRow
+    const depth = origRow.depth
+    const curColsVer = getTableColumnsVersion(table)
+    const groupingIndex = existingGrouping.indexOf(colId)
+
+    // The active grouping column and ancestor grouping columns expose
+    // their inherited grouping values. Columns grouped at deeper
+    // levels are still eligible for aggregation here.
+    if (groupingIndex !== -1 && groupingIndex <= depth) {
+      const thisVc = getValidValuesCache(this, curColsVer)
+      if (thisVc && hasOwn(thisVc, colId)) {
+        return thisVc[colId]
+      }
+
+      const origVc = isClone
+        ? getValidValuesCache(origRow, curColsVer)
+        : undefined
+      if (origVc && hasOwn(origVc, colId)) {
+        return origVc[colId]
+      }
+
+      const val = groupedRows[0]!.getValue(colId) ?? undefined
+      if (!thisVc || (isClone && thisVc === origVc)) {
+        this._valuesCache = thisVc
+          ? Object.assign(makeObjectMap(), origVc)
+          : makeObjectMap()
+      }
+      this._valuesCacheVersion = curColsVer
+      this._valuesCache[colId] = val
+      return val
+    }
+
+    const aggHost = this as unknown as {
+      _aggregationValuesCache?: Record<string, unknown>
+      _agcv?: number
+    }
+    if (aggHost._agcv !== undefined && aggHost._agcv !== curColsVer) {
+      aggHost._aggregationValuesCache = undefined
+    }
+    const aggCache = aggHost._aggregationValuesCache
+    if (aggCache && hasOwn(aggCache, colId)) return aggCache[colId]
+
+    const orig = isClone ? (origRow as unknown as typeof aggHost) : undefined
+    const origCache = orig?._aggregationValuesCache
+    let val: unknown
+    if (
+      orig &&
+      origCache &&
+      (orig._agcv ?? curColsVer) === curColsVer &&
+      hasOwn(origCache, colId)
+    ) {
+      val = origCache[colId]
+    } else {
+      // rowAggregationFeature provides the executor, so grouping
+      // without aggregation never bundles it
+      const aggregate = getAggregateColumnValue(table)
+      const column = table_getColumn(table, colId) as
+        | (Column_Internal<TFeatures, TData, unknown> & {
+            getAggregationFns?: unknown
+          })
+        | undefined
+      if (!aggregate || typeof column?.getAggregationFns !== 'function') {
+        return undefined
+      }
+
+      const isDeepestGroup = depth === depthCount - 1
+      const rawRows = isDeepestGroup ? getGroupedRowRawRows(origRow) : undefined
+      val = aggregate({
+        subRows: rawRows ? undefined : origRow.subRows,
+        column: column as unknown as Column<TFeatures, TData, unknown>,
+        groupingRow: origRow,
+        rows:
+          (rawRows as ReadonlyArray<Row<TFeatures, TData>> | undefined) ??
+          (isDeepestGroup ? origRow.subRows : groupedRows),
+        uniqueRows: true,
+      })
+    }
+    aggHost._agcv = curColsVer
+    return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] = val)
+  }
+  markGroupedGetValue(getGroupedValue)
+
+  const groupedRowProto = Object.create(getRowPrototype(table)) as {
+    getValue: typeof getGroupedValue
+  }
+  groupedRowProto.getValue = getGroupedValue
+  defineLazyProp<
+    Array<Row<TFeatures, TData>>,
+    GroupedRowInternal<TFeatures, TData>
+  >(groupedRowProto, 'leafRows', (self) => {
+    const gid = self._gi
+    const origRow = groupEntries[gid] as GroupedRowInternal<TFeatures, TData>
+    if (self !== origRow) {
+      return (
+        origRow as GroupedRowInternal<TFeatures, TData> & {
+          leafRows: Array<Row<TFeatures, TData>>
+        }
+      ).leafRows
+    }
+    const isDeepestGroup = origRow.depth === depthCount - 1
+    const src = isDeepestGroup
+      ? origRow.subRows
+      : (groupEntries[gid + 1] as Array<Row<TFeatures, TData>>)
+    const leaves = isFlatInput
+      ? src
+      : normalizeUniqueAggregationRows(src, Infinity)
+    return isDeepestGroup
+      ? (leaves as Array<Row<TFeatures, TData>>)
+      : resolveClonedRows(origRow, leaves)
+  })
+
+  const deepestGroupProto = Object.create(groupedRowProto) as object
+  defineLazyProp<
+    Array<Row<TFeatures, TData>>,
+    GroupedRowInternal<TFeatures, TData>
+  >(
+    deepestGroupProto,
+    'subRows',
+    (self) => {
+      const gid = self._gi
+      const origRow = groupEntries[gid] as GroupedRowInternal<TFeatures, TData>
+      if (self !== origRow) return origRow.subRows
+      setGroupedRowRawRows(origRow, undefined)
+      return cloneRowsRecursive(
+        groupEntries[gid + 1] as Array<Row<TFeatures, TData>>,
+        origRow.depth + 1,
+        origRow.id,
+      )
+    },
+    (self) => {
+      if (self === groupEntries[self._gi]) {
+        setGroupedRowRawRows(self, undefined)
+      }
+    },
+  )
+
+  const initFns = table._rowInstanceInitFns
 
   // Materialize only synthetic group rows eagerly; leaf cloning, flatRows,
   // and rowsById stay lazy until first read.
@@ -289,7 +445,8 @@ function _createGroupedRowModel<
   ): Array<Row<TFeatures, TData>> => {
     const columnId = existingGrouping[depth]!
     const isDeepestGroup = depth === depthCount - 1
-    const groupedResult: Array<Row<TFeatures, TData>> = []
+    const rowProto = isDeepestGroup ? deepestGroupProto : groupedRowProto
+    const groupedResult = new Array<Row<TFeatures, TData>>(groupMap.size)
     let index = 0
 
     for (const [groupingValue, node] of groupMap) {
@@ -305,15 +462,21 @@ function _createGroupedRowModel<
         }
       }
 
-      const row = constructRow(
-        table,
-        id,
-        firstLeaf.original,
-        index++,
-        depth,
-        undefined,
-        parentId,
-      ) as Row<TFeatures, TData> & Partial<Row_ColumnGrouping>
+      const row = Object.create(rowProto) as GroupedRowInternal<
+        TFeatures,
+        TData
+      >
+      row._displayIndexCache = -1
+      row._valuesCacheVersion = columnsVersion
+      row._gi = groupEntries.length
+      row.depth = depth
+      row.id = id
+      row.index = index
+      row.original = firstLeaf.original
+      row.parentId = parentId
+      row.groupingColumnId = columnId
+      row.groupingValue = groupingValue
+      groupEntries.push(row, groupedRows)
 
       if (isDeepestGroup) {
         setGroupedRowRawRows(row, groupedRows)
@@ -324,125 +487,19 @@ function _createGroupedRowModel<
         )
       }
 
-      const getGroupedValue = function (
-        this: Row<TFeatures, TData> & Partial<Row_ColumnGrouping>,
-        colId: string,
-      ) {
-        const curColsVer = getTableColumnsVersion(table)
-        const groupingIndex = existingGrouping.indexOf(colId)
-
-        // The active grouping column and ancestor grouping columns expose
-        // their inherited grouping values. Columns grouped at deeper
-        // levels are still eligible for aggregation here.
-        if (groupingIndex !== -1 && groupingIndex <= depth) {
-          const thisVc = getValidValuesCache(this, curColsVer)
-          if (thisVc && hasOwn(thisVc, colId)) {
-            return thisVc[colId]
-          }
-
-          const origVc =
-            this !== row ? getValidValuesCache(row, curColsVer) : undefined
-          if (origVc && hasOwn(origVc, colId)) {
-            return origVc[colId]
-          }
-
-          const val = groupedRows[0]!.getValue(colId) ?? undefined
-          if (!thisVc || (this !== row && thisVc === origVc)) {
-            this._valuesCache = thisVc
-              ? Object.assign(makeObjectMap(), origVc)
-              : makeObjectMap()
-          }
-          this._valuesCacheVersion = curColsVer
-          this._valuesCache[colId] = val
-          return val
-        }
-
-        const aggHost = this as unknown as {
-          _aggregationValuesCache?: Record<string, unknown>
-          _agcv?: number
-        }
-        if (aggHost._agcv !== undefined && aggHost._agcv !== curColsVer) {
-          aggHost._aggregationValuesCache = undefined
-        }
-        const aggCache = aggHost._aggregationValuesCache
-        if (aggCache && hasOwn(aggCache, colId)) return aggCache[colId]
-
-        const orig =
-          this !== row ? (row as unknown as typeof aggHost) : undefined
-        const origCache = orig?._aggregationValuesCache
-        let val: unknown
-        if (
-          orig &&
-          origCache &&
-          (orig._agcv ?? curColsVer) === curColsVer &&
-          hasOwn(origCache, colId)
-        ) {
-          val = origCache[colId]
-        } else {
-          // rowAggregationFeature provides the executor, so grouping
-          // without aggregation never bundles it
-          const aggregate = getAggregateColumnValue(table)
-          const column = table_getColumn(table, colId) as
-            | (Column_Internal<TFeatures, TData, unknown> & {
-                getAggregationFns?: unknown
-              })
-            | undefined
-          if (!aggregate || typeof column?.getAggregationFns !== 'function') {
-            return undefined
-          }
-
-          const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
-          val = aggregate({
-            subRows: rawRows ? undefined : row.subRows,
-            column: column as unknown as Column<TFeatures, TData, unknown>,
-            groupingRow: row,
-            rows:
-              (rawRows as ReadonlyArray<Row<TFeatures, TData>> | undefined) ??
-              (isDeepestGroup ? row.subRows : groupedRows),
-            uniqueRows: true,
-          })
-        }
-        aggHost._agcv = curColsVer
-        return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] =
-          val)
+      for (let i = 0; i < initFns.length; i++) {
+        initFns[i]!(row)
       }
-      markGroupedGetValue(getGroupedValue)
-      Object.assign(row, {
-        groupingColumnId: columnId,
-        groupingValue,
-        getValue: getGroupedValue,
-      })
 
-      if (isDeepestGroup) {
-        defineLazyProp(
-          row,
-          'subRows',
-          () => {
-            setGroupedRowRawRows(row, undefined)
-            return cloneRowsRecursive(groupedRows, depth + 1, id)
-          },
-          () => {
-            setGroupedRowRawRows(row, undefined)
-          },
-        )
-      }
-      defineLazyProp(row, 'leafRows', () => {
-        const src = isDeepestGroup ? row.subRows : groupedRows
-        const leaves = isFlatInput
-          ? src
-          : normalizeUniqueAggregationRows(src, Infinity)
-        return isDeepestGroup
-          ? (leaves as Array<Row<TFeatures, TData>>)
-          : resolveClonedRows(row, leaves)
-      })
-
-      groupedResult.push(row)
+      groupedResult[index++] = row
     }
 
     return groupedResult
   }
 
-  out.rows = buildGroupRows(root.c!, 0)
+  const out = {
+    rows: buildGroupRows(root.c!, 0),
+  } as RowModel<TFeatures, TData>
 
   defineLazyProp(out, 'flatRows', () => {
     const flat: Array<Row<TFeatures, TData>> = []

@@ -44,6 +44,17 @@ import type {
   TableFeatures,
 } from '../../src'
 
+function isLazyProtoProp(obj: object, key: string): boolean {
+  if (Object.hasOwn(obj, key)) return false
+  let proto: object | null = Object.getPrototypeOf(obj)
+  while (proto) {
+    const desc = Object.getOwnPropertyDescriptor(proto, key)
+    if (desc) return typeof desc.get === 'function'
+    proto = Object.getPrototypeOf(proto)
+  }
+  return false
+}
+
 // ---------------------------------------------------------------------------
 // Deterministic Mulberry32 PRNG
 // ---------------------------------------------------------------------------
@@ -3381,9 +3392,7 @@ describe('PR-6 Round 3c: red-team edge cases & fused cache invalidation', () => 
     const euGroup = grouped.rows[1]!
     const euDeepestGroup = euGroup.subRows[0]!
 
-    expect(
-      typeof Object.getOwnPropertyDescriptor(euDeepestGroup, 'subRows')?.get,
-    ).toBe('function')
+    expect(isLazyProtoProp(euDeepestGroup, 'subRows')).toBe(true)
 
     const usLeaves = usGroup.leafRows ?? []
     expect(usLeaves.map((r) => r.id)).toEqual([
@@ -3401,9 +3410,7 @@ describe('PR-6 Round 3c: red-team edge cases & fused cache invalidation', () => 
     expect(collidingLeaf.original).toBe(data[0])
 
     // Reading usGroup.leafRows MUST NOT materialize sibling EU deepest sub-group's lazy subRows
-    expect(
-      typeof Object.getOwnPropertyDescriptor(euDeepestGroup, 'subRows')?.get,
-    ).toBe('function')
+    expect(isLazyProtoProp(euDeepestGroup, 'subRows')).toBe(true)
   })
 
   it('invalidates groupedRowRawRows when deepestGroup.subRows is reassigned to [] after materialization', () => {
@@ -3978,15 +3985,9 @@ describe('PR-6 Surprise Audit #3: custom .merge cloned rows, lazy pagination & O
     expect(flUsOps.getValue('firstCol')).toBe(20)
     expect(flUsOps.getValue('lastCol')).toBe(20)
 
-    expect(
-      typeof Object.getOwnPropertyDescriptor(flUsEng, 'subRows')?.get,
-    ).toBe('function')
-    expect(
-      typeof Object.getOwnPropertyDescriptor(flUsOps, 'subRows')?.get,
-    ).toBe('function')
-    expect(
-      typeof Object.getOwnPropertyDescriptor(flEuEng, 'subRows')?.get,
-    ).toBe('function')
+    expect(isLazyProtoProp(flUsEng, 'subRows')).toBe(true)
+    expect(isLazyProtoProp(flUsOps, 'subRows')).toBe(true)
+    expect(isLazyProtoProp(flEuEng, 'subRows')).toBe(true)
   })
 
   it('preserves PR-6 lazy grouping (flatRows, rowsById, deepest subRows) through createPaginatedRowModel and matches exact eager parity', () => {
@@ -4066,9 +4067,9 @@ describe('PR-6 Surprise Audit #3: custom .merge cloned rows, lazy pagination & O
         `paginateExpandedRows=${paginateExpandedRows} pageModel.rowsById lazy`,
       ).toBe('function')
       expect(
-        typeof Object.getOwnPropertyDescriptor(deepestUsEng, 'subRows')?.get,
+        isLazyProtoProp(deepestUsEng, 'subRows'),
         `paginateExpandedRows=${paginateExpandedRows} deepest.subRows lazy`,
-      ).toBe('function')
+      ).toBe(true)
 
       // Materialize flatRows & rowsById and verify exact parity
       const expectedPageFlatIds = [
@@ -5130,9 +5131,7 @@ describe('Audit P1-4.1: O(1) complexity for count, first, last (skip checkPlainR
 
     // Deepest subRows must remain lazy (never materialized)
     const deepest = grouped.rows[0]!.subRows[0]!.subRows[0]!
-    expect(
-      typeof Object.getOwnPropertyDescriptor(deepest, 'subRows')?.get,
-    ).toBe('function')
+    expect(isLazyProtoProp(deepest, 'subRows')).toBe(true)
 
     // Confirm built-in count/first/last public contract intact
     expect(typeof aggregationFn_count.merge).toBe('function')
@@ -5298,11 +5297,10 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
 
         // Every deepest group's subRows must STILL be lazy (never cloned!)
         for (const d of deepestGroups) {
-          const desc = Object.getOwnPropertyDescriptor(d, 'subRows')
           expect(
-            typeof desc?.get,
+            isLazyProtoProp(d, 'subRows'),
             `${grouping.join('>')} ${order} ${d.id} subRows remains lazy`,
-          ).toBe('function')
+          ).toBe(true)
         }
       }
     }
@@ -5384,9 +5382,9 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
       1,
     )
     expect(
-      typeof Object.getOwnPropertyDescriptor(customLeafGroup, 'subRows')?.get,
+      isLazyProtoProp(customLeafGroup, 'subRows'),
       'deepest subRows stays lazy on bail',
-    ).toBe('function')
+    ).toBe(true)
 
     // 2. Pre-populated _aggregationValuesCache without aggPartialCache entry
     const prePopTable = constructTable({
@@ -5417,9 +5415,9 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
       true,
     )
     expect(
-      typeof Object.getOwnPropertyDescriptor(prePopLeafGroup, 'subRows')?.get,
+      isLazyProtoProp(prePopLeafGroup, 'subRows'),
       'deepest subRows stays lazy on pre-pop bail',
-    ).toBe('function')
+    ).toBe(true)
   })
 
   it('defers child unique array materialization until read, preserves child referential stability, and shares Set across multi-agg unique/uniqueCount', () => {
@@ -5496,9 +5494,9 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
     assertUniqueSetEqual(midArr1, ['red', 'blue'], 'midX unique', false)
     assertUniqueSetEqual(deepArr, ['red'], 'deepP unique', true)
     expect(
-      typeof Object.getOwnPropertyDescriptor(deepP, 'subRows')?.get,
+      isLazyProtoProp(deepP, 'subRows'),
       'deepP subRows remains lazy',
-    ).toBe('function')
+    ).toBe(true)
 
     // 2. Multi-agg ['unique', 'uniqueCount']: shares Set under u:multi so each leaf is read ONCE
     tagReads = 0
@@ -5517,9 +5515,9 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
     )
     expect(multiVal.uniqueCount).toBe(3)
     expect(
-      typeof Object.getOwnPropertyDescriptor(deepP, 'subRows')?.get,
+      isLazyProtoProp(deepP, 'subRows'),
       'deepP subRows remains lazy after multi-agg',
-    ).toBe('function')
+    ).toBe(true)
   })
 
   it('matches frontier oracle for aggregationFn_unique and multi-agg with maxAggregationDepth > 0 on nested subRows trees', () => {
@@ -5692,13 +5690,13 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
       }
 
       expect(
-        typeof Object.getOwnPropertyDescriptor(childX, 'subRows')?.get,
+        isLazyProtoProp(childX, 'subRows'),
         `${order} childX subRows remains lazy`,
-      ).toBe('function')
+      ).toBe(true)
       expect(
-        typeof Object.getOwnPropertyDescriptor(childY, 'subRows')?.get,
+        isLazyProtoProp(childY, 'subRows'),
         `${order} childY subRows remains lazy`,
-      ).toBe('function')
+      ).toBe(true)
     }
   })
 })

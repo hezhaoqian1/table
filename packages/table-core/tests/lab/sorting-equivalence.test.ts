@@ -3402,6 +3402,17 @@ describe('Audit P1 Commit B1: grouped->sorted canonical aggregation, lazy rowsBy
     const origUS = groupedModel.rows[1]!
     const origEUEng = origEU.subRows[0]!
 
+    const isLazyProtoProp = (obj: object, key: string): boolean => {
+      if (Object.hasOwn(obj, key)) return false
+      let proto: object | null = Object.getPrototypeOf(obj)
+      while (proto) {
+        const desc = Object.getOwnPropertyDescriptor(proto, key)
+        if (desc) return typeof desc.get === 'function'
+        proto = Object.getPrototypeOf(proto)
+      }
+      return false
+    }
+
     // Check lazy descriptors BEFORE any Vitest object inspection (e.g. expect(obj).not.toBe(other))
     for (const [label, grp] of [
       ['sortedUS', sortedUS],
@@ -3412,9 +3423,9 @@ describe('Audit P1 Commit B1: grouped->sorted canonical aggregation, lazy rowsBy
       ['origEUEng', origEUEng],
     ] as const) {
       expect(
-        typeof Object.getOwnPropertyDescriptor(grp, 'leafRows')?.get,
+        isLazyProtoProp(grp, 'leafRows'),
         `${label} (${grp.id}) leafRows stays lazy`,
-      ).toBe('function')
+      ).toBe(true)
     }
 
     expect(sortedUS.id).toBe('region:US')
@@ -3431,9 +3442,9 @@ describe('Audit P1 Commit B1: grouped->sorted canonical aggregation, lazy rowsBy
       }
     ).leafRows = []
     expect(
-      typeof Object.getOwnPropertyDescriptor(origUS, 'leafRows')?.get,
+      isLazyProtoProp(origUS, 'leafRows'),
       'origUS.leafRows stays lazy after cloned setter',
-    ).toBe('function')
+    ).toBe(true)
 
     // Reading cloned leafRows returns canonical pre-sort leaves
     const euLeaves = (
