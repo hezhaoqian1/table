@@ -266,27 +266,7 @@ const aggPartialCache = /* @__PURE__ */ new WeakMap<
   object,
   Map<string, unknown>
 >()
-const rawOrigsCache = /* @__PURE__ */ new WeakMap<
-  object,
-  ReadonlyArray<unknown>
->()
 const EVAL_BAIL = /* @__PURE__ */ Symbol()
-
-function toOrigs<TFeatures extends TableFeatures, TData extends RowData>(
-  rows: ReadonlyArray<Row<TFeatures, TData>>,
-): ReadonlyArray<unknown> {
-  const out: Array<unknown> = []
-  for (let i = 0; i < rows.length; i++) out.push(rows[i]!.original)
-  return out
-}
-
-function getRawOrigs<TFeatures extends TableFeatures, TData extends RowData>(
-  raw: ReadonlyArray<Row<TFeatures, TData>>,
-): ReadonlyArray<unknown> {
-  let origs = rawOrigsCache.get(raw)
-  if (!origs) rawOrigsCache.set(raw, (origs = toOrigs(raw)))
-  return origs
-}
 
 function getTrustedBuiltInMeta<
   TFeatures extends TableFeatures,
@@ -313,7 +293,6 @@ type FastAggregateFn<
 > = (
   context: AggregationContext<TFeatures, TData, unknown>,
   key?: string,
-  origs?: ReadonlyArray<unknown>,
 ) => unknown
 
 function accumPartial<TFeatures extends TableFeatures, TData extends RowData>(
@@ -321,15 +300,16 @@ function accumPartial<TFeatures extends TableFeatures, TData extends RowData>(
   rows: ReadonlyArray<Row<TFeatures, TData>>,
   read: ((row: Row<TFeatures, TData>) => unknown) | undefined,
   key?: string,
-  origs?: ReadonlyArray<unknown>,
 ): [number, number] | Set<unknown> {
   if (isMean) {
     let sum = 0
     let count = 0
     for (let i = 0; i < rows.length; i++) {
-      const v = origs
-        ? (origs[i] as Record<string, unknown> | null | undefined)?.[key!]
-        : read!(rows[i]!)
+      const v = read
+        ? read(rows[i]!)
+        : (rows[i]!.original as Record<string, unknown> | null | undefined)?.[
+            key!
+          ]
       const n = typeof v === 'number' ? v : toMeanNumber(v)
       if (!Number.isNaN(n)) {
         sum += n
@@ -341,9 +321,11 @@ function accumPartial<TFeatures extends TableFeatures, TData extends RowData>(
   const set = new Set<unknown>()
   for (let i = 0; i < rows.length; i++) {
     set.add(
-      origs
-        ? (origs[i] as Record<string, unknown> | null | undefined)?.[key!]
-        : read!(rows[i]!),
+      read
+        ? read(rows[i]!)
+        : (rows[i]!.original as Record<string, unknown> | null | undefined)?.[
+            key!
+          ],
     )
   }
   return set
@@ -430,16 +412,12 @@ function runHierarchicalPartial<
     if (parts.length === subRows.length) acc = mergePartials(isMean, parts)
   }
 
-  if (!acc) {
-    const src = getRows()
-    acc = accumPartial(
-      isMean,
-      src,
-      directKey !== undefined ? undefined : getValue,
-      directKey,
-      directKey !== undefined ? toOrigs(src) : undefined,
-    )
-  }
+  acc ??= accumPartial(
+    isMean,
+    getRows(),
+    directKey !== undefined ? undefined : getValue,
+    directKey,
+  )
   if (groupingRow) setRowPartial(groupingRow, key, acc)
   return finishPartial(kind, acc)
 }
@@ -669,17 +647,12 @@ export function aggregateColumnValue<
       }
 
       const usePlain = raw ? topPlain : isPlain(leafRows)
-      const origs = usePlain
-        ? raw
-          ? getRawOrigs(leafRows)
-          : toOrigs(leafRows)
-        : undefined
       if (bitDict) {
-        if (!origs) return EVAL_BAIL
+        if (!usePlain) return EVAL_BAIL
         let mask = 0
-        for (let i = 0; i < origs.length; i++) {
+        for (let i = 0; i < leafRows.length; i++) {
           const v = (
-            origs[i] as Record<string, unknown> | null | undefined
+            leafRows[i]!.original as Record<string, unknown> | null | undefined
           )?.[plainKey!]
           if (typeof v !== 'string') return EVAL_BAIL
           let bit = bitDict[v]
@@ -697,17 +670,15 @@ export function aggregateColumnValue<
         res = accumPartial(
           isMean,
           leafRows,
-          origs ? undefined : fallbackRead,
-          origs ? plainKey : undefined,
-          origs,
+          usePlain ? undefined : fallbackRead,
+          usePlain ? plainKey : undefined,
         )
       } else {
         ctx.rows = leafRows
-        res = origs
+        res = usePlain
           ? (singleDef.aggregate as FastAggregateFn<TFeatures, TData>)(
               ctx,
               plainKey,
-              origs,
             )
           : singleDef.aggregate(ctx)
       }
@@ -815,9 +786,6 @@ export function aggregateColumnValue<
       ? (definition.aggregate as FastAggregateFn<TFeatures, TData>)(
           context,
           plainKey,
-          deferredDeepest && ctxRows === deferredDeepest
-            ? getRawOrigs(ctxRows)
-            : toOrigs(ctxRows),
         )
       : definition.aggregate(context)
   }
