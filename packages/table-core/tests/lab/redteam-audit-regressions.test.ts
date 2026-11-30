@@ -2607,7 +2607,7 @@ describe('red-team audit regressions', () => {
           filterFn: 'equalsString',
           enableGlobalFilter: false,
         },
-        { id: 'num', accessorKey: 'num', filterFn: 'arrIncludes' },
+        { id: 'num', accessorKey: 'num', filterFn: 'arrHas' },
         { id: 'tags', accessorKey: 'tags', filterFn: 'arrIncludesSome' },
       ],
       globalFilterFn: 'includesString',
@@ -2702,12 +2702,19 @@ describe('red-team audit regressions', () => {
     fastTable.setColumnFilters([{ id: 'textEq', value: 'a.b' }])
     expect(fastTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['s5'])
 
-    // arrIncludes (>=4 items with NaN) uses strict === (NaN never matches),
+    // arrHas (>=4 items with NaN) uses strict === (NaN never matches),
     // while arrIncludesSome (>=4 items with NaN) uses SameValueZero (NaN matches).
     fastTable.setColumnFilters([
       { id: 'num', value: [Number.NaN, 99, 100, 101] },
     ])
     expect(fastTable.getFilteredRowModel().rows).toHaveLength(0)
+
+    fastTable.setColumnFilters([
+      { id: 'num', value: [Number.NaN, 1, 100, 101] },
+    ])
+    const num1Ids = fastTable.getFilteredRowModel().rows.map((r) => r.id)
+    expect(num1Ids).toContain('s1')
+    expect(num1Ids).not.toContain('s5')
 
     fastTable.setColumnFilters([
       { id: 'tags', value: [Number.NaN, 99, 100, 101] },
