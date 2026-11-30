@@ -56,41 +56,38 @@ function reduceRange(
   context: AggregationContext<any, any, unknown>,
   mode: -1 | 0 | 1,
   key?: string,
+  origs?: ReadonlyArray<unknown>,
 ): RangeValue | [RangeValue | undefined, RangeValue | undefined] | undefined {
   const rows = context.rows
   let min: RangeValue | undefined
   let max: RangeValue | undefined
   let minNumber = 0
   let maxNumber = 0
-  if (key !== undefined && rows.length) {
-    const v0 = (
-      rows[0]!.original as Record<string, unknown> | null | undefined
-    )?.[key]
+  if (key !== undefined && origs && origs.length) {
+    const v0 = (origs[0] as Record<string, unknown> | null | undefined)?.[key]
     if (typeof v0 === 'number') {
       let lo = v0
       let hi = v0
       if (mode > 0) {
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
+        for (let i = 1; i < origs.length; i++) {
+          const v = (origs[i] as Record<string, unknown> | null | undefined)?.[
+            key
+          ]
           if (typeof v === 'number' && v < lo) lo = v
         }
         return lo
       }
       if (mode < 0) {
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
+        for (let i = 1; i < origs.length; i++) {
+          const v = (origs[i] as Record<string, unknown> | null | undefined)?.[
+            key
+          ]
           if (typeof v === 'number' && v > hi) hi = v
         }
         return hi
       }
-      for (let i = 1; i < rows.length; i++) {
-        const v = (
-          rows[i]!.original as Record<string, unknown> | null | undefined
-        )?.[key]
+      for (let i = 1; i < origs.length; i++) {
+        const v = (origs[i] as Record<string, unknown> | null | undefined)?.[key]
         if (typeof v === 'number') {
           if (v < lo) lo = v
           if (v > hi) hi = v
@@ -103,10 +100,10 @@ function reduceRange(
       if (!Number.isNaN(t0)) {
         min = max = v0
         minNumber = maxNumber = t0
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
+        for (let i = 1; i < origs.length; i++) {
+          const v = (origs[i] as Record<string, unknown> | null | undefined)?.[
+            key
+          ]
           if (v instanceof Date) {
             const t = v.getTime()
             if (t < minNumber) {
@@ -127,10 +124,8 @@ function reduceRange(
   let kind: 0 | 1 | 2 = 0
   for (let i = 0; i < rows.length; i++) {
     const value =
-      key !== undefined
-        ? (rows[i]!.original as Record<string, unknown> | null | undefined)?.[
-            key
-          ]
+      key !== undefined && origs
+        ? (origs[i] as Record<string, unknown> | null | undefined)?.[key]
         : context.getValue(rows[i]!)
     let vk: 0 | 1 | 2 = 0
     let vn = 0
@@ -206,7 +201,8 @@ function makeRangeAggFn<TResult>(
       aggregate: (
         context: AggregationContext<any, any, unknown>,
         key?: string,
-      ) => reduceRange(context, mode, key) as TResult,
+        origs?: ReadonlyArray<unknown>,
+      ) => reduceRange(context, mode, key, origs) as TResult,
       merge: ({ subRowResults }) => mergeRange(subRowResults, mode) as TResult,
     },
     0,
@@ -244,15 +240,14 @@ export const aggregationFn_sum = /* @__PURE__ */ tagAggFn<
     aggregate: (
       context: AggregationContext<any, any, unknown>,
       key?: string,
+      origs?: ReadonlyArray<unknown>,
     ) => {
       const rows = context.rows
       let sum = 0
       for (let i = 0; i < rows.length; i++) {
         const value =
-          key !== undefined
-            ? (
-                rows[i]!.original as Record<string, unknown> | null | undefined
-              )?.[key]
+          key !== undefined && origs
+            ? (origs[i] as Record<string, unknown> | null | undefined)?.[key]
             : context.getValue(rows[i]!)
         sum += typeof value === 'number' ? value : 0
       }
@@ -356,18 +351,19 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn<
     aggregate: (
       context: AggregationContext<any, any, unknown>,
       key?: string,
+      origs?: ReadonlyArray<unknown>,
     ) => {
       const rows = context.rows
       const len = rows.length
       if (!len) return undefined
-      if (key !== undefined && len >= 256) {
+      if (key !== undefined && origs && len >= 256) {
         const hist = new Uint32Array(256)
         let count = 0
         let i = 0
         for (; i < len; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
+          const v = (origs[i] as Record<string, unknown> | null | undefined)?.[
+            key
+          ]
           if (typeof v === 'number' && !Number.isNaN(v)) {
             if ((v & 255) !== v || (!v && 1 / v < 0)) break
             hist[v]!++
@@ -392,10 +388,8 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn<
       let count = 0
       for (let i = 0; i < len; i++) {
         const value =
-          key !== undefined
-            ? (
-                rows[i]!.original as Record<string, unknown> | null | undefined
-              )?.[key]
+          key !== undefined && origs
+            ? (origs[i] as Record<string, unknown> | null | undefined)?.[key]
             : context.getValue(rows[i]!)
         if (typeof value === 'number' && !Number.isNaN(value)) {
           values[count++] = value

@@ -3979,4 +3979,131 @@ describe('red-team audit regressions', () => {
       )?.get,
     ).toBe('function')
   })
+
+  it('44. packed origs aggregation fast path preserves nullish originals, _valuesCache overrides, and multi-column 3-level parity', () => {
+    const d0 = new Date('2022-01-01T00:00:00Z')
+    const d1 = new Date('2023-06-15T00:00:00Z')
+    const d2 = new Date('2024-12-31T00:00:00Z')
+    const data: Array<{
+      id: string
+      g0: string
+      g1: string
+      g2: string
+      sumV: unknown
+      meanV: unknown
+      minV: unknown
+      maxV: unknown
+      extV: unknown
+      dateV: unknown
+      medV: unknown
+      tagV: unknown
+    }> = [
+      {
+        id: 'r0',
+        g0: 'A',
+        g1: 'X',
+        g2: '1',
+        sumV: 10,
+        meanV: '20',
+        minV: 5,
+        maxV: 100,
+        extV: 2,
+        dateV: d1,
+        medV: 10,
+        tagV: 'NYC',
+      },
+      {
+        id: 'r1',
+        g0: 'A',
+        g1: 'X',
+        g2: '1',
+        sumV: 30,
+        meanV: 40,
+        minV: -3,
+        maxV: 200,
+        extV: 8,
+        dateV: d0,
+        medV: 30,
+        tagV: 'SF',
+      },
+      {
+        id: 'r2',
+        g0: 'A',
+        g1: 'Y',
+        g2: '2',
+        sumV: null,
+        meanV: null,
+        minV: undefined,
+        maxV: 50,
+        extV: 4,
+        dateV: d2,
+        medV: 20,
+        tagV: 'NYC',
+      },
+    ]
+    const table = constructTable({
+      features: fullFeatures,
+      data,
+      initialState: { grouping: ['g0', 'g1', 'g2'] },
+      columns: [
+        { accessorKey: 'g0', id: 'g0' },
+        { accessorKey: 'g1', id: 'g1' },
+        { accessorKey: 'g2', id: 'g2' },
+        { accessorKey: 'sumV', id: 'sumV', aggregationFn: 'sum' },
+        { accessorKey: 'meanV', id: 'meanV', aggregationFn: 'mean' },
+        { accessorKey: 'minV', id: 'minV', aggregationFn: 'min' },
+        { accessorKey: 'maxV', id: 'maxV', aggregationFn: 'max' },
+        { accessorKey: 'extV', id: 'extV', aggregationFn: 'extent' },
+        { accessorKey: 'dateV', id: 'dateV', aggregationFn: 'extent' },
+        { accessorKey: 'medV', id: 'medV', aggregationFn: 'median' },
+        { accessorKey: 'tagV', id: 'tagV', aggregationFn: 'uniqueCount' },
+      ],
+    })
+    const l0 = table.getGroupedRowModel().rows[0]!
+    // First column populates rawOrigsCache on L2 private raw arrays
+    expect(l0.getValue('sumV')).toBe(40)
+    expect(l0.getValue('meanV')).toBe(30)
+    expect(l0.getValue('minV')).toBe(-3)
+    expect(l0.getValue('maxV')).toBe(200)
+    expect(l0.getValue('extV')).toEqual([2, 8])
+    expect(l0.getValue('dateV')).toEqual([d0, d2])
+    expect(l0.getValue('medV')).toBe(20)
+    expect(l0.getValue('tagV')).toBe(2)
+
+    // Override _valuesCache on a leaf row AFTER rawOrigsCache was populated:
+    // a freshly evaluated column must observe the override via checkPlainRows bailout
+    const table2 = constructTable({
+      features: fullFeatures,
+      data,
+      initialState: { grouping: ['g0', 'g1', 'g2'] },
+      columns: [
+        { accessorKey: 'g0', id: 'g0' },
+        { accessorKey: 'g1', id: 'g1' },
+        { accessorKey: 'g2', id: 'g2' },
+        { accessorKey: 'sumV', id: 'sumV', aggregationFn: 'sum' },
+        { accessorKey: 'maxV', id: 'maxV', aggregationFn: 'max' },
+      ],
+    })
+    const l0b = table2.getGroupedRowModel().rows[0]!
+    expect(l0b.getValue('sumV')).toBe(40)
+    table2.getCoreRowModel().rows[0]!._valuesCache.maxV = 9999
+    expect(l0b.getValue('maxV')).toBe(9999)
+
+    // Nullish/primitive row.original handled identically without throwing
+    const tableNull = constructTable({
+      features: fullFeatures,
+      data: [
+        null as unknown as { g0: string; v: number },
+        { g0: 'A', v: 7 },
+      ],
+      initialState: { grouping: ['g0'] },
+      columns: [
+        { accessorKey: 'g0', id: 'g0' },
+        { accessorKey: 'v', id: 'v', aggregationFn: 'sum' },
+      ],
+    })
+    expect(
+      tableNull.getGroupedRowModel().rows.map((r) => r.getValue('v')),
+    ).toEqual([0, 7])
+  })
 })
