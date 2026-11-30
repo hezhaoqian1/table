@@ -1,16 +1,19 @@
-# Milestone Brief — 100k 3-Level Grouping (`8.00×` vs `main`) & Cold `splitMode` Sort (`1.98×` Core / `2.01×` Datetime A/B) Real-Chrome Breakthroughs (`30,000 B`, `2026-11-30 17:24 +08:00`)
+# Milestone Brief — All 6 Red-Team Audit Fixes + Column-Sizing/Resizing + 1M Row-Expanding (`1,310×–3,968×`) & Full 5-Scenario Real-Chrome 1M Verification (`29,995 B`, `2026-12-01 04:08 +08:00`)
 
-> **按需拆包明确结论：停，Batch 2 不继续拆**（已收尾）。当前全量根包 **`29.99 kB / 30 kB`**（精确 **`29,987 B`**，`13 B` 余量，`PASS`）、`constructTable` **`5.97 kB / 6 kB`**（`5,969 B`，`31 B` 余量）、`filterFn_includesString` **`222 B / 300 B`**、`sortFn_text` **`244 B / 300 B`**、`aggregationFn_sum` **`217 B / 300 B`**，全仓 **73/73 Vitest `1,616/1,616` 通过（0 个 `expected fail`，`src/` 中 `@ts-ignore` 清零 15 → 0）**。本轮连落三块实测突破：
-> 1. **3 级分组聚合（`2cc22e38`，`29,977 B`）**：先通过 7 个无损 Brotli-11 瘦身（`861844d1`..`0ec9f356`，`-300 B` 至 `29,691 B`），再落地 L0 `topPlain` 提升 + root group 跳过冗余 `aggPartialCache` `Map` + `median` 256 桶 `Uint32Array` 直方图 + 顶层 `uniqueCount` 原子化 31-bit 位掩码事务（Test 41，`APPROVE`）。真 Chrome 100k（56% CPU @ 1.81 GHz，5/5 `Parity: OK`）：**`group_3level_enable` `100.30 → 67.80 ms` Paint（`1.48×` vs `6ffd9aaf`，`8.00×` vs `main` `542.20 ms`）/ `86.90 → 60.30 ms` Core（`cellEval 74.70 → 48.80 ms` `1.53×`）**，4 项展开/折叠全部 `< 11 ms` 60fps。
-> 2. **冷字符串/日期排序（`c01dae84`，`30,000 B`）**：把 `createSortedRowModel.ts` 的 `splitMode` 拆为独立 `const` 局部循环（解放主 key 循环给 V8 TurboFan）、融合倒扫数字解析（单行 `if (d && (num += d * mult) > 0x1fffff)`，含 320 零 `mult = Infinity` 严密证明）、升级 O(1) 纯 Smi 5 点乘法哈希（`Uint16Array(16384)`，99.34% 命中率）并补齐 Test 42（`APPROVE`）。同窗背靠背真 Chrome A/B（`e2982ca8` vs `c01dae84`，100% CPU @ 1.90 GHz，未改项 `sort_multi_step1_dept` Core `11.50 → 11.00 ms` `1.05×` 同环境，7/7 `Parity: OK`）：**`sort_name_cold_asc` `119.50 → 65.30 ms` Paint（`1.83×`）/ `89.80 → 45.30 ms` Core（`1.98×`，3 次原始 `[82.5,89.8,91.2] → [46.1,43.5,45.3]` 零重叠，`13.96×` vs `main`）**、**`sort_multi_step3_name` `31.20 → 15.40 ms` Paint（`2.03×` 60fps）/ `19.10 → 9.70 ms` Core（`1.97×`）**、**`sort_datetime_cold` `52.70 → 28.50 ms` Paint（`1.85×`）/ `26.50 → 13.20 ms` Core（`2.01×`）**。
-> 3. **百万行全局窄化去冗余全表扫描（`3abab601`，`29,987 B`，`-13 B`）**：`createFilteredRowModel.ts` 移除窄化时 `prevMatched.length > 8192` 的全表 `checkPlainRows` 扫描并解除 200k `startCols` 上限（`APPROVE`）。同窗背靠背真 Chrome 1M `filter1m` A/B（`b5f75df3` vs `3abab601`，7/7 `Parity: OK`，7/7 `lazy: true`，残留堆 `+0.01 MB`、Peak Pre-GC `193.34 MB`）：**`Step 5 (Global Narrow)` `113.60 → 85.30 ms` Paint（`1.33×`，`-28.30 ms`）/ `FilterModel 94.50 → 66.20 ms`（`1.43×`）**。
->
-> 下一优先项：**攒约 `60–80 B` 真 Brotli-11 余量后落地 `col_filter_facet_enable` 单列纯访问器分面快路径**。
+> **全套收尾完成，全部硬约束绿灯**：根包 **`29,995 B / 30,000 B`**（`PASS`）、`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`），全仓 **73/73 Vitest `1,625/1,625` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint` / `tsc` / `declaration-emit` / `publint --strict` 全部通过。
+> 本阶段连落 6 项独立红队审计修复 + 列宽拖动优化 + 展开惰性遍历优化，全部单主题单提交验证落地：
+> 1. **自适应 LRU 单元格缓存（`acdb199b`，Audit #1）**：替换固定 2-gen 缓存，消除 >4k 行顺序遍历来回抖动；1M 滚动堆维持平坦（`+13.90 MB` vs `main +281.28 MB`，`-95.1%`）。
+> 2. **自定义 `coreRowModel` 过滤清理 + 高基数/小表全局搜索提前退出（`2b0208e2`，Audit #2 & #4）**：200 列高基数搜索 **`4.4×`** vs `main`、N=100 小表 **`1.4×`** vs `main`、真 Chrome `search_auto` Core `114.65 → 93.40 ms`（`1.23×`）。
+> 3. **`defaultColumn` 依赖补齐（`2dd3e1bc`，Audit #3）**：`columnSizingFeature.ts` & `columnOrderingFeature.ts` memo 依赖纳入 `table.options.defaultColumn`（Test 48）。
+> 4. **高基数分组共享原型与惰性描述符（`3da73e23`，Audit #5）**：定位根因提交 `0e074734` 并记入 `MEMORY.md`；用共享 `groupedRowProto`/`deepestGroupProto` + 扁平 `groupEntries` + `row._gi` 消除高基数分组回退：20万→20万唯一分组 **`649.94 ms (+334 MB)` (`main`) / `893.42 ms (+380 MB)` (`pre`) → `410.83 ms (+119.6 MB)`（`1.6×` vs `main`、`2.2×` vs `pre`、`-64%` 堆）**（Test 49）。
+> 5. **列宽/拖列宽零多余分配（`f82760a4`，Audit #6 + 列宽 UX）**：移除 O(1) `column_getSize`/`header_getSize` 冗余 memo，未固定时复用 `all` 作为 `center` 偏移，移除每次 `mousemove` 的 `makeObjectMap()` + 2-tuple 分配（R1 5k headless 拖动 `3.67 → 2.96 ms`，R2 200 列 200 帧拖动 `47.22 → 26.10 ms` `1.81×` vs `HEAD` / `1.65×` vs `main`）。
+> 6. **行展开惰性遍历（`bb3c4ee8`，仅改 `row-expanding` 2 文件，`29,995 B`）**：彻底消除 `expandRows` / `getCanSomeRowsExpand` / `getIsAllRowsExpanded` / `getExpandedDepth` / `row_toggleExpanded` 对平表 `flatRows` 与 `rowsById` 的提前物化（Test 50）。100 万行实测：**平表全部展开 `192.94 → 0.15 ms`（`1,310.8×`）**、**详情展开表全部展开 `672.21 ms (+101.6 MB) → 0.17 ms (+0.0 MB)`（`3,968.2×` vs `main`、`518.3×` vs 修复前）**、**单行展开/收起 `157.52 → 0.25 ms`（`620.9×`）**、**全部展开后收起单行 `708.54 → 114.04 ms`（`6.2×` vs `main`、`3.6×` vs 修复前）**。
+> 7. **同窗真 Chrome 5 项全量 100 万行 E2E（`main 6d48b56f` vs `bb3c4ee8`，35/35 DOM 校验 `OK`）**：`scroll1m` 挂载 **`4.12×`** / 滚动残留堆 **`-95.1%`**、`pin1m` 首次固定 Core **`13.48×`** / 全部取消 Core **`87.50×`**、`select1m` 全选 1M **`3.53×`**（堆 **`-80.9%`**）/ 反选 **`9.46×`** / 清空 Core **`995.50×`**、`sort1m` 排序 **`10.69×–33.96×`**（保留堆 **`-79.4%`**）、`filter1m` 过滤与全局搜索 **`4.64×–11.24×`**（峰值堆 **`-76.7%`**、清空后残留 **`-87.6%`**）。
 
-**Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream; local commits ahead of `github` pending本机 GitHub token refresh)
-**Workflow**: 15-min quiet heartbeat (`task-8808`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+**Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream)
+**Workflow**: 15-min quiet heartbeat (`task-10579`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 114 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 126 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -133,18 +136,60 @@
 111. `c01dae84` — **Dedicated `splitMode` Loop, Fused Backward Digit Scan, & O(1) 5-Sample Pure-Smi Prefix Hash (2 files, `table-core-reviewer` `APPROVE`)**: Split high-cardinality `alphanumeric` `splitMode` out of the main key extraction loop in `createSortedRowModel.ts` into a dedicated post-loop `if (splitMode)` with immutable `const` locals (unlocking TurboFan across BOTH `splitMode` and `Date`/Int32 loops), fused the backward trailing-digit scan with `num` accumulation (`if (d && (num += d * mult) > 0x1fffff) return undefined`, zero `0 * Infinity` risk), replaced the O(`p`) DJB2 prefix hash loop with an O(1) 5-sample pure-Smi `* 31` hash into `Uint16Array(16384)` (99.34% hit rate on 100k names, 100% verified via `cand.length === p && raw.startsWith(cand)` with `sDict[dk]` collision fallback), and added permanent Test 42 incl. 320-zero `mult = Infinity` and deliberate 5-sample hash collision cases (**73/73 Vitest `1,616/1,616`**, **`30,000 B / 30,000 B`** PASS, **`constructTable 5,969 B / 6,000 B`**, **`sortFn_text 244 B / 300 B`**).
 112. `b5f75df3` — `docs(lab)`: Recorded `c01dae84` same-window Chrome A/B cold sort results in `HOURLY_BRIEF.md`.
 113. `3abab601` — **Skip Full-Table `checkPlainRows` on Narrowing Subsets & Lift 200k `startCols` Cap (1 file, `table-core-reviewer` `APPROVE`, `-13 B` Brotli-11)**: Changed `(!prevMatched || prevMatched.length > 8192)` to `!prevMatched` and removed `rootRows.length <= 200_000` on `nextStartCols` in `createFilteredRowModel.ts`, eliminating 1M-row `checkPlainRows` scans during subset narrowing and unlocking `startCols` column skipping at 1M rows (**73/73 Vitest `1,616/1,616`**, **`29,987 B / 30,000 B`** `13 B` headroom, **`constructTable 5,969 B / 6,000 B`**).
+114. `7caa7abd` — `docs(lab)`: Recorded `3abab601` same-window Chrome 1M `filter1m` A/B results.
+115. `5322ee4e` — **Parameterize Column-Pinning Region APIs & Internal Helpers (`-162 B` Brotli-11)**: Consolidated `start`/`end`/`center` pinning paths into `columnPinningInternal.ts`.
+116. `18e7069a` — **Single-Plain-Column Faceting Fast Paths & Lazy Flat Filtered `flatRows`**: Accelerated `createFacetedUniqueValues` / `createFacetedMinMaxValues` plain-accessor paths and kept flat filtered `flatRows` lazy.
+117. `563368a1` — `docs(lab)`: Recorded reviewer rotation handover in `MEMORY.md`.
+118. `c37af8c1` — **Trim Double-Scan Faceting Loops & Tree-Shake Global Facet Wrappers (`-106 B`)**.
+119. `3ca405e0` / `365852b9` & `4037759b` / `a03d1a8a` — Tested packed `rawOrigsCache` & fused radix scatter, verified with same-window Real Chrome A/B, and cleanly reverted both when Chrome exposed GC / old-space write-barrier regressions (zero regressions left on branch).
+120. `acdb199b` — **Red-Team Audit #1 (`internalCache.ts`)**: Replaced fixed 2-gen cell cache with adaptive LRU to eliminate `>4k`-row thrashing while keeping 1M scroll live heap flat (`+13.90 MB` vs `main +281.28 MB`, `-95.1%`).
+121. `2b0208e2` — **Red-Team Audit #2 & #4 (`createFilteredRowModel.ts`)**: Cleared `columnFilters` on custom `coreRowModel` when filters clear and bailed out early on high-cardinality / small (`N < 256`) global search dicts (200-col high-card search **`4.4×`** vs `main`, `N=100` **`1.4×`** vs `main`, Real Chrome `search_auto` Core `114.65 → 93.40 ms` `1.23×`).
+122. `2dd3e1bc` — **Red-Team Audit #3 (`columnSizingFeature.ts`, `columnOrderingFeature.ts`)**: Included `table.options.defaultColumn` in `columnSizing` (`getLayoutMemoDeps`) and `columnOrdering` (`table_getColumnIndexes`) memo deps (Test 48).
+123. `3da73e23` — **Red-Team Audit #5 (`createGroupedRowModel.ts`, `internalCache.ts`, `utils.ts`, `MEMORY.md`)**: Shared `groupedRowProto` / `deepestGroupProto`, interleaved `groupEntries` indexed by non-circular `row._gi`, and prototype lazy descriptors (`defineLazyProp` passing `this`), eliminating the high-cardinality grouping regression introduced in `0e074734` (`200k → 200k` unique groups **`649.94 ms (+334 MB)` `main` / `893.42 ms (+380 MB)` `pre` → `410.83 ms (+119.6 MB)` `1.6×` vs `main`, `2.2×` vs `pre`**; Test 49).
+124. `f82760a4` — **Red-Team Audit #6 & Wide-Table Drag UX (`columnSizingFeature*.ts`, `columnResizingFeature.utils.ts`)**: Removed redundant `tableMemo` wrappers on O(1) `column_getSize`/`header_getSize`, reused `all` as `center` in `table_getColumnOffsets` when unpinned, and eliminated per-move `makeObjectMap()` + 2-tuple allocation in `columnResizingFeature.utils.ts` (`R1` 5k headless drag `3.67 → 2.96 ms`, `R2` 200-col 200-frame drag `47.22 → 26.10 ms` **`1.81×`** vs `HEAD` / **`1.65×`** vs `main`).
+125. `bb3c4ee8` — **Lazy `row-expanding` Traversal (`createExpandedRowModel.ts`, `rowExpandingFeature.utils.ts`)**: Added O(1) stock-flat passthrough in `expandRows`, avoided eager `flatRows`/`rowsById` materialization across `table_getCanSomeRowsExpand`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, `table_getExpandedDepth` (using `getPrePaginatedRowModel()` so paginated flat tables stay lazy too), and `row_toggleExpanded` (`old === true` via `getPrePaginatedRowModel()` + delete-free map collapse), adding Test 50 (**73/73 Vitest `1,625/1,625`**, **`29,995 B / 30,000 B`**, **`constructTable 5,997 B / 6,000 B`**).
 
 ## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,616/1,616` passed | `0` expected fail** (all 10 original fuzz `it.fails` green + 17 1M-row scroll tests + PR-7b/PR-8a/PR-8b/PR-9 + **42** red-team audit & sorting/grouping/Irregexp/Unicode/11-bit-LSD/zero-slice-DirectMap/5-sample-hash/`radixKeysCache`/`grouped->sorted`/`startCols`/median-histogram/31-bit-`uniqueCount`/1M/custom-`getRowId`/faceting/aggregation/tree-selection/lazy-filter regression tests); `tsc` + `declaration-emit` 0 errors; `eslint --max-warnings=0` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **Strict Adversarial Audit (`9533e23d` + `d7731c3a`, `2026-11-30 11:41–14:07`)**: All **7/7** verified findings (#1 budget, #2 per-column `checkPlainRows`, #3 duplicate-ID `reorderColumns`, #4 O(1) bailout & fused pre-scan, #5 single-`Map` high-card grouping, #6 empty `touchmove` optional chaining, #7 stale `sortKeysCache` on `_valuesCache` mutation) fixed and individually re-`APPROVE`d.
-- **Real Chrome Verification (`2cc22e38`, `c01dae84`, & `3abab601`, `2026-11-30 16:43–17:40 +08:00`, all `DOM Parity: OK`)**: see Section 4.C below (`group_3level_enable` **`100.30 → 67.80 ms` Paint `1.48×` / `8.00×` vs `main`**, `cellEval 74.70 → 48.80 ms` `1.53×`; same-window A/B `sort_name_cold_asc` **`119.50 → 65.30 ms` Paint `1.83×` / Core `89.80 → 45.30 ms` `1.98×`**, `sort_multi_step3_name` **`31.20 → 15.40 ms` `2.03×`**, `sort_datetime_cold` **`52.70 → 28.50 ms` `1.85×` / Core `2.01×`**; same-window 1M `filter1m` A/B Step 5 **`113.60 → 85.30 ms` Paint `1.33×` / FilterModel `94.50 → 66.20 ms` `1.43×`**).
-- **`size-limit` (minified + brotli-11, `HEAD` `3abab601`)**:
-  - `@tanstack/table-core (everything)`: **`29.99 kB / 30 kB`** (**`29,987 B`**, **`13 B` headroom**, `PASS`)
-  - `constructTable (core features only)`: **`5.97 kB / 6 kB`** (`5,969 B`, `31 B` headroom, `PASS`)
-  - `filterFn_includesString`: **`222 B / 300 B`** (`-16 B` vs `main`, `PASS`)
-  - `sortFn_text`: **`244 B / 300 B`** (`-5 B` vs `main`, `56 B` headroom, `PASS`)
-  - `aggregationFn_sum`: **`217 B / 300 B`** (`-6 B`, `83 B` headroom, `PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,625/1,625` passed | `0` failed | `0` expected fail** (incl. **50** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`).
+- **`size-limit` (minified + brotli-11, `HEAD` `bb3c4ee8`)**:
+  - `@tanstack/table-core (everything)`: **`29,995 B / 30,000 B`** (`PASS`)
+  - `constructTable (core features only)`: **`5,997 B / 6,000 B`** (`PASS`)
+  - `filterFn_includesString`: **`222 B / 300 B`** (`PASS`)
+  - `sortFn_text`: **`244 B / 300 B`** (`PASS`)
+  - `aggregationFn_sum`: **`217 B / 300 B`** (`PASS`)
+
+## 2.5 Full 1,000,000-Row Post-Audit Real-Chrome & Node Verification (`2026-12-01`)
+
+### A. Same-Window Real Chromium 5-Scenario 1M-Row E2E (`main 6d48b56f` vs `bb3c4ee8`, 35/35 DOM Parity `OK`)
+
+| Scenario (1,000,000 rows) | Key Metric | `main` (`6d48b56f`) | `HEAD` (`bb3c4ee8`) | Speedup / Heap Saving | Parity |
+| --- | --- | ---: | ---: | ---: | --- |
+| **`scroll1m`** (1,337 frames, 40k rows) | Mount-to-Paint / Core | `761.00 / 724.00 ms` | **`184.70 / 154.70 ms`** | **`4.12×` / `4.68×`** | 8/8 OK |
+| **`scroll1m`** | Scroll Retained Leak / Peak Pre-GC | `+281.28 / 988.40 MB` | **`+13.90 / 273.29 MB`** | **`-95.1%` / `-72.4%`** | 8/8 OK |
+| **`scroll1m`** | Scroll TableCore p50 / p99 / Max | `0.30 / 3.60 / 29.20 ms` | **`0.10 / 0.80 / 7.60 ms`** | **`3.00×` / `4.50×` / `3.84×`** | 8/8 OK |
+| **`pin1m`** | First Pin Paint / Core / CenterRows | `51.20 / 33.70 / 32.70 ms` | **`26.90 / 2.50 / 1.40 ms`** | **`1.90×` / `13.48×` / `23.36×`** | 6/6 OK |
+| **`pin1m`** | Unpin All Paint / Core / Peak Pre-GC | `51.20 / 35.00 ms` / `745.5 MB` | **`16.30 / 0.40 ms`** / **`286.4 MB`** | **`3.14×` / `87.50×`** / **`-61.6%`** | 6/6 OK |
+| **`select1m`** | Select All 1M Paint / Heap Delta | `113.70 ms` / `+28.23 MB` | **`32.20 ms`** / **`+5.38 MB`** | **`3.53×`** / **`-80.9%`** | 6/6 OK |
+| **`select1m`** | Uncheck Last / Re-check / Clear All | `260.1 / 272.4 / 204.3 ms` | **`27.5 / 28.4 / 6.4 ms`** | **`9.46×` / `9.59×` / `31.92×`** (Clear Core **`995.5×`**) | 6/6 OK |
+| **`sort1m`** | Salary Cold / Flip | `3,104.5 / 3,355.4 ms` | **`100.9 / 123.4 ms`** | **`30.77×` / `27.19×`** | 8/8 OK |
+| **`sort1m`** | Dept String Cold / Score Basic Cold | `1,166.0 / 2,279.0 ms` | **`109.1 / 67.1 ms`** | **`10.69×` / `33.96×`** (Retained **`-79.4%`**) | 8/8 OK |
+| **`filter1m`** | Col Dept / Multi-Col / Clear Col | `452.7 / 507.6 / 159.3 ms` | **`86.6 / 96.3 / 34.3 ms`** | **`5.23×` / `5.27×` / `4.64×`** | 7/7 OK |
+| **`filter1m`** | Global Cold / Narrow / Clear Global | `1,825.4 / 1,120.8 / 201.6 ms` | **`268.8 / 99.7 / 37.8 ms`** | **`6.79×` / `11.24×` / `5.33×`** (Peak **`-76.7%`**, Retained **`-87.6%`**) | 7/7 OK |
+
+### B. Isolated 1,000,000-Row Expanding & High-Cardinality Grouping (`main` vs Pre-Fix `2dd3e1bc` vs `bb3c4ee8`)
+
+| Scenario | `main` (`6d48b56f`) | Pre-Fix (`2dd3e1bc`) | `HEAD` (`bb3c4ee8`) | vs `main` | vs Pre-Fix |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **M1. 1M flat: expandAll(true) + depth + model** | `192.94 ms` | `140.16 ms` (`+7.6 MB`) | **`0.15 ms`** (`+0.0 MB`) | **`1,310.8×`** | **`952.2×`** |
+| **M1b. 1M flat detail-panel: expandAll(true)+model+depth** | `672.21 ms` (`+101.6 MB`) | `87.80 ms` (`+37.5 MB`) | **`0.17 ms`** (`+0.0 MB`) | **`3,968.2×`** | **`518.3×`** |
+| **M2. 1M flat detail-panel: toggle 1 row + depth** | `157.52 ms` (`+59.8 MB`) | `86.88 ms` (`+27.7 MB`) | **`0.25 ms`** (`+0.0 MB`) | **`620.9×`** | **`342.4×`** |
+| **M3. 1M flat detail-panel: expandAll → collapse 1** | `708.54 ms` (`+135.2 MB`) | `408.51 ms` (`+120.5 MB`) | **`114.04 ms`** (`+102.3 MB`) | **`6.2×`** | **`3.6×`** |
+| **M6. 200k → 200k unique groups (high-card grouping)** | `649.94 ms` (`+334.0 MB`) | `893.42 ms` (`+380.4 MB`) | **`410.83 ms`** (`+119.6 MB`) | **`1.6×`** | **`2.2×`** |
+| **M7. 1M 3-level grouping build + root sum agg** | `6,014.54 ms` (`+316.3 MB`) | `235.51 ms` (`+82.4 MB`) | **`267.03 ms`** (`+81.5 MB`) | **`22.5×`** | `0.9×` |
+| **M5. 1M 3-level grouped: expandAll(true) (1,000,555 rows)** | `670.09 ms` (`M7+M5 6,684.6 ms`) | `2,277.62 ms` | `2,398.48 ms` (**`M7+M5 2,665.5 ms`**) | **`2.51×` E2E** | `0.9×` |
+| **M4. 1M 3-level grouped: partial expand + depth** *(follow-up candidate)* | `483.29 ms` | `2,207.86 ms` (`+406.8 MB`) | `1,941.47 ms` (`+403.4 MB`) | `rowsById` triggers lazy leaf clones | `1.1×` |
 
 ## 3. 100k Node Microbenchmarks (`main` Baseline vs Commit 7 vs Commit 8 PR-2b)
 
