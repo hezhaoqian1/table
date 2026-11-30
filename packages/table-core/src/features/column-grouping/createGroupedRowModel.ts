@@ -93,11 +93,8 @@ interface GroupTrieNode<
   TFeatures extends TableFeatures,
   TData extends RowData,
 > {
-  readonly k: string
   readonly rows: Array<Row<TFeatures, TData>>
-  d?: Record<string, GroupTrieNode<TFeatures, TData>>
-  m?: Map<string, GroupTrieNode<TFeatures, TData>>
-  l?: Array<GroupTrieNode<TFeatures, TData>>
+  c?: Map<string, GroupTrieNode<TFeatures, TData>>
 }
 
 function _createGroupedRowModel<
@@ -140,13 +137,10 @@ function _createGroupedRowModel<
     rowModel.flatRows.length === rowModel.rows.length
   const protoGetValue = getRowProtoGetValue(table)
 
-  // Single-pass N-level Trie grouping preserving exact insertion order
-  // (including numeric-string keys like "10" before "2" via parallel list)
+  // Single-pass N-level Trie grouping preserving exact JS Map insertion order
   const root: GroupTrieNode<TFeatures, TData> = {
-    k: '',
     rows: [],
-    d: makeObjectMap(),
-    l: [],
+    c: new Map(),
   }
   const sourceRows = rowModel.rows
   const sourceLen = sourceRows.length
@@ -158,31 +152,16 @@ function _createGroupedRowModel<
     hasChild: boolean,
   ) => {
     const key = typeof rawVal === 'string' ? rawVal : String(rawVal)
-    const map = cur.m
-    let node = map ? map.get(key) : cur.d![key]
+    const map = cur.c!
+    let node = map.get(key)
     if (!node) {
-      const list = cur.l!
-      node = {
-        k: key,
-        rows: [row],
-        d: hasChild ? makeObjectMap() : undefined,
-        l: hasChild ? [] : undefined,
-      }
-      if (map) {
-        map.set(key, node)
-      } else if (list.length === 256) {
-        const promoted = new Map<string, GroupTrieNode<TFeatures, TData>>()
-        for (let j = 0; j < list.length; j++) {
-          const item = list[j]!
-          promoted.set(item.k, item)
-        }
-        promoted.set(key, node)
-        cur.m = promoted
-        cur.d = undefined
-      } else {
-        cur.d![key] = node
-      }
-      list.push(node)
+      map.set(
+        key,
+        (node = {
+          rows: [row],
+          c: hasChild ? new Map() : undefined,
+        }),
+      )
     } else {
       node.rows.push(row)
     }
@@ -304,17 +283,16 @@ function _createGroupedRowModel<
   // Materialize only synthetic group rows eagerly; leaf cloning, flatRows,
   // and rowsById stay lazy until first read.
   const buildGroupRows = (
-    groupList: ReadonlyArray<GroupTrieNode<TFeatures, TData>>,
+    groupMap: Map<string, GroupTrieNode<TFeatures, TData>>,
     depth: number,
     parentId?: string,
   ): Array<Row<TFeatures, TData>> => {
     const columnId = existingGrouping[depth]!
     const isDeepestGroup = depth === depthCount - 1
     const groupedResult: Array<Row<TFeatures, TData>> = []
+    let index = 0
 
-    for (let index = 0; index < groupList.length; index++) {
-      const node = groupList[index]!
-      const groupingValue = node.k
+    for (const [groupingValue, node] of groupMap) {
       const groupedRows = node.rows
       const id = parentId
         ? `${parentId}>${columnId}:${groupingValue}`
@@ -331,7 +309,7 @@ function _createGroupedRowModel<
         table,
         id,
         firstLeaf.original,
-        index,
+        index++,
         depth,
         undefined,
         parentId,
@@ -340,7 +318,7 @@ function _createGroupedRowModel<
       if (isDeepestGroup) {
         setGroupedRowRawRows(row, groupedRows)
       } else {
-        row.subRows = buildGroupRows(node.l!, depth + 1, id)
+        row.subRows = buildGroupRows(node.c!, depth + 1, id)
         setGroupedRowClonedResolver(row, () =>
           resolveClonedRows(row, groupedRows),
         )
@@ -481,7 +459,7 @@ function _createGroupedRowModel<
     return groupedResult
   }
 
-  out.rows = buildGroupRows(root.l!, 0)
+  out.rows = buildGroupRows(root.c!, 0)
 
   defineLazyProp(out, 'flatRows', () => {
     const flat: Array<Row<TFeatures, TData>> = []

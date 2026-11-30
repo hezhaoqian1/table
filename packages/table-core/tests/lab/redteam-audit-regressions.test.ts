@@ -4,7 +4,10 @@ import {
   columnFacetingFeature,
   columnFilteringFeature,
   columnGroupingFeature,
+  columnOrderingFeature,
   columnPinningFeature,
+  columnResizingFeature,
+  columnSizingFeature,
   columnVisibilityFeature,
   constructSortFn,
   constructTable,
@@ -2899,5 +2902,76 @@ describe('red-team audit regressions', () => {
     table.setGrouping([])
     table.setGrouping(['g'])
     expect(table.getGroupedRowModel().rows[0]!.getValue('val')).toBe(6000)
+  })
+
+  it('38. reorderColumns preserves duplicate-ID columns and first-match order, and synthetic empty touchmove does not throw', () => {
+    const orderResizeFeatures = testFeatures({
+      columnGroupingFeature,
+      columnOrderingFeature,
+      columnResizingFeature,
+      columnSizingFeature,
+    })
+    const table = constructTable({
+      features: orderResizeFeatures,
+      data: [{ a: 1, b: 2 }],
+      columns: [
+        { id: 'a', accessorKey: 'a', header: 'A1' },
+        { id: 'b', accessorKey: 'b', header: 'B' },
+      ],
+      initialState: {
+        columnOrder: ['b', 'a'],
+        grouping: ['a'],
+      },
+      groupedColumnMode: 'reorder',
+    })
+
+    const colA1 = { ...table.getColumn('a')!, _tag: 'A1' }
+    const colA2 = { ...table.getColumn('a')!, _tag: 'A2' }
+    const colB = { ...table.getColumn('b')!, _tag: 'B' }
+
+    // 1. table_getOrderColumnsFn must not drop duplicate-ID columns
+    table.setGrouping([])
+    const orderFn = table.getOrderColumnsFn()
+    const ordered = orderFn([colA1, colA2, colB] as never) as unknown as Array<{
+      id: string
+      _tag: string
+    }>
+    expect(ordered.map((c) => c._tag)).toEqual(['B', 'A1', 'A2'])
+
+    // 2. orderColumns ('reorder') must pick FIRST match (A1) for duplicate IDs
+    table.setColumnOrder([])
+    table.setGrouping(['a'])
+    const groupedOrdered = table.getOrderColumnsFn()(
+      [colA1, colA2, colB] as never,
+    ) as unknown as Array<{ id: string; _tag: string }>
+    expect(groupedOrdered.map((c) => c._tag)).toEqual(['A1', 'B'])
+
+    // 3. Synthetic touchmove with empty touches array must not throw
+    const listeners = new Map<string, EventListener>()
+    const fakeDoc = {
+      addEventListener: (type: string, fn: EventListener) =>
+        listeners.set(type, fn),
+      removeEventListener: (type: string) => listeners.delete(type),
+    } as unknown as Document
+    const header = table.getHeaderGroups()[0]!.headers[0]!
+    const startResize = header.getResizeHandler(fakeDoc)
+    startResize({
+      type: 'touchstart',
+      touches: [{ clientX: 100 }],
+    })
+    const onTouchMove = listeners.get('touchmove')!
+    expect(onTouchMove).toBeTypeOf('function')
+    expect(() =>
+      onTouchMove({
+        type: 'touchmove',
+        touches: [],
+        cancelable: false,
+      } as unknown as Event),
+    ).not.toThrow()
+    listeners.get('touchend')?.({
+      type: 'touchend',
+      touches: [],
+      cancelable: false,
+    } as unknown as Event)
   })
 })

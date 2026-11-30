@@ -186,29 +186,18 @@ function reorderColumns<
   orderIds: ReadonlyArray<string>,
   dedupe: boolean,
 ): Array<Column_Internal<TFeatures, TData, unknown>> {
-  const byId = new Map<string, Column_Internal<TFeatures, TData, unknown>>()
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i]!
-    byId.set(column.id, column)
-  }
-
   const ordered: Array<Column_Internal<TFeatures, TData, unknown>> = []
-  const used = dedupe ? undefined : new Set<string>()
+  const rem = columns.slice()
   for (let i = 0; i < orderIds.length; i++) {
     const id = orderIds[i]!
-    const column = byId.get(id)
-    if (column) {
-      ordered.push(column)
-      if (used) used.add(id)
-      else byId.delete(id)
+    const idx = rem.findIndex((c) => c.id === id)
+    if (idx !== -1) {
+      ordered.push(dedupe ? rem.splice(idx, 1)[0]! : rem[idx]!)
     }
   }
-
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i]!
-    if (used ? !used.has(column.id) : byId.has(column.id)) ordered.push(column)
-  }
-  return ordered
+  return ordered.concat(
+    dedupe ? rem : rem.filter((c) => !orderIds.includes(c.id)),
+  )
 }
 
 /**

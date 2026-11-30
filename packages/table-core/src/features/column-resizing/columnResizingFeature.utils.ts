@@ -286,7 +286,7 @@ export function header_getResizeHandler<
             'touchmove',
             (e) => {
               stop(e)
-              onMove((e as TouchEvent).touches[0]!.clientX)
+              onMove((e as TouchEvent).touches[0]?.clientX)
             },
           ],
           [
