@@ -2504,15 +2504,15 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
       (r) => r.extraA,
     ]
 
-    // 1. Monotonic typing ('a' -> 'al' -> 'alpha'): verify exact 2048 hard cap & auto-saturation
+    // 1. Monotonic typing ('a' -> 'al' -> 'alpha'): verify early 64-entry saturation on 0-hit high-card column
     table.setGlobalFilter('a')
     const v1StepA = captureLowerCacheMaps(() => table.getFilteredRowModel())
     expect(v1StepA.maps.length).toBe(3)
     expect(v1StepA.maps.every((m) => m.size <= 2048)).toBe(true)
     expect(v1StepA.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
-      2, 5, 2048,
+      2, 5, 64,
     ])
-    expect(v1StepA.setCalls).toBe(2055)
+    expect(v1StepA.setCalls).toBe(71)
     assertFilteredRowModelMatchesIds(
       table,
       computeBruteForceGlobalIds(data1, accessors1, 'a', false),
@@ -2565,7 +2565,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     expect(v2Swap.maps.every((m) => !v1MapSet.has(m))).toBe(true)
     expect(v2Swap.maps.every((m) => m.size <= 2048)).toBe(true)
     expect(v2Swap.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
-      2, 5, 2048,
+      2, 5, 64,
     ])
     assertFilteredRowModelMatchesIds(
       table,
@@ -2608,7 +2608,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     expect(colsSwap.maps.every((m) => !v2MapSet.has(m))).toBe(true)
     expect(colsSwap.maps.every((m) => m.size <= 2048)).toBe(true)
     expect(colsSwap.maps.map((m) => m.size).sort((a, b) => a - b)).toEqual([
-      2, 5, 2048,
+      2, 5, 64,
     ])
     assertFilteredRowModelMatchesIds(
       table,
@@ -2647,7 +2647,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     expect(defKeySwap.maps.length).toBe(3)
     expect(defKeySwap.maps.every((m) => !colsSwapMapSet.has(m))).toBe(true)
     expect(defKeySwap.maps.every((m) => m.size <= 2048)).toBe(true)
-    expect(Math.max(...defKeySwap.maps.map((m) => m.size))).toBe(2048)
+    expect(Math.max(...defKeySwap.maps.map((m) => m.size))).toBe(64)
 
     const accessors3: ReadonlyArray<(row: CacheRow) => unknown> = [
       (r) => r.altDept,
@@ -2689,7 +2689,7 @@ describe('PR-2b: bounded lowerCache, lazy rowsById & Unicode parity', () => {
     expect(defFnSwap.maps.length).toBe(3)
     expect(defFnSwap.maps.every((m) => !defKeySwapMapSet.has(m))).toBe(true)
     expect(defFnSwap.maps.every((m) => m.size <= 2048)).toBe(true)
-    expect(Math.max(...defFnSwap.maps.map((m) => m.size))).toBe(2048)
+    expect(Math.max(...defFnSwap.maps.map((m) => m.size))).toBe(64)
 
     const accessors4: ReadonlyArray<(row: CacheRow) => unknown> = [
       defaultAccessorFn,

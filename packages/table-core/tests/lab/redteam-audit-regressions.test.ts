@@ -4253,4 +4253,132 @@ describe('red-team audit regressions', () => {
       expect(rowsS[i]!.getVisibleCells()).toBe(oscSnap[i - 20000])
     }
   })
+
+  it('47. clears stale row.columnFilters on custom coreRowModel, avoids shadowing own columnFilters, and keeps high-card/small global search exact', () => {
+    // 47a: custom coreRowModel without prototype setter must clear row.columnFilters when filters reset
+    const customCore =
+      () =>
+      (table: { options: { data: ReadonlyArray<{ name: string }> } }) => {
+        let cached:
+          | {
+              rows: Array<Record<string, unknown>>
+              flatRows: Array<Record<string, unknown>>
+              rowsById: Record<string, Record<string, unknown>>
+            }
+          | undefined
+        return () => {
+          if (cached) return cached
+          const rows = table.options.data.map((original, i) => ({
+            id: String(i),
+            index: i,
+            depth: 0,
+            original,
+            subRows: [],
+            table,
+            getValue: (id: string) =>
+              (original as Record<string, unknown>)[id],
+          }))
+          return (cached = {
+            rows,
+            flatRows: rows,
+            rowsById: Object.fromEntries(rows.map((r) => [r.id, r])),
+          })
+        }
+      }
+
+    const customFeatures = testFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+      filterFns,
+      coreRowModel: customCore() as never,
+      filteredRowModel: createFilteredRowModel(),
+    })
+
+    const customTable = constructTable({
+      features: customFeatures,
+      data: [{ name: 'Alice' }, { name: 'Bob' }],
+      columns: [{ accessorKey: 'name' }],
+    })
+    customTable.setColumnFilters([{ id: 'name', value: 'Alice' }])
+    expect(customTable.getFilteredRowModel().rows.map((r) => r.original.name)).toEqual([
+      'Alice',
+    ])
+    expect(
+      customTable.getCoreRowModel().rows.map((r) => ({ ...r.columnFilters })),
+    ).toEqual([{ name: true }, { name: false }])
+
+    customTable.setColumnFilters([])
+    expect(customTable.getFilteredRowModel().rows.length).toBe(2)
+    expect(
+      customTable.getCoreRowModel().rows.map((r) => ({ ...r.columnFilters })),
+    ).toEqual([{}, {}])
+
+    // 47b: stock coreRowModel + plugin initRowInstanceData defining own columnFilters via defineProperty
+    const ownPropFeature = {
+      initRowInstanceData: (row: object) => {
+        Object.defineProperty(row, 'columnFilters', {
+          value: {},
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        })
+      },
+    }
+    const ownPropTable = constructTable({
+      features: {
+        ...testFeatures({
+          columnFilteringFeature,
+          globalFilteringFeature,
+          filterFns,
+          filteredRowModel: createFilteredRowModel(),
+        }),
+        ownPropFeature,
+      },
+      data: [{ name: 'Alice' }, { name: 'Bob' }],
+      columns: [{ accessorKey: 'name' }],
+    })
+    ownPropTable.setColumnFilters([{ id: 'name', value: 'Alice' }])
+    expect(ownPropTable.getFilteredRowModel().rows.length).toBe(1)
+    expect(
+      ownPropTable.getCoreRowModel().rows.map((r) => ({ ...r.columnFilters })),
+    ).toEqual([{ name: true }, { name: false }])
+    ownPropTable.setColumnFilters([])
+    expect(ownPropTable.getFilteredRowModel().rows.length).toBe(2)
+    expect(
+      ownPropTable.getCoreRowModel().rows.map((r) => ({ ...r.columnFilters })),
+    ).toEqual([{}, {}])
+
+    // 47c: repeating medium-cardinality column (>2048 distinct with hits) still matches past 2048 cap,
+    // and small table (<256 rows) matches identically without dicts
+    const medData = Array.from({ length: 2600 }, (_, i) => ({
+      id: `m${i}`,
+      // First 40 rows repeat 'rep-0'..'rep-19' twice (20 hits before s=64), then unique up to 2600
+      tag: i < 40 ? `rep-${i % 20}` : i === 2550 ? 'Needle-Match' : `u-${i}`,
+    }))
+    const medTable = constructTable({
+      features: fullFeatures,
+      data: medData,
+      columns: [{ id: 'tag', accessorKey: 'tag', enableGlobalFilter: true }],
+      globalFilterFn: 'includesString',
+    })
+    medTable.setGlobalFilter('needle')
+    expect(medTable.getFilteredRowModel().rows.map((r) => r.original.id)).toEqual([
+      'm2550',
+    ])
+
+    const smallData = Array.from({ length: 80 }, (_, i) => ({
+      id: `s${i}`,
+      tag: i === 42 ? 'Target-Row' : `other-${i}`,
+    }))
+    const smallTable = constructTable({
+      features: fullFeatures,
+      data: smallData,
+      columns: [{ id: 'tag', accessorKey: 'tag', enableGlobalFilter: true }],
+      globalFilterFn: 'includesString',
+    })
+    smallTable.setGlobalFilter('target')
+    expect(smallTable.getFilteredRowModel().rows.map((r) => r.original.id)).toEqual([
+      's42',
+    ])
+  })
 })

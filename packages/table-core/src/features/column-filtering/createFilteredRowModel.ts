@@ -103,7 +103,7 @@ function getTrustedFilterKind<
     : 0
 }
 
-// Bit 1: hadFilters, Bit 2: hadMeta
+// Bit 1: hadFilters, Bit 2: hadMeta, Bit 4: hadOwnFilters
 const rowModelFilterFlags = /* @__PURE__ */ new WeakMap<object, number>()
 
 function recordStrMatch(
@@ -113,11 +113,14 @@ function recordStrMatch(
   str: string,
   hit: boolean,
   cap: number,
+  hits?: Uint32Array,
 ): boolean {
   const d = dicts[c] || (dicts[c] = makeObjectMap())
-  if (sizes[c]! < cap) {
+  const s = sizes[c]!
+  const h = hits ? hits[c]! : 1
+  if (s < cap && (s !== 64 || h > 0) && (s !== 256 || h >= 16)) {
     d[str] = hit
-    sizes[c]!++
+    sizes[c] = s + 1
   } else dicts[c] = null
   return hit
 }
@@ -132,6 +135,7 @@ function makeFastColMatcher<
   pk: string | undefined,
   columnsVersion: number,
   protoGetValue: unknown,
+  useDict: boolean,
 ):
   | ((
       row: Row<TFeatures, TData>,
@@ -158,7 +162,7 @@ function makeFastColMatcher<
     const test =
       matcher instanceof RegExp ? (s: string) => matcher.test(s) : matcher
     const dicts: Array<Record<string, boolean> | null | undefined> = [
-      cs ? null : undefined,
+      cs || !useDict ? null : undefined,
     ]
     const sizes = new Uint32Array(1)
     return (row, orig) => {
@@ -214,14 +218,18 @@ function makeFastGlobalMatcher<
   query: string,
   columnsVersion: number,
   protoGetValue: unknown,
+  useDict: boolean,
 ): (
   row: Row<TFeatures, TData>,
   orig: Record<string, unknown> | null | undefined,
   startCol: number,
 ) => number {
   const n = cols.length
-  const dicts = new Array<Record<string, boolean> | null | undefined>(n)
-  const sizes = new Uint32Array(n)
+  const dicts = useDict
+    ? new Array<Record<string, boolean> | null | undefined>(n)
+    : undefined
+  const sizes = useDict ? new Uint32Array(n) : undefined
+  const hits = useDict ? new Uint32Array(n) : undefined
   const [
     k0,
     k1,
@@ -250,15 +258,18 @@ function makeFastGlobalMatcher<
     if (raw == null || (typeof raw === 'number' && !canMatchNum)) return false
     const norm = typeof raw === 'string' ? raw : String(raw)
     if (norm.length < qLen) return false
-    const d = dicts[c]
-    if (d !== null) {
+    const d = dicts?.[c]
+    if (dicts && d !== null) {
       const hit = d?.[norm]
-      if (hit !== undefined) return hit
+      if (hit !== undefined) {
+        hits![c]!++
+        return hit
+      }
     }
     const hit = re ? re.test(norm) : (matcher as (s: string) => boolean)(norm)
-    return d === null
+    return !dicts || d === null
       ? hit
-      : recordStrMatch(dicts, sizes, c, norm, hit, 2048)
+      : recordStrMatch(dicts, sizes!, c, norm, hit, 2048, hits)
   }
 
   return (row, orig, sc) => {
@@ -407,7 +418,7 @@ function _createFilteredRowModel<
 
   if (!rowModel.rows.length || (!columnFilters?.length && !hasGlobalFilter)) {
     setTableFlatRowFilters(table)
-    const resetFilters = !!((flags & 1) && hasOwnFilters)
+    const resetFilters = !!((flags & 4) || ((flags & 1) && hasOwnFilters))
     const resetMeta = !!(flags & 2)
     if (resetFilters || resetMeta) {
       const flatRows = (
@@ -470,6 +481,7 @@ function _createFilteredRowModel<
         plainKey,
         columnsVersion,
         protoGetValue,
+        flatRows.length >= 256,
       )
       if (!fastMatcher) hasCustomColFilter = true
 
@@ -535,6 +547,7 @@ function _createFilteredRowModel<
             fastGlobalQuery,
             columnsVersion,
             protoGetValue,
+            flatRows.length >= 256,
           )
         }
       }
@@ -552,7 +565,8 @@ function _createFilteredRowModel<
     !hasOwnFilters &&
     !hasCustomColFilter &&
     (!activeGlobalFilterFn || !!fastGlobalMatch) &&
-    hasOwn(Object.getPrototypeOf(rootRows[0]!), 'columnFilters')
+    hasOwn(Object.getPrototypeOf(rootRows[0]!), 'columnFilters') &&
+    !hasOwn(rootRows[0]!, 'columnFilters')
 
   const isNarrowing = !!(
     isFlat &&
@@ -573,7 +587,7 @@ function _createFilteredRowModel<
   // Conservatively mark dirty & invalidate previous lazy bitset before mutating
   // rows so an exception inside a custom filterFn leaves zero stale keys.
   setTableFlatRowFilters(table)
-  rowModelFilterFlags.set(rowModel, 3)
+  rowModelFilterFlags.set(rowModel, 7)
 
   let canFuseFlat =
     isFlat &&
@@ -733,7 +747,10 @@ function _createFilteredRowModel<
   }
 
   activeRow = undefined
-  rowModelFilterFlags.set(rowModel, (activeCount > 0 ? 1 : 0) | metaBit)
+  rowModelFilterFlags.set(
+    rowModel,
+    (activeCount > 0 ? (filterBits ? 1 : 5) : 0) | metaBit,
+  )
   if (filterBits) {
     setTableFlatRowFilters(
       table,
