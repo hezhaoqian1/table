@@ -178,6 +178,39 @@ export function table_resetColumnOrder<
   )
 }
 
+function reorderColumns<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  columns: Array<Column_Internal<TFeatures, TData, unknown>>,
+  orderIds: ReadonlyArray<string>,
+  dedupe: boolean,
+): Array<Column_Internal<TFeatures, TData, unknown>> {
+  const byId = new Map<string, Column_Internal<TFeatures, TData, unknown>>()
+  for (let i = 0; i < columns.length; i++) {
+    const column = columns[i]!
+    byId.set(column.id, column)
+  }
+
+  const ordered: Array<Column_Internal<TFeatures, TData, unknown>> = []
+  const used = dedupe ? undefined : new Set<string>()
+  for (let i = 0; i < orderIds.length; i++) {
+    const id = orderIds[i]!
+    const column = byId.get(id)
+    if (column) {
+      ordered.push(column)
+      if (used) used.add(id)
+      else byId.delete(id)
+    }
+  }
+
+  for (let i = 0; i < columns.length; i++) {
+    const column = columns[i]!
+    if (used ? !used.has(column.id) : byId.has(column.id)) ordered.push(column)
+  }
+  return ordered
+}
+
 /**
  * Creates the ordering function used to arrange leaf columns.
  *
@@ -195,45 +228,11 @@ export function table_getOrderColumnsFn<
 >(table: Table_Internal<TFeatures, TData>) {
   const columnOrder = table.atoms.columnOrder?.get()
 
-  return (columns: Array<Column_Internal<TFeatures, TData, unknown>>) => {
-    // Sort grouped columns to the start of the column list
-    // before the headers are built
-    let orderedColumns: Array<Column_Internal<TFeatures, TData, unknown>> = []
-
-    // If there is no order, return the normal columns
-    if (!columnOrder?.length) {
-      orderedColumns = columns
-    } else {
-      // Index columns by id for O(1) lookup
-      const remaining = new Map<
-        string,
-        Column_Internal<TFeatures, TData, unknown>
-      >()
-      for (let i = 0; i < columns.length; i++) {
-        const column = columns[i]!
-        remaining.set(column.id, column)
-      }
-
-      // Place columns in the requested order, removing each as it's used
-      // (handles duplicates and unknown ids in columnOrder)
-      for (let i = 0; i < columnOrder.length; i++) {
-        const id = columnOrder[i]!
-        const column = remaining.get(id)
-        if (column) {
-          orderedColumns.push(column)
-          remaining.delete(id)
-        }
-      }
-
-      // Append leftover columns in their original order
-      for (let i = 0; i < columns.length; i++) {
-        const column = columns[i]!
-        if (remaining.has(column.id)) orderedColumns.push(column)
-      }
-    }
-
-    return orderColumns(table, orderedColumns)
-  }
+  return (columns: Array<Column_Internal<TFeatures, TData, unknown>>) =>
+    orderColumns(
+      table,
+      columnOrder?.length ? reorderColumns(columns, columnOrder, true) : columns,
+    )
 }
 
 /**
@@ -262,28 +261,9 @@ export function orderColumns<
     return leafColumns
   }
 
-  const nonGroupingColumns = leafColumns.filter(
-    (col) => !grouping.includes(col.id),
-  )
-
   if (groupedColumnMode === 'remove') {
-    return nonGroupingColumns
+    return leafColumns.filter((col) => !grouping.includes(col.id))
   }
 
-  const leafColumnsById = new Map<
-    string,
-    Column_Internal<TFeatures, TData, unknown>
-  >()
-  for (let i = 0; i < leafColumns.length; i++) {
-    const col = leafColumns[i]!
-    leafColumnsById.set(col.id, col)
-  }
-
-  const groupingColumns: Array<Column_Internal<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < grouping.length; i++) {
-    const col = leafColumnsById.get(grouping[i]!)
-    if (col) groupingColumns.push(col)
-  }
-
-  return [...groupingColumns, ...nonGroupingColumns]
+  return reorderColumns(leafColumns, grouping, false)
 }

@@ -20,7 +20,24 @@ import {
   table_resetColumnSizing,
   table_setColumnSizing,
 } from './columnSizingFeature.utils'
-import type { TableFeature } from '../../types/TableFeatures'
+import type { TableFeature, TableFeatures } from '../../types/TableFeatures'
+import type { Table_Internal } from '../../types/Table'
+import type { RowData } from '../../types/type-utils'
+
+function getLayoutMemoDeps<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>) {
+  return [
+    table.options.columns,
+    table.atoms.columnSizing?.get(),
+    table.atoms.columnOrder?.get(),
+    table.atoms.columnPinning?.get(),
+    table.atoms.columnVisibility?.get(),
+    table.atoms.grouping?.get(),
+    table.options.groupedColumnMode,
+  ]
+}
 
 /**
  * Feature that adds column sizing state, defaults, and size measurement APIs.
@@ -73,32 +90,20 @@ export const columnSizingFeature: TableFeature = {
       },
       header_getStart: {
         fn: (header) => header_getStart(header),
-        memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnSizing?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.columnPinning?.get(),
-          table.atoms.columnVisibility?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
-        ],
+        memoDeps: () => getLayoutMemoDeps(table),
       },
     })
   },
 
   constructTableAPIs: (table) => {
+    const totalSizeDeps = () => [
+      table.atoms.columnSizing?.get(),
+      table.getHeaderGroups(),
+    ]
     assignTableAPIs('columnSizingFeature', table, {
       table_getColumnOffsets: {
         fn: () => table_getColumnOffsets(table),
-        memoDeps: () => [
-          table.options.columns,
-          table.atoms.columnSizing?.get(),
-          table.atoms.columnOrder?.get(),
-          table.atoms.columnPinning?.get(),
-          table.atoms.columnVisibility?.get(),
-          table.atoms.grouping?.get(),
-          table.options.groupedColumnMode,
-        ],
+        memoDeps: () => getLayoutMemoDeps(table),
       },
       table_setColumnSizing: {
         fn: (updater) => table_setColumnSizing(table, updater),
@@ -108,31 +113,19 @@ export const columnSizingFeature: TableFeature = {
       },
       table_getTotalSize: {
         fn: () => table_getTotalSize(table),
-        memoDeps: () => [
-          table.atoms.columnSizing?.get(),
-          table.getHeaderGroups(),
-        ],
+        memoDeps: totalSizeDeps,
       },
       table_getStartTotalSize: {
         fn: () => table_getStartTotalSize(table),
-        memoDeps: () => [
-          table.atoms.columnSizing?.get(),
-          table.getHeaderGroups(),
-        ],
+        memoDeps: totalSizeDeps,
       },
       table_getCenterTotalSize: {
         fn: () => table_getCenterTotalSize(table),
-        memoDeps: () => [
-          table.atoms.columnSizing?.get(),
-          table.getHeaderGroups(),
-        ],
+        memoDeps: totalSizeDeps,
       },
       table_getEndTotalSize: {
         fn: () => table_getEndTotalSize(table),
-        memoDeps: () => [
-          table.atoms.columnSizing?.get(),
-          table.getHeaderGroups(),
-        ],
+        memoDeps: totalSizeDeps,
       },
     })
   },

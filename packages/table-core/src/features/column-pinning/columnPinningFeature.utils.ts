@@ -473,19 +473,51 @@ export function table_getCenterHeaderGroups<
   )
 }
 
-// footer groups
+// footer groups / flat headers / leaf headers
 
-function getRegionFooterGroups<
+function getRegionHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
   table: Table_Internal<TFeatures, TData>,
-  key: 'getStartHeaderGroups' | 'getEndHeaderGroups' | 'getCenterHeaderGroups',
-  fallback: (
-    table: Table_Internal<TFeatures, TData>,
-  ) => Array<HeaderGroup<TFeatures, TData>>,
+  position: 'start' | 'end' | 'center',
+  mode: 0,
+): Array<HeaderGroup<TFeatures, TData>>
+function getRegionHeaders<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  position: 'start' | 'end' | 'center',
+  mode: 1 | 2,
+): HeaderGroup<TFeatures, TData>['headers']
+function getRegionHeaders<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  position: 'start' | 'end' | 'center',
+  mode: 0 | 1 | 2,
 ) {
-  return [...callMemoOrStaticFn(table, key, fallback)].reverse()
+  if (mode === 2) {
+    return pickRegion(
+      table,
+      position,
+      'FlatHeaders',
+      table_getStartFlatHeaders,
+      table_getEndFlatHeaders,
+      table_getCenterFlatHeaders,
+    ).filter((header) => !header.subHeaders.length)
+  }
+  const groups = pickRegion(
+    table,
+    position,
+    'HeaderGroups',
+    table_getStartHeaderGroups,
+    table_getEndHeaderGroups,
+    table_getCenterHeaderGroups,
+  )
+  return mode ? groups.flatMap((g) => g.headers) : [...groups].reverse()
 }
 
 /**
@@ -502,11 +534,7 @@ export function table_getStartFooterGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionFooterGroups(
-    table,
-    'getStartHeaderGroups',
-    table_getStartHeaderGroups,
-  )
+  return getRegionHeaders(table, 'start', 0)
 }
 
 /**
@@ -523,11 +551,7 @@ export function table_getEndFooterGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionFooterGroups(
-    table,
-    'getEndHeaderGroups',
-    table_getEndHeaderGroups,
-  )
+  return getRegionHeaders(table, 'end', 0)
 }
 
 /**
@@ -544,27 +568,10 @@ export function table_getCenterFooterGroups<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionFooterGroups(
-    table,
-    'getCenterHeaderGroups',
-    table_getCenterHeaderGroups,
-  )
+  return getRegionHeaders(table, 'center', 0)
 }
 
 // flat headers
-
-function getRegionFlatHeaders<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  key: 'getStartHeaderGroups' | 'getEndHeaderGroups' | 'getCenterHeaderGroups',
-  fallback: (
-    table: Table_Internal<TFeatures, TData>,
-  ) => Array<HeaderGroup<TFeatures, TData>>,
-) {
-  return callMemoOrStaticFn(table, key, fallback).flatMap((g) => g.headers)
-}
 
 /**
  * Flattens every header from the start pinned header groups.
@@ -580,11 +587,7 @@ export function table_getStartFlatHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionFlatHeaders(
-    table,
-    'getStartHeaderGroups',
-    table_getStartHeaderGroups,
-  )
+  return getRegionHeaders(table, 'start', 1)
 }
 
 /**
@@ -601,11 +604,7 @@ export function table_getEndFlatHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionFlatHeaders(
-    table,
-    'getEndHeaderGroups',
-    table_getEndHeaderGroups,
-  )
+  return getRegionHeaders(table, 'end', 1)
 }
 
 /**
@@ -622,28 +621,10 @@ export function table_getCenterFlatHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionFlatHeaders(
-    table,
-    'getCenterHeaderGroups',
-    table_getCenterHeaderGroups,
-  )
+  return getRegionHeaders(table, 'center', 1)
 }
 
 // leaf headers
-
-function getRegionLeafHeaders<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
-  THeader extends { subHeaders: ReadonlyArray<unknown> },
->(
-  table: Table_Internal<TFeatures, TData>,
-  key: 'getStartFlatHeaders' | 'getEndFlatHeaders' | 'getCenterFlatHeaders',
-  fallback: (table: Table_Internal<TFeatures, TData>) => Array<THeader>,
-) {
-  return callMemoOrStaticFn(table, key, fallback).filter(
-    (header) => !header.subHeaders.length,
-  )
-}
 
 /**
  * Collects leaf headers for the start pinned region.
@@ -659,11 +640,7 @@ export function table_getStartLeafHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionLeafHeaders(
-    table,
-    'getStartFlatHeaders',
-    table_getStartFlatHeaders,
-  )
+  return getRegionHeaders(table, 'start', 2)
 }
 
 /**
@@ -680,11 +657,7 @@ export function table_getEndLeafHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionLeafHeaders(
-    table,
-    'getEndFlatHeaders',
-    table_getEndFlatHeaders,
-  )
+  return getRegionHeaders(table, 'end', 2)
 }
 
 /**
@@ -701,11 +674,7 @@ export function table_getCenterLeafHeaders<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getRegionLeafHeaders(
-    table,
-    'getCenterFlatHeaders',
-    table_getCenterFlatHeaders,
-  )
+  return getRegionHeaders(table, 'center', 2)
 }
 
 // leaf columns
@@ -784,20 +753,17 @@ export function table_getCenterLeafColumns<
 
 function pickRegion<TFeatures extends TableFeatures, TData extends RowData, T>(
   table: Table_Internal<TFeatures, TData>,
-  position: ColumnPinningPosition | 'center' | undefined,
+  position: 'start' | 'end' | 'center',
   suffix: string,
-  all: () => T,
   startFn: (t: Table_Internal<TFeatures, TData>) => T,
   endFn: (t: Table_Internal<TFeatures, TData>) => T,
   centerFn: (t: Table_Internal<TFeatures, TData>) => T,
 ): T {
-  return !position
-    ? all()
-    : position === 'start'
-      ? callMemoOrStaticFn(table, 'getStart' + suffix, startFn)
-      : position === 'end'
-        ? callMemoOrStaticFn(table, 'getEnd' + suffix, endFn)
-        : callMemoOrStaticFn(table, 'getCenter' + suffix, centerFn)
+  return position === 'start'
+    ? callMemoOrStaticFn(table, 'getStart' + suffix, startFn)
+    : position === 'end'
+      ? callMemoOrStaticFn(table, 'getEnd' + suffix, endFn)
+      : callMemoOrStaticFn(table, 'getCenter' + suffix, centerFn)
 }
 
 /**
@@ -818,15 +784,16 @@ export function table_getPinnedLeafColumns<
   table: Table_Internal<TFeatures, TData>,
   position: ColumnPinningPosition | 'center',
 ) {
-  return pickRegion(
-    table,
-    position,
-    'LeafColumns',
-    () => table.getAllLeafColumns(),
-    table_getStartLeafColumns,
-    table_getEndLeafColumns,
-    table_getCenterLeafColumns,
-  )
+  return !position
+    ? table.getAllLeafColumns()
+    : pickRegion(
+        table,
+        position,
+        'LeafColumns',
+        table_getStartLeafColumns,
+        table_getEndLeafColumns,
+        table_getCenterLeafColumns,
+      )
 }
 
 // visible leaf columns
@@ -901,13 +868,14 @@ export function table_getPinnedVisibleLeafColumns<
   table: Table_Internal<TFeatures, TData>,
   position?: ColumnPinningPosition | 'center',
 ) {
-  return pickRegion(
-    table,
-    position,
-    'VisibleLeafColumns',
-    () => getVisibleLeafColumns(table),
-    table_getStartVisibleLeafColumns,
-    table_getEndVisibleLeafColumns,
-    table_getCenterVisibleLeafColumns,
-  )
+  return !position
+    ? getVisibleLeafColumns(table)
+    : pickRegion(
+        table,
+        position,
+        'VisibleLeafColumns',
+        table_getStartVisibleLeafColumns,
+        table_getEndVisibleLeafColumns,
+        table_getCenterVisibleLeafColumns,
+      )
 }

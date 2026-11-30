@@ -50,26 +50,17 @@ function getPinnedCellsCached<
   const pin = rowTable.atoms.columnPinning?.get()
   const ids = isEnd ? pin?.end : pin?.start
   const allCells = ids?.length ? row.getAllCells() : undefined
+  const key = allCells ? ids : 0
+  const vis = allCells ? rowTable.atoms.columnVisibility?.get() : undefined
   const entry = getRowCellCacheEntry(rowTable, row)
   const slot = isEnd
-    ? (entry.e ?? (entry.e = [undefined, undefined, undefined, undefined]))
-    : (entry.s ?? (entry.s = [undefined, undefined, undefined, undefined]))
-  if (!allCells) {
-    if (slot[0] && slot[2] === 0) {
-      return slot[0] as ReturnType<typeof row_getStartVisibleCells>
-    }
-    slot[1] = slot[3] = undefined
-    slot[2] = 0
-    return (slot[0] = isEnd
-      ? row_getEndVisibleCells(row)
-      : row_getStartVisibleCells(row))
-  }
-  const vis = rowTable.atoms.columnVisibility?.get()
-  if (slot[0] && slot[1] === allCells && slot[2] === ids && slot[3] === vis) {
+    ? (entry.e ??= [undefined, undefined, undefined, undefined])
+    : (entry.s ??= [undefined, undefined, undefined, undefined])
+  if (slot[0] && slot[1] === allCells && slot[2] === key && slot[3] === vis) {
     return slot[0] as ReturnType<typeof row_getStartVisibleCells>
   }
   slot[1] = allCells
-  slot[2] = ids
+  slot[2] = key
   slot[3] = vis
   return (slot[0] = isEnd
     ? row_getEndVisibleCells(row)
