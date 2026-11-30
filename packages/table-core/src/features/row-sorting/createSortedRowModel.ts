@@ -27,25 +27,24 @@ const UNDEFINED_KEY = /* @__PURE__ */ Symbol()
 const UNRESOLVED_KEY = /* @__PURE__ */ Symbol()
 
 /**
- * Module-private resolved sort spec: `id`, `col` column, `pk` plainKey,
- * `dir` direction, `uo` undefOrder, `fn` sortFn, `bk` builtInKind,
- * `lc` isLowerString, `s` sort, `r` resolveDataValue.
+ * Module-private resolved sort spec tuple:
+ * `[id, col, pk, dir, uo, fn, bk, lc, s, r]`.
  */
-interface ResolvedSortEntry<
+type ResolvedSortEntry<
   TFeatures extends TableFeatures,
   TData extends RowData,
-> {
-  readonly id: string
-  readonly col: Column_Internal<TFeatures, TData>
-  readonly pk: string | undefined
-  readonly dir: 1 | -1
-  readonly uo: number
-  readonly fn: SortFn<TFeatures, TData>
-  readonly bk: BuiltInSortFnKind | undefined
-  readonly lc: boolean
-  readonly s: SortFnDef<TFeatures, TData>['sort'] | undefined
-  readonly r: TransformDataValueFn | undefined
-}
+> = readonly [
+  string,
+  Column_Internal<TFeatures, TData>,
+  string | undefined,
+  1 | -1,
+  number,
+  SortFn<TFeatures, TData>,
+  BuiltInSortFnKind | undefined,
+  boolean,
+  SortFnDef<TFeatures, TData>['sort'] | undefined,
+  TransformDataValueFn | undefined,
+]
 
 /** Module-private ascending radix key tuple: `[colsVer, len, (bk<<1)|lc, ascKeys, lo, hi]`. */
 type CachedRadixKeys = [
@@ -75,14 +74,14 @@ function resolveKeyValue<
 ): unknown {
   const raw = readRowPlainOrCachedValue(
     row,
-    entry.id,
-    entry.pk,
+    entry[0],
+    entry[2],
     columnsVersion,
     protoGetValue,
   )
-  if (entry.uo !== 0 && raw === undefined) return UNDEFINED_KEY
-  if (!entry.s) return 0
-  return entry.r ? entry.r(raw) : raw
+  if (entry[4] !== 0 && raw === undefined) return UNDEFINED_KEY
+  if (!entry[8]) return 0
+  return entry[9] ? entry[9](raw) : raw
 }
 
 function tryFastFlatSort<
@@ -102,12 +101,12 @@ function tryFastFlatSort<
   const orig0 = row0.original as Record<string, unknown> | null | undefined
   for (let s = 0; s < sortCount; s++) {
     const col = resolvedSorting[s]!
-    const bk = col.bk
+    const bk = col[6]
     if (!bk) return undefined
-    if (col.pk !== undefined) {
-      plainIds.push(col.id)
+    if (col[2] !== undefined) {
+      plainIds.push(col[0])
       // Conservative O(1) first-row bailout before any O(N) scan or typed-array allocation
-      const v0 = orig0?.[col.pk]
+      const v0 = orig0?.[col[2]]
       if (
         bk < 3
           ? typeof v0 !== 'string'
@@ -143,15 +142,15 @@ function tryFastFlatSort<
   // LSD radix from least-significant sort column to primary so ties stay stable
   for (let s = sortCount - 1; s >= 0; s--) {
     const col = resolvedSorting[s]!
-    const bk = col.bk!
+    const bk = col[6]!
     const isDate = bk === 4
-    const dir = col.dir
-    const uo = col.uo
-    const pk = allPlain ? col.pk : undefined
-    const mode = (bk << 1) | (col.lc ? 1 : 0)
+    const dir = col[3]
+    const uo = col[4]
+    const pk = allPlain ? col[2] : undefined
+    const mode = (bk << 1) | (col[7] ? 1 : 0)
     const cached =
       canCacheRadix && pk !== undefined && !isDate
-        ? rowRadixMap?.get(col.col)
+        ? rowRadixMap?.get(col[1])
         : undefined
     let radixArr: Uint32Array<ArrayBuffer>
     let minU = 0xffffffff
@@ -184,8 +183,8 @@ function tryFastFlatSort<
             ? (row.original as Record<string, unknown> | null | undefined)?.[pk]
             : readRowPlainOrCachedValue(
                 row,
-                col.id,
-                col.pk,
+                col[0],
+                col[2],
                 columnsVersion,
                 protoGetValue,
               )
@@ -233,7 +232,7 @@ function tryFastFlatSort<
                 if (id === 2048 || /\d/.test(pref)) return undefined
                 dict[dk] = id
                 prefRaw!.push(pref)
-                unique.push(col.lc ? dk.toLowerCase() : dk)
+                unique.push(col[7] ? dk.toLowerCase() : dk)
               }
               hashSlots![slot] = (id + 1) | (hasNum << 15)
             }
@@ -261,7 +260,7 @@ function tryFastFlatSort<
                 continue
               }
               dict[raw] = id
-              unique.push(col.lc ? raw.toLowerCase() : raw)
+              unique.push(col[7] ? raw.toLowerCase() : raw)
             }
             keys[i] = id
           }
@@ -328,7 +327,7 @@ function tryFastFlatSort<
       radixArr = keys
       if (canCacheRadix && pk !== undefined && !isDate && !hasNullish) {
         if (!rowRadixMap) radixKeysCache.set(rows, (rowRadixMap = new WeakMap()))
-        rowRadixMap.set(col.col, [columnsVersion, len, mode, keys, minU, maxU])
+        rowRadixMap.set(col[1], [columnsVersion, len, mode, keys, minU, maxU])
         scratchKeys = undefined
       } else {
         scratchKeys = keys
@@ -385,14 +384,14 @@ function comparePreparedValues<
   ia: number,
   ib: number,
 ): number {
-  const r = entry.s
-    ? entry.bk
+  const r = entry[8]
+    ? entry[6]
       ? va === vb
         ? 0
-        : (entry.s as (a: unknown, b: unknown) => number)(va, vb)
-      : entry.s(va, vb, rows[ia]!, rows[ib]!, entry.id)
-    : entry.fn(rows[ia]!, rows[ib]!, entry.id)
-  return r !== 0 ? r * entry.dir : 0
+        : (entry[8] as (a: unknown, b: unknown) => number)(va, vb)
+      : entry[8](va, vb, rows[ia]!, rows[ib]!, entry[0])
+    : entry[5](rows[ia]!, rows[ib]!, entry[0])
+  return r !== 0 ? r * entry[3] : 0
 }
 
 /**
@@ -502,18 +501,18 @@ function _createSortedRowModel<
         : undefined
     const isLowerString = !!(builtInKind && meta!.lowerCase)
 
-    resolvedSorting.push({
-      id: sortEntry.id,
-      col: column,
-      pk: getPlainAccessorKey(column),
-      dir: direction,
-      uo: undefOrder,
-      fn: sortFn,
-      bk: builtInKind,
-      lc: isLowerString,
-      s: sort,
-      r: resolveDataValue,
-    })
+    resolvedSorting.push([
+      sortEntry.id,
+      column,
+      getPlainAccessorKey(column),
+      direction,
+      undefOrder,
+      sortFn,
+      builtInKind,
+      isLowerString,
+      sort,
+      resolveDataValue,
+    ])
   }
 
   if (!resolvedSorting.length) {
@@ -524,7 +523,7 @@ function _createSortedRowModel<
   const protoGetValue = getRowProtoGetValue(table)
   const sortCount = resolvedSorting.length
   const col0 = resolvedSorting[0]!
-  const col0NeedsKeys = Boolean(col0.s || col0.uo !== 0)
+  const col0NeedsKeys = Boolean(col0[8] || col0[4] !== 0)
 
   const sortedFlatRows: Array<Row<TFeatures, TData>> = []
   let clonedOverrides: Record<string, Row<TFeatures, TData>> | undefined
@@ -636,14 +635,14 @@ function _createSortedRowModel<
     indices.sort((ia, ib) => {
       for (let k = 0; k < sortCount; k++) {
         const entry = resolvedSorting[k]!
-        const undefOrder = entry.uo
+        const undefOrder = entry[4]
         let va: unknown
         let vb: unknown
 
         if (k === 0) {
           va = keys0?.[ia]
           vb = keys0?.[ib]
-        } else if (entry.s || undefOrder !== 0) {
+        } else if (entry[8] || undefOrder !== 0) {
           va = getSecondaryKey(k, entry, ia)
           vb = getSecondaryKey(k, entry, ib)
         }
