@@ -1,12 +1,10 @@
 import { tableMemo } from '../../utils'
-import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
-  getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
-import { getFacetedMemoDeps } from './facetedMemoDeps'
+import { getFacetedColumns, getFacetedMemoDeps } from './facetedMemoDeps'
 import type { Row } from '../../types/Row'
 import type { Table, Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -64,36 +62,7 @@ function _createFacetedMinMaxValues<
   let facetedMaxValue = -Infinity
   let foundAny = false
 
-  const cols: Array<{
-    readonly id: string
-    readonly pk: string | undefined
-  }> = []
-  if (columnId !== '__global__') {
-    const column = table.getColumn(columnId)
-    if (protoGetValue === undefined || column?.accessorFn) {
-      cols.push({
-        id: columnId,
-        pk: column ? getPlainAccessorKey(column) : undefined,
-      })
-    }
-  } else {
-    // The global context aggregates values across every column that
-    // participates in global filtering
-    const leafColumns = table.getAllLeafColumns()
-    for (let c = 0; c < leafColumns.length; c++) {
-      const col = leafColumns[c]!
-      if (
-        getCanGlobalFilter(col) &&
-        (protoGetValue === undefined || col.accessorFn)
-      ) {
-        cols.push({
-          id: col.id,
-          pk: getPlainAccessorKey(col),
-        })
-      }
-    }
-  }
-
+  const cols = getFacetedColumns(table, columnId, protoGetValue !== undefined)
   const colCount = cols.length
   if (!colCount) return undefined
 
@@ -103,8 +72,8 @@ function _createFacetedMinMaxValues<
       const col = cols[c]!
       const raw = readRowPlainOrCachedValue(
         row,
-        col.id,
-        col.pk,
+        col[0],
+        col[1],
         columnsVersion,
         protoGetValue,
       )

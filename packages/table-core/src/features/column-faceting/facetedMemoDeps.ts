@@ -1,4 +1,6 @@
 import { callMemoOrStaticFn } from '../../utils'
+import { getCanGlobalFilter } from '../../core/featureStubs'
+import { getPlainAccessorKey } from '../../core/internalCache'
 import {
   column_getFacetedRowModel,
   table_getGlobalFacetedRowModel,
@@ -7,6 +9,42 @@ import type { Row } from '../../types/Row'
 import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowData } from '../../types/type-utils'
+
+export type FacetedColumnSpec = readonly [string, string | undefined, boolean]
+
+export function getFacetedColumns<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  columnId: string,
+  requireAccessor: boolean,
+): Array<FacetedColumnSpec> {
+  const cols: Array<FacetedColumnSpec> = []
+  if (columnId !== '__global__') {
+    const col = table.getColumn(columnId)
+    if (!requireAccessor || col?.accessorFn) {
+      cols.push([
+        columnId,
+        col ? getPlainAccessorKey(col) : undefined,
+        Boolean(col?.columnDef.getUniqueValues),
+      ])
+    }
+  } else {
+    const leafColumns = table.getAllLeafColumns()
+    for (let c = 0; c < leafColumns.length; c++) {
+      const col = leafColumns[c]!
+      if (getCanGlobalFilter(col) && (!requireAccessor || col.accessorFn)) {
+        cols.push([
+          col.id,
+          getPlainAccessorKey(col),
+          Boolean(col.columnDef.getUniqueValues),
+        ])
+      }
+    }
+  }
+  return cols
+}
 
 export function getFacetedMemoDeps<
   TFeatures extends TableFeatures,

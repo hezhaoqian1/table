@@ -21,7 +21,36 @@ import {
   table_setColumnVisibility,
   table_toggleAllColumnsVisible,
 } from './columnVisibilityFeature.utils'
-import type { TableFeature } from '../../types/TableFeatures'
+import type { TableFeature, TableFeatures } from '../../types/TableFeatures'
+import type { Row } from '../../types/Row'
+import type { RowData } from '../../types/type-utils'
+
+function getVisCached<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  T,
+>(row: Row<TFeatures, TData>, byId: boolean): T {
+  const rowTable = row.table
+  const allCells = row.getAllCells()
+  const pin = byId ? undefined : rowTable.atoms.columnPinning?.get()
+  const vis = rowTable.atoms.columnVisibility?.get()
+  const entry = getRowCellCacheEntry(rowTable, row) as unknown as {
+    vc?: [unknown, unknown, unknown, unknown]
+    vb?: [unknown, unknown, unknown, unknown]
+  }
+  const slot = byId
+    ? (entry.vb ??= [undefined, undefined, undefined, undefined])
+    : (entry.vc ??= [undefined, undefined, undefined, undefined])
+  if (slot[0] && slot[1] === allCells && slot[2] === pin && slot[3] === vis) {
+    return slot[0] as T
+  }
+  slot[1] = allCells
+  slot[2] = pin
+  slot[3] = vis
+  return (slot[0] = byId
+    ? row_getVisibleCellsByColumnId(row)
+    : row_getVisibleCells(row)) as T
+}
 
 /**
  * Feature that adds column visibility state and APIs for hiding and showing columns.
@@ -61,39 +90,24 @@ export const columnVisibilityFeature: TableFeature = {
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnVisibilityFeature', prototype, table, {
       row_getVisibleCells: {
-        fn: (row) => {
-          const rowTable = row.table
-          const allCells = row.getAllCells()
-          const pin = rowTable.atoms.columnPinning?.get()
-          const vis = rowTable.atoms.columnVisibility?.get()
-          const entry = getRowCellCacheEntry(rowTable, row)
-          if (
-            entry.vc &&
-            entry.va === allCells &&
-            entry.vp === pin &&
-            entry.vv === vis
-          ) {
-            return entry.vc as ReturnType<typeof row_getVisibleCells>
-          }
-          entry.va = allCells
-          entry.vp = pin
-          entry.vv = vis
-          return (entry.vc = row_getVisibleCells(row))
-        },
+        fn: (row) =>
+          getVisCached<
+            typeof table extends { _features: infer F extends TableFeatures }
+              ? F
+              : TableFeatures,
+            RowData,
+            ReturnType<typeof row_getVisibleCells>
+          >(row, false),
       },
       row_getVisibleCellsByColumnId: {
-        fn: (row) => {
-          const rowTable = row.table
-          const allCells = row.getAllCells()
-          const vis = rowTable.atoms.columnVisibility?.get()
-          const entry = getRowCellCacheEntry(rowTable, row)
-          if (entry.vb && entry.vba === allCells && entry.vbv === vis) {
-            return entry.vb as ReturnType<typeof row_getVisibleCellsByColumnId>
-          }
-          entry.vba = allCells
-          entry.vbv = vis
-          return (entry.vb = row_getVisibleCellsByColumnId(row))
-        },
+        fn: (row) =>
+          getVisCached<
+            typeof table extends { _features: infer F extends TableFeatures }
+              ? F
+              : TableFeatures,
+            RowData,
+            ReturnType<typeof row_getVisibleCellsByColumnId>
+          >(row, true),
       },
     })
   },

@@ -1,12 +1,10 @@
 import { tableMemo } from '../../utils'
-import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
-  getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
-import { getFacetedMemoDeps } from './facetedMemoDeps'
+import { getFacetedColumns, getFacetedMemoDeps } from './facetedMemoDeps'
 import type { Row } from '../../types/Row'
 import type { Table, Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -56,36 +54,7 @@ function _createFacetedUniqueValues<
   const columnsVersion = getTableColumnsVersion(table)
   const protoGetValue = getRowProtoGetValue(table)
 
-  const cols: Array<{
-    readonly id: string
-    readonly pk: string | undefined
-    readonly u: boolean
-  }> = []
-  if (columnId !== '__global__') {
-    const column = table.getColumn(columnId)
-    if (column?.accessorFn) {
-      cols.push({
-        id: columnId,
-        pk: getPlainAccessorKey(column),
-        u: Boolean(column.columnDef.getUniqueValues),
-      })
-    }
-  } else {
-    // The global context aggregates unique values across every column that
-    // participates in global filtering
-    const leafColumns = table.getAllLeafColumns()
-    for (let c = 0; c < leafColumns.length; c++) {
-      const col = leafColumns[c]!
-      if (col.accessorFn && getCanGlobalFilter(col)) {
-        cols.push({
-          id: col.id,
-          pk: getPlainAccessorKey(col),
-          u: Boolean(col.columnDef.getUniqueValues),
-        })
-      }
-    }
-  }
-
+  const cols = getFacetedColumns(table, columnId, true)
   const colCount = cols.length
   if (!colCount) return facetedUniqueValues
 
@@ -93,8 +62,8 @@ function _createFacetedUniqueValues<
     const row = flatRows[i]!
     for (let c = 0; c < colCount; c++) {
       const col = cols[c]!
-      if (col.u) {
-        const values = row.getUniqueValues(col.id) as Array<unknown> | undefined
+      if (col[2]) {
+        const values = row.getUniqueValues(col[0]) as Array<unknown> | undefined
         if (!values) continue
         for (let j = 0; j < values.length; j++) {
           addFacetCount(facetedUniqueValues, values[j])
@@ -102,8 +71,8 @@ function _createFacetedUniqueValues<
       } else {
         const value = readRowPlainOrCachedValue(
           row,
-          col.id,
-          col.pk,
+          col[0],
+          col[1],
           columnsVersion,
           protoGetValue,
         )

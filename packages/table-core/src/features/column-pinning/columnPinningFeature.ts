@@ -45,26 +45,36 @@ import type { RowData } from '../../types/type-utils'
 function getPinnedCellsCached<
   TFeatures extends TableFeatures,
   TData extends RowData,
->(row: Row<TFeatures, TData>, isEnd: boolean) {
+>(row: Row<TFeatures, TData>, mode: 0 | 1 | 2) {
   const rowTable = row.table
   const pin = rowTable.atoms.columnPinning?.get()
-  const ids = isEnd ? pin?.end : pin?.start
-  const allCells = ids?.length ? row.getAllCells() : undefined
-  const key = allCells ? ids : 0
+  const ids = mode === 1 ? pin?.end : mode === 0 ? pin?.start : undefined
+  const allCells = mode === 2 || ids?.length ? row.getAllCells() : undefined
+  const key = mode === 2 ? pin : allCells ? ids : 0
   const vis = allCells ? rowTable.atoms.columnVisibility?.get() : undefined
-  const entry = getRowCellCacheEntry(rowTable, row)
-  const slot = isEnd
-    ? (entry.e ??= [undefined, undefined, undefined, undefined])
-    : (entry.s ??= [undefined, undefined, undefined, undefined])
+  const entry = getRowCellCacheEntry(rowTable, row) as unknown as {
+    s?: [unknown, unknown, unknown, unknown]
+    e?: [unknown, unknown, unknown, unknown]
+    cc?: [unknown, unknown, unknown, unknown]
+  }
+  const slot =
+    mode === 2
+      ? (entry.cc ??= [undefined, undefined, undefined, undefined])
+      : mode === 1
+        ? (entry.e ??= [undefined, undefined, undefined, undefined])
+        : (entry.s ??= [undefined, undefined, undefined, undefined])
   if (slot[0] && slot[1] === allCells && slot[2] === key && slot[3] === vis) {
     return slot[0] as ReturnType<typeof row_getStartVisibleCells>
   }
   slot[1] = allCells
   slot[2] = key
   slot[3] = vis
-  return (slot[0] = isEnd
-    ? row_getEndVisibleCells(row)
-    : row_getStartVisibleCells(row))
+  return (slot[0] =
+    mode === 2
+      ? row_getCenterVisibleCells(row)
+      : mode === 1
+        ? row_getEndVisibleCells(row)
+        : row_getStartVisibleCells(row))
 }
 
 /**
@@ -104,31 +114,13 @@ export const columnPinningFeature: TableFeature = {
   assignRowPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnPinningFeature', prototype, table, {
       row_getCenterVisibleCells: {
-        fn: (row) => {
-          const rowTable = row.table
-          const allCells = row.getAllCells()
-          const pin = rowTable.atoms.columnPinning?.get()
-          const vis = rowTable.atoms.columnVisibility?.get()
-          const entry = getRowCellCacheEntry(rowTable, row)
-          if (
-            entry.cc &&
-            entry.ca === allCells &&
-            entry.cp === pin &&
-            entry.cv === vis
-          ) {
-            return entry.cc as ReturnType<typeof row_getCenterVisibleCells>
-          }
-          entry.ca = allCells
-          entry.cp = pin
-          entry.cv = vis
-          return (entry.cc = row_getCenterVisibleCells(row))
-        },
+        fn: (row) => getPinnedCellsCached(row, 2),
       },
       row_getStartVisibleCells: {
-        fn: (row) => getPinnedCellsCached(row, false),
+        fn: (row) => getPinnedCellsCached(row, 0),
       },
       row_getEndVisibleCells: {
-        fn: (row) => getPinnedCellsCached(row, true),
+        fn: (row) => getPinnedCellsCached(row, 1),
       },
     })
   },
