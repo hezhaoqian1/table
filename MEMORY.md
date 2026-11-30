@@ -6,8 +6,19 @@
 - **Active Branch**: `ai-lab/table-core-perf` (branched from `main` @ `6d48b56f`)
 
 ## Active Subagent & Heartbeat Policy (`2026-11-29`, see `D:\oss-labs\SUBAGENT_POLICY.md`)
-- **Subagent Model**: **One persistent session per role** (`一个角色一个会话，长期复用，不按时间换`), `Model: 'inherit'`, using dedicated persistent `table-core-coder` (`d211a53a-93c7-4624-9965-a4b29f99be4c`) and `table-core-reviewer` (`9533e23d-73cf-4404-aa8c-fedf407d8ccc`) roles. Rotate ONLY when (1) context is nearly full/compressing, (2) 2 consecutive turns have zero verifiable output, or (3) the role finishes its track and switches domain — writing a one-time handover here ONLY when swapping.
-- **Heartbeat**: 15-minute daemon cron (`*/15 * * * *`, `task-2289`). On heartbeat, if nothing is actionable/stalled, end turn immediately with **0 tool calls** and **no chat progress recap**. Update `HOURLY_BRIEF.md` ONLY on new commits, milestones, or new decisions.
+- **Subagent Model**: **One persistent session per role** (`一个角色一个会话，长期复用，不按时间换`), `Model: 'inherit'`. Rotate ONLY when (1) context is nearly full/compressing, (2) 2 consecutive turns have zero verifiable output (or permanent 429 quota exhaustion), or (3) the role finishes its track and switches domain — writing a one-time handover here ONLY when swapping.
+- **Reviewer Rotation Handover (`2026-11-30`)**:
+  - Retired `table-core-reviewer` (`9533e23d`) and `research` auditor (`d7731c3a`) hit permanent `429 RESOURCE_EXHAUSTED` (125h reset) on their model pool.
+  - **Completed & Approved through `HEAD = 5322ee4e`** (115 commits on `ai-lab/table-core-perf`, all passing `size-limit <= 30,000 B`, `constructTable = 5,969 B / 6,000 B`, 73/73 Vitest `1,616/1,616`, real-Chrome verified in `HOURLY_BRIEF.md`): recent commits `0ec9f356`, `2cc22e38` (3-level grouping `67.80 ms` Paint), `c01dae84` (cold sort `65.30 ms` Paint, `1.83×`), `3abab601` (1M filter narrowing `85.30 ms` Paint, `1.33×`), `5322ee4e` (column-pinning parameterization `-162 B` Brotli-11 -> `29,825 B`).
+  - **In-Progress Uncommitted Diff (5 files, ready for strict adversarial pre-commit review)**:
+    - `packages/table-core/src/features/column-filtering/filterRowsUtils.ts`
+    - `packages/table-core/src/features/column-faceting/facetedMemoDeps.ts`
+    - `packages/table-core/src/features/column-faceting/createFacetedUniqueValues.ts`
+    - `packages/table-core/src/features/column-faceting/createFacetedMinMaxValues.ts`
+    - `packages/table-core/tests/lab/redteam-audit-regressions.test.ts` (Test 43)
+  - **Key Pitfalls / Hard Boundaries**: NEVER touch `core/` or `utils.ts` casually (`constructTable` at `5,969 B / 6,000 B`); `@tanstack/table-core (everything)` MUST stay `<= 30,000 B` (currently `29,960 B` with this diff); zero new `any`/`@ts-ignore`/`eslint-disable`/weakened assertions; verify getter single-evaluation, exact `Map` insertion order, prototype-safe dicts, and lazy `flatRows` safety.
+  - **Repro Commands**: `pnpm --filter @tanstack/table-core exec vitest run --maxWorkers=2`, `pnpm --filter @tanstack/table-core build`, `pnpm --filter @tanstack/table-core exec size-limit --json`.
+- **Heartbeat**: 15-minute daemon cron (`*/15 * * * *`, `task-8808`). On heartbeat, if nothing is actionable/stalled, end turn immediately with **0 tool calls** and **no chat progress recap**. Update `HOURLY_BRIEF.md` ONLY on new commits, milestones, or new decisions.
 
 ## Handover Snapshot from Retired Subagents (Archived — Do Not Resume)
 Prior sessions (`4024544e...`, `08b4a4d5...`, `df75e0c2...`, and earlier per-task `DeepCoder`/`DeepInvestigator` runs through Audit P1 Commit A) completed and landed:
