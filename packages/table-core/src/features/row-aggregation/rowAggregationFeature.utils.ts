@@ -1,15 +1,14 @@
 import { hasOwn, makeObjectMap } from '../../utils'
 import {
+  checkPlainRows,
   getGroupedRowClonedResolver,
   getGroupedRowRawRows,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
-  hasOwnCacheKey,
   isGroupedGetValue,
   isStockFlatRowModel,
   readRowPlainOrCachedValue,
-  setPeekValuesCache,
 } from '../../core/internalCache'
 import { AGG_FN_KIND, toMeanNumber } from './aggregationFnKind'
 import type { BuiltInAggFnMeta } from './aggregationFnKind'
@@ -300,38 +299,6 @@ type FastAggregateFn<
   key?: string,
 ) => unknown
 
-function checkPlainRows<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  rows: ReadonlyArray<Row<TFeatures, TData>>,
-  columnsVersion: number,
-  protoGetValue: unknown,
-): boolean {
-  const prev = setPeekValuesCache(true)
-  try {
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i]!
-      if (row.getValue !== protoGetValue) return false
-      const vc = (row as { _valuesCache?: Record<string, unknown> })
-        ._valuesCache
-      if (vc) {
-        const ver = (row as { _valuesCacheVersion?: number })
-          ._valuesCacheVersion
-        if (
-          (ver === columnsVersion || ver === undefined) &&
-          hasOwnCacheKey(vc)
-        ) {
-          return false
-        }
-      }
-    }
-    return true
-  } finally {
-    setPeekValuesCache(prev)
-  }
-}
-
 function accumPartial<TFeatures extends TableFeatures, TData extends RowData>(
   isMean: boolean,
   rows: ReadonlyArray<Row<TFeatures, TData>>,
@@ -478,12 +445,12 @@ function canMergeGroupChildren<
   rows: ReadonlyArray<Row<TFeatures, TData>> | undefined,
   columnId: string,
 ): boolean {
-  return Boolean(
+  return !!(
     rows?.length &&
-      rows.every((r) => {
-        const g = (r as { groupingColumnId?: string }).groupingColumnId
-        return g && g !== columnId
-      }),
+    rows.every((r) => {
+      const g = (r as { groupingColumnId?: string }).groupingColumnId
+      return g && g !== columnId
+    })
   )
 }
 
@@ -729,7 +696,7 @@ export function aggregateColumnValue<
       )
     }
 
-    const willMerge = Boolean(canMerge && subRows && definition.merge)
+    const willMerge = !!(canMerge && subRows && definition.merge)
     let ctxSubRows = subRows
     let ctxRows: ReadonlyArray<Row<TFeatures, TData>>
     if (!aggMeta && groupingRow) {
@@ -759,20 +726,13 @@ export function aggregateColumnValue<
     if (ctxSubRows) context.subRows = ctxSubRows
     if (groupingRow) context.groupingRow = groupingRow
 
-    if (willMerge && ctxSubRows && definition.merge) {
-      const subLen = ctxSubRows.length
-      const subRowResults = new Array<unknown>(subLen)
-      for (let i = 0; i < subLen; i++) {
-        subRowResults[i] = getSubRowResult(
-          ctxSubRows[i]!.getValue(columnId),
-          isMultiple,
-          entry.id,
-        )
-      }
+    if (willMerge) {
       ;(
         context as AggregationMergeContext<TFeatures, TData, unknown, unknown>
-      ).subRowResults = subRowResults
-      return definition.merge(
+      ).subRowResults = ctxSubRows!.map((r) =>
+        getSubRowResult(r.getValue(columnId), isMultiple, entry.id),
+      )
+      return definition.merge!(
         context as AggregationMergeContext<TFeatures, TData, unknown, unknown>,
       )
     }
@@ -808,6 +768,7 @@ export function column_getAggregationValue<
   column: Column_Internal<TFeatures, TData, TValue>,
   options?: AggregationValueOptions<TFeatures, TData>,
 ): ColumnAggregationValue<TFeatures> {
+  const table = column.table
   const rows = options?.rows
   const resolvedMaxDepth = resolveMaxAggregationDepth(
     options?.maxDepth ?? column.columnDef.maxAggregationDepth,
@@ -816,11 +777,11 @@ export function column_getAggregationValue<
     column: column as any,
     maxDepth: resolvedMaxDepth,
     rows,
-    table: column.table as any,
+    table: table as any,
   })
 
   if (providedResult) return providedResult.value as any
-  if (column.table.options.manualAggregation) return undefined
+  if (table.options.manualAggregation) return undefined
 
   if (rows !== undefined) {
     return aggregateColumnValue({
@@ -830,9 +791,9 @@ export function column_getAggregationValue<
     }) as any
   }
 
-  const model = column.table.getPreGroupedRowModel()
+  const model = table.getPreGroupedRowModel()
   const previous = (column as any)._agv as AggregationCacheEntry | undefined
-  const registry = column.table._rowModelFns.aggregationFns
+  const registry = table._rowModelFns.aggregationFns
   const aggregationFnOption = column.columnDef.aggregationFn
 
   if (
@@ -867,14 +828,15 @@ export function cell_getIsAggregated<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(cell: Cell<TFeatures, TData, TValue>) {
+  const col = cell.column
+  const colId = col.id
   const groupingColumnId = (cell.row as any).groupingColumnId as
-    string | undefined
-  if (!groupingColumnId || groupingColumnId === cell.column.id) return false
+    | string
+    | undefined
+  if (!groupingColumnId || groupingColumnId === colId) return false
+  if (col.table.atoms.grouping?.get()?.includes(colId)) return false
 
-  const grouping = cell.column.table.atoms.grouping?.get()
-  if (grouping?.includes(cell.column.id)) return false
-
-  return column_getAggregationFns(cell.column as any).some(
+  return column_getAggregationFns(col as any).some(
     (entry) => !!entry.aggregationFn,
   )
 }

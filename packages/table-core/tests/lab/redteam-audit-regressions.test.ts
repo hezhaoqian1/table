@@ -2714,4 +2714,110 @@ describe('red-team audit regressions', () => {
     ])
     expect(fastTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['s5'])
   })
+
+  it('36. null-proto+list grouping Trie preserves Map insertion order (numeric/proto keys, 1..4 levels, warm _valuesCache) and Date range fast path preserves tie identity', () => {
+    interface GrpRow {
+      id: string
+      g1: string | number | null | undefined
+      g2: string
+      g3: string
+      g4: string
+      dt: Date | number | null
+    }
+    const dEarly1 = new Date('2021-01-01T00:00:00Z')
+    const dEarly2 = new Date('2021-01-01T00:00:00Z') // distinct Date instance, same timestamp!
+    const dLate1 = new Date('2025-12-31T00:00:00Z')
+    const dLate2 = new Date('2025-12-31T00:00:00Z') // distinct Date instance, same timestamp!
+    const dMid = new Date('2023-06-15T00:00:00Z')
+
+    const rows: Array<GrpRow> = [
+      // Numeric string keys in non-ascending order MUST stay ["10", "2", "0", "__proto__", "constructor", "", "null", "undefined"]
+      { id: 'r0', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: dMid },
+      { id: 'r1', g1: '2', g2: '1', g3: 'B', g4: 'Y', dt: dEarly1 },
+      { id: 'r2', g1: '0', g2: '0', g3: 'A', g4: 'X', dt: dLate1 },
+      { id: 'r3', g1: '__proto__', g2: 'constructor', g3: 'toString', g4: 'Z', dt: dMid },
+      { id: 'r4', g1: 'constructor', g2: '__proto__', g3: 'valueOf', g4: 'Z', dt: dMid },
+      { id: 'r5', g1: '', g2: '10', g3: '2', g4: '0', dt: dMid },
+      { id: 'r6', g1: null, g2: 'x', g3: 'y', g4: 'z', dt: dMid },
+      { id: 'r7', g1: undefined, g2: 'x', g3: 'y', g4: 'z', dt: dMid },
+      // Second entries in '10' group to verify Date fast path ties + NaN + non-Date ignoring
+      { id: 'r8', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: dEarly1 },
+      { id: 'r9', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: dEarly2 },
+      { id: 'r10', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: new Date(Number.NaN) },
+      { id: 'r11', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: 0 },
+      { id: 'r12', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: null },
+      { id: 'r13', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: dLate1 },
+      { id: 'r14', g1: '10', g2: '20', g3: 'A', g4: 'X', dt: dLate2 },
+      // Second child under '10' with numeric key '3' after '20'
+      { id: 'r15', g1: '10', g2: '3', g3: 'A', g4: 'W', dt: dMid },
+    ]
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { id: 'g1', accessorKey: 'g1' },
+        { id: 'g2', accessorKey: 'g2' },
+        { id: 'g3', accessorKey: 'g3' },
+        { id: 'g4', accessorKey: 'g4' },
+        { id: 'dtMin', accessorKey: 'dt', aggregationFn: 'min' },
+        { id: 'dtMax', accessorKey: 'dt', aggregationFn: 'max' },
+        { id: 'dtExt', accessorKey: 'dt', aggregationFn: 'extent' },
+      ],
+      getRowId: (r) => r.id,
+    })
+
+    // 1. Cold 3-level fast path: strict insertion order for numeric & proto keys
+    table.setGrouping(['g1', 'g2', 'g3'])
+    const g3Model = table.getGroupedRowModel()
+    expect(g3Model.rows.map((r) => r.groupingValue)).toEqual([
+      '10',
+      '2',
+      '0',
+      '__proto__',
+      'constructor',
+      '',
+      'null',
+      'undefined',
+    ])
+    const g10 = g3Model.rows[0]!
+    expect(g10.subRows.map((r) => r.groupingValue)).toEqual(['20', '3'])
+
+    // Date range fast path preserves exact FIRST min and FIRST max Date references on ties,
+    // ignores Date(NaN), numbers, and null
+    expect(g10.getValue('dtMin')).toBe(dEarly1)
+    expect(g10.getValue('dtMax')).toBe(dLate1)
+    const ext = g10.getValue<[Date, Date]>('dtExt')
+    expect(ext[0]).toBe(dEarly1)
+    expect(ext[1]).toBe(dLate1)
+
+    // Cold core rows must NOT have materialized own _valuesCache
+    for (const r of table.getCoreRowModel().rows) {
+      expect(Object.hasOwn(r, '_valuesCache')).toBe(false)
+    }
+
+    // 2. 4-level fallback (depthCount > 3) preserves identical order
+    table.setGrouping(['g1', 'g2', 'g3', 'g4'])
+    const g4Model = table.getGroupedRowModel()
+    expect(g4Model.rows.map((r) => r.groupingValue)).toEqual([
+      '10',
+      '2',
+      '0',
+      '__proto__',
+      'constructor',
+      '',
+      'null',
+      'undefined',
+    ])
+    expect(g4Model.rows[0]!.subRows.map((r) => r.groupingValue)).toEqual([
+      '20',
+      '3',
+    ])
+
+    // 3. Warm row own _valuesCache override forces fallback path and honors overridden value
+    const coreRow0 = table.getCoreRowModel().rows[0]!
+    coreRow0._valuesCache.g1 = 'OVERRIDE'
+    table.setGrouping(['g1', 'g2'])
+    expect(table.getGroupedRowModel().rows[0]!.groupingValue).toBe('OVERRIDE')
+  })
 })

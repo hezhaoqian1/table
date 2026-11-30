@@ -58,6 +58,10 @@ function reduceRange(
   key?: string,
 ): RangeValue | [RangeValue | undefined, RangeValue | undefined] | undefined {
   const rows = context.rows
+  let min: RangeValue | undefined
+  let max: RangeValue | undefined
+  let minNumber = 0
+  let maxNumber = 0
   if (key !== undefined && rows.length) {
     const v0 = (
       rows[0]!.original as Record<string, unknown> | null | undefined
@@ -94,13 +98,33 @@ function reduceRange(
       }
       return [lo, hi]
     }
+    if (v0 instanceof Date) {
+      const t0 = v0.getTime()
+      if (!Number.isNaN(t0)) {
+        min = max = v0
+        minNumber = maxNumber = t0
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (v instanceof Date) {
+            const t = v.getTime()
+            if (t < minNumber) {
+              min = v
+              minNumber = t
+            }
+            if (t > maxNumber) {
+              max = v
+              maxNumber = t
+            }
+          }
+        }
+        return mode === 0 ? [min, max] : mode > 0 ? min : max
+      }
+    }
   }
   // 0=none, 1=number, 2=date
   let kind: 0 | 1 | 2 = 0
-  let min: RangeValue | undefined
-  let max: RangeValue | undefined
-  let minNumber = 0
-  let maxNumber = 0
   for (let i = 0; i < rows.length; i++) {
     const value =
       key !== undefined

@@ -182,12 +182,6 @@ export function readRowGroupingValue<
 
 let peekVC = false
 
-export function setPeekValuesCache(v: boolean): boolean {
-  const prev = peekVC
-  peekVC = v
-  return prev
-}
-
 function defineOwnProp<T>(obj: object, key: string, value: T): void {
   Object.defineProperty(obj, key, {
     configurable: true,
@@ -396,6 +390,39 @@ export function getValidValuesCache<
   const ver = (row as unknown as { _valuesCacheVersion?: number })
     ._valuesCacheVersion
   return ver === columnsVersion || ver === undefined ? vc : undefined
+}
+
+export function checkPlainRows<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+  columnsVersion: number,
+  protoGetValue: unknown,
+): boolean {
+  const prev = peekVC
+  peekVC = true
+  try {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      if (row.getValue !== protoGetValue) return false
+      const vc = (row as { _valuesCache?: Record<string, unknown> })
+        ._valuesCache
+      if (vc) {
+        const ver = (row as { _valuesCacheVersion?: number })
+          ._valuesCacheVersion
+        if (
+          (ver === columnsVersion || ver === undefined) &&
+          hasOwnCacheKey(vc)
+        ) {
+          return false
+        }
+      }
+    }
+    return true
+  } finally {
+    peekVC = prev
+  }
 }
 
 export const ROW_CELL_CACHE_GEN_CAP = 2048

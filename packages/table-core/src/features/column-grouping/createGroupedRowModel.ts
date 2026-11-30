@@ -6,6 +6,7 @@ import {
 import { constructRow } from '../../core/rows/constructRow'
 import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
+  checkPlainRows,
   copyLazyRowFilters,
   createRevisionedRowModelMemo,
   defineLazyProp,
@@ -18,6 +19,7 @@ import {
   isStockFlatRowModel,
   markGroupedGetValue,
   readRowGroupingValue,
+  readRowPlainOrCachedValue,
   setGroupedRowClonedResolver,
   setGroupedRowRawRows,
 } from '../../core/internalCache'
@@ -91,8 +93,10 @@ interface GroupTrieNode<
   TFeatures extends TableFeatures,
   TData extends RowData,
 > {
+  readonly k: string
   readonly rows: Array<Row<TFeatures, TData>>
-  children?: Map<string, GroupTrieNode<TFeatures, TData>>
+  d?: Record<string, GroupTrieNode<TFeatures, TData>>
+  l?: Array<GroupTrieNode<TFeatures, TData>>
 }
 
 function _createGroupedRowModel<
@@ -135,55 +139,77 @@ function _createGroupedRowModel<
     rowModel.flatRows.length === rowModel.rows.length
   const protoGetValue = getRowProtoGetValue(table)
 
-  // Single-pass N-level Trie grouping preserving exact JS Map insertion order
-  const rootMap = new Map<string, GroupTrieNode<TFeatures, TData>>()
+  // Single-pass N-level Trie grouping preserving exact insertion order
+  // (including numeric-string keys like "10" before "2" via parallel list)
+  const root: GroupTrieNode<TFeatures, TData> = {
+    k: '',
+    rows: [],
+    d: makeObjectMap(),
+    l: [],
+  }
   const sourceRows = rowModel.rows
   const sourceLen = sourceRows.length
 
-  const [pk0, pk1, pk2] = groupingPlainKeys
-  for (let i = 0; i < sourceLen; i++) {
-    const row = sourceRows[i]! as Row<TFeatures, TData> &
-      Partial<Row_ColumnGrouping>
-    const isPlainRow =
-      protoGetValue !== undefined && row.getValue === protoGetValue
-    const vc = isPlainRow ? getValidValuesCache(row, columnsVersion) : undefined
-    const orig = isPlainRow
-      ? (row.original as Record<string, unknown> | null | undefined)
-      : undefined
-    let currentMap = rootMap
-    for (let d = 0; d < depthCount; d++) {
-      const colId = existingGrouping[d]!
-      const getGroupingValue = groupingGetFns[d]
-      const pk = groupingPlainKeys[d]
-      const groupingValue = getGroupingValue
-        ? readRowGroupingValue(row, colId, columnsVersion, getGroupingValue)
-        : isPlainRow && pk !== undefined
-          ? vc && hasOwn(vc, colId)
-            ? vc[colId]
-            : orig != null
-              ? d === 0
-                ? orig[pk0!]
-                : d === 1
-                  ? orig[pk1!]
-                  : d === 2
-                    ? orig[pk2!]
-                    : orig[pk]
-              : undefined
-          : row.getValue(colId)
+  let cur = root
+  const step = (
+    rawVal: unknown,
+    row: Row<TFeatures, TData>,
+    hasChild: boolean,
+  ) => {
+    const key = typeof rawVal === 'string' ? rawVal : String(rawVal)
+    const dict = cur.d!
+    let node = dict[key]
+    if (!node) {
+      cur.l!.push(
+        (dict[key] = node =
+          {
+            k: key,
+            rows: [row],
+            d: hasChild ? makeObjectMap() : undefined,
+            l: hasChild ? [] : undefined,
+          }),
+      )
+    } else {
+      node.rows.push(row)
+    }
+    cur = node
+  }
 
-      const resKey =
-        typeof groupingValue === 'string'
-          ? groupingValue
-          : String(groupingValue)
-      let node = currentMap.get(resKey)
-      if (!node) {
-        node = { rows: [row] }
-        currentMap.set(resKey, node)
-      } else {
-        node.rows.push(row)
-      }
-      if (d + 1 < depthCount) {
-        currentMap = node.children ??= new Map()
+  const [pk0, pk1, pk2] = groupingPlainKeys
+  if (
+    depthCount <= 3 &&
+    protoGetValue !== undefined &&
+    groupingPlainKeys.every((pk, d) => pk !== undefined && !groupingGetFns[d]) &&
+    checkPlainRows(sourceRows, columnsVersion, protoGetValue)
+  ) {
+    for (let i = 0; i < sourceLen; i++) {
+      const row = sourceRows[i]!
+      const orig = row.original as Record<string, unknown> | null | undefined
+      cur = root
+      step(orig?.[pk0!], row, depthCount > 1)
+      if (depthCount > 1) step(orig?.[pk1!], row, depthCount > 2)
+      if (depthCount > 2) step(orig?.[pk2!], row, false)
+    }
+  } else {
+    for (let i = 0; i < sourceLen; i++) {
+      const row = sourceRows[i]!
+      cur = root
+      for (let d = 0; d < depthCount; d++) {
+        const colId = existingGrouping[d]!
+        const getGroupingValue = groupingGetFns[d]
+        step(
+          getGroupingValue
+            ? readRowGroupingValue(row, colId, columnsVersion, getGroupingValue)
+            : readRowPlainOrCachedValue(
+                row,
+                colId,
+                groupingPlainKeys[d],
+                columnsVersion,
+                protoGetValue,
+              ),
+          row,
+          d + 1 < depthCount,
+        )
       }
     }
   }
@@ -199,7 +225,7 @@ function _createGroupedRowModel<
     parentId: string,
   ): Array<Row<TFeatures, TData>> => {
     const len = rows.length
-    const hasFlatFilters = Boolean(getTableFlatRowFilters(table)?.r)
+    const hasFlatFilters = !!getTableFlatRowFilters(table)?.r
     const clonedRows = new Array<Row<TFeatures, TData>>(len)
     for (let i = 0; i < len; i++) {
       const src = rows[i]!
@@ -254,13 +280,7 @@ function _createGroupedRowModel<
     source: ReadonlyArray<Row<TFeatures, TData>>,
   ): Array<Row<TFeatures, TData>> => {
     materializeSubtree(groupRow)
-    const len = source.length
-    const resolved = new Array<Row<TFeatures, TData>>(len)
-    for (let i = 0; i < len; i++) {
-      const r = source[i]!
-      resolved[i] = clonedRowMap.get(r) ?? r
-    }
-    return resolved
+    return source.map((r) => clonedRowMap.get(r) ?? r)
   }
 
   const out = {
@@ -270,19 +290,21 @@ function _createGroupedRowModel<
   // Materialize only synthetic group rows eagerly; leaf cloning, flatRows,
   // and rowsById stay lazy until first read.
   const buildGroupRows = (
-    groupMap: Map<string, GroupTrieNode<TFeatures, TData>>,
+    groupList: ReadonlyArray<GroupTrieNode<TFeatures, TData>>,
     depth: number,
     parentId?: string,
   ): Array<Row<TFeatures, TData>> => {
     const columnId = existingGrouping[depth]!
     const isDeepestGroup = depth === depthCount - 1
     const groupedResult: Array<Row<TFeatures, TData>> = []
-    let index = 0
 
-    for (const [groupingValue, node] of groupMap) {
+    for (let index = 0; index < groupList.length; index++) {
+      const node = groupList[index]!
+      const groupingValue = node.k
       const groupedRows = node.rows
-      let id = `${columnId}:${groupingValue}`
-      id = parentId ? `${parentId}>${id}` : id
+      const id = parentId
+        ? `${parentId}>${columnId}:${groupingValue}`
+        : `${columnId}:${groupingValue}`
 
       let firstLeaf = groupedRows[0]!
       if (!isFlatInput) {
@@ -295,7 +317,7 @@ function _createGroupedRowModel<
         table,
         id,
         firstLeaf.original,
-        index++,
+        index,
         depth,
         undefined,
         parentId,
@@ -304,7 +326,7 @@ function _createGroupedRowModel<
       if (isDeepestGroup) {
         setGroupedRowRawRows(row, groupedRows)
       } else {
-        row.subRows = buildGroupRows(node.children!, depth + 1, id)
+        row.subRows = buildGroupRows(node.l!, depth + 1, id)
         setGroupedRowClonedResolver(row, () =>
           resolveClonedRows(row, groupedRows),
         )
@@ -391,19 +413,16 @@ function _createGroupedRowModel<
 
         const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
         aggHost._agcv = curColsVer
-        const cache = (aggHost._aggregationValuesCache ??= makeObjectMap())
-        cache[colId] = aggregate({
-          subRows: rawRows ? undefined : row.subRows,
-          column: column as unknown as Column<TFeatures, TData, unknown>,
-          groupingRow: row,
-          rows: rawRows
-            ? (rawRows as ReadonlyArray<Row<TFeatures, TData>>)
-            : isDeepestGroup
-              ? row.subRows
-              : groupedRows,
-          uniqueRows: true,
-        })
-        return cache[colId]
+        return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] =
+          aggregate({
+            subRows: rawRows ? undefined : row.subRows,
+            column: column as unknown as Column<TFeatures, TData, unknown>,
+            groupingRow: row,
+            rows:
+              (rawRows as ReadonlyArray<Row<TFeatures, TData>> | undefined) ??
+              (isDeepestGroup ? row.subRows : groupedRows),
+            uniqueRows: true,
+          }))
       }
       markGroupedGetValue(getGroupedValue)
       Object.assign(row, {
@@ -448,7 +467,7 @@ function _createGroupedRowModel<
     return groupedResult
   }
 
-  out.rows = buildGroupRows(rootMap, 0)
+  out.rows = buildGroupRows(root.l!, 0)
 
   defineLazyProp(out, 'flatRows', () => {
     const flat: Array<Row<TFeatures, TData>> = []
@@ -466,12 +485,8 @@ function _createGroupedRowModel<
   })
 
   defineLazyProp(out, 'rowsById', () => {
-    const flat = out.flatRows
     const map = makeObjectMap<Row<TFeatures, TData>>()
-    for (let i = 0; i < flat.length; i++) {
-      const r = flat[i]!
-      map[r.id] = r
-    }
+    for (const r of out.flatRows) map[r.id] = r
     return map
   })
 
