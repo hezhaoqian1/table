@@ -356,7 +356,7 @@ export function getTableColumnsVersion<
       : t.options
   const columns = options?.columns
   const defaultColumn = options?.defaultColumn
-  if (t._cv === undefined || t._cvc !== columns || t._cvd !== defaultColumn) {
+  if (!t._cv || t._cvc !== columns || t._cvd !== defaultColumn) {
     t._cvc = columns
     t._cvd = defaultColumn
     t._cv = (t._cv ?? 0) + 1
@@ -451,7 +451,7 @@ export function checkPlainRows<
   }
 }
 
-export const ROW_CELL_CACHE_GEN_CAP = 2048
+const ROW_CELL_CACHE_GEN_CAP = 4000
 
 /**
  * Strictly internal per-row bounded cell cache entry. Short field names avoid
@@ -486,7 +486,9 @@ export interface RowCellCacheEntry {
 
 type TableRowCellCache = [
   Map<object, RowCellCacheEntry>,
-  Map<object, RowCellCacheEntry>,
+  number,
+  object | 0,
+  number,
 ]
 
 const tableRowCellCaches = /* @__PURE__ */ new WeakMap<
@@ -501,32 +503,37 @@ export function getRowCellCacheEntry(
 ): RowCellCacheEntry {
   let cache = tableRowCellCaches.get(table)
   if (!cache) {
-    tableRowCellCaches.set(table, (cache = [new Map(), new Map()]))
+    tableRowCellCaches.set(
+      table,
+      (cache = [new Map(), ROW_CELL_CACHE_GEN_CAP, 0, 0]),
+    )
   }
-  let curr = cache[0]
-  let entry = curr.get(row)
-  if (!entry) {
-    const prev = cache[1]
-    const full = curr.size >= ROW_CELL_CACHE_GEN_CAP
-    entry = prev.get(row)
-    if (entry && full) {
-      curr = prev
-    } else {
-      if (entry) prev.delete(row)
-      else {
-        entry = {}
-        if (full) {
-          cache[1] = curr
-          cache[0] = curr = new Map()
-        }
-      }
-      curr.set(row, entry)
+  const map = cache[0]
+  let entry = map.get(row)
+  if (entry) {
+    map.delete(row)
+  } else {
+    if (row === cache[2]) {
+      cache[1] += cache[1]
+      cache[2] = cache[3] = 0
     }
+    if (map.size >= cache[1]) {
+      for (const [k] of map) {
+        map.delete(k)
+        if (cache[1] < 16000 && --cache[3] < 0) {
+          cache[2] = k
+          cache[3] = 16000
+        }
+        break
+      }
+    }
+    entry = {}
   }
   if (colsVer && entry.v !== colsVer) {
-    if (entry.v) curr.set(row, (entry = { v: colsVer }))
+    if (entry.v) entry = { v: colsVer }
     else entry.v = colsVer
   }
+  map.set(row, entry)
   return entry
 }
 
@@ -534,8 +541,7 @@ export function peekRowCellCacheEntry(
   table: object,
   row: object,
 ): RowCellCacheEntry | undefined {
-  const cache = tableRowCellCaches.get(table)
-  return cache ? (cache[0].get(row) ?? cache[1].get(row)) : undefined
+  return tableRowCellCaches.get(table)?.[0].get(row)
 }
 
 export function getPlainAccessorKey(
@@ -552,20 +558,16 @@ export function getPlainAccessorKey(
   const info = plainAccessorKeys.get(fn)
   if (
     !info ||
-    (columnsVersion !== undefined && info[1] !== columnsVersion) ||
+    (columnsVersion && info[1] !== columnsVersion) ||
     (column.columnDef as { accessorKey?: unknown } | undefined)?.accessorKey !==
       info[0]
   ) {
     return undefined
   }
   const table = column.table
-  if (columnsVersion === undefined && table && column.id !== undefined) {
+  if (!columnsVersion && table && column.id !== undefined) {
     const getCol = table.getColumn
-    if (
-      typeof getCol !== 'function' ||
-      !stockFns.has(getCol) ||
-      getCol.call(table, column.id) !== column
-    ) {
+    if (!isStockFn(getCol) || getCol!.call(table, column.id) !== column) {
       return undefined
     }
   }
@@ -578,7 +580,7 @@ export function getRowProtoGetValue<
 >(table: Table_Internal<TFeatures, TData>): unknown {
   const fn = (table._rowPrototype as { getValue?: unknown } | undefined)
     ?.getValue
-  return typeof fn === 'function' && stockFns.has(fn) ? fn : undefined
+  return isStockFn(fn) ? fn : undefined
 }
 
 export function readRowPlainOrCachedValue<

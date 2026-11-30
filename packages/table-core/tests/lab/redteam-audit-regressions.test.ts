@@ -4179,4 +4179,78 @@ describe('red-team audit regressions', () => {
       ['r2', 'r0', 'r4', 'r5', 'r1', 'r3'],
     )
   })
+
+  it('46. adaptive LRU tableRowCellCaches stops >4k re-render thrashing, preserves sticky pinned rows, and stays O(1) bounded on linear scroll', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'id', accessorKey: 'id' },
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+
+    // 46a: 5,000-row unpaginated repeated pass adapts (4000 -> 8000) and hits 100% by pass 3
+    const table5k = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(5000),
+      columns,
+    })
+    const rows5k = table5k.getCoreRowModel().rows
+    // Pass 1 (warms + evicts 0..999, arms ghost at row 0) & Pass 2 (hits ghost -> cap=8000)
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < rows5k.length; i++) rows5k[i]!.getVisibleCells()
+    }
+    const snap5k = rows5k.map((r) => r.getVisibleCells())
+    for (let i = 0; i < rows5k.length; i++) {
+      expect(rows5k[i]!.getVisibleCells()).toBe(snap5k[i])
+    }
+    // Columns swap still invalidates immediately
+    table5k.setOptions((prev) => ({ ...prev, columns: [...columns] }))
+    expect(rows5k[0]!.getVisibleCells()).not.toBe(snap5k[0])
+
+    // 46b: 10,000-row unpaginated repeated pass adapts (4000 -> 8000 -> 16000) and hits 100%
+    const table10k = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(10000),
+      columns,
+    })
+    const rows10k = table10k.getCoreRowModel().rows
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < rows10k.length; i++) rows10k[i]!.getVisibleCells()
+    }
+    const snap10k = rows10k.map((r) => r.getVisibleCells())
+    for (let i = 0; i < rows10k.length; i++) {
+      expect(rows10k[i]!.getVisibleCells()).toBe(snap10k[i])
+    }
+
+    // 46c: 25,000-row forward scroll keeps 5 sticky/pinned rows 100% cached while evicting cold rows,
+    // and later back-and-forth oscillation across 20,000..24,999 converges to 100% hit rate
+    const tableScroll = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(25000),
+      columns,
+    })
+    const rowsS = tableScroll.getCoreRowModel().rows
+    const pinnedRefs = [0, 1, 2, 3, 4].map((i) => rowsS[i]!.getVisibleCells())
+    let row100Before: unknown
+    for (let start = 5; start < 20000; start += 40) {
+      for (let p = 0; p < 5; p++) {
+        expect(rowsS[p]!.getVisibleCells()).toBe(pinnedRefs[p])
+      }
+      for (let i = start; i < start + 40; i++) {
+        const vis = rowsS[i]!.getVisibleCells()
+        if (i === 100) row100Before = vis
+      }
+    }
+    // Cold row 100 MUST have been evicted (cap stayed at 4000 during linear forward scroll!)
+    expect(rowsS[100]!.getVisibleCells()).not.toBe(row100Before)
+
+    // Oscillating 20,000..24,999 (5,000-row window) after 20k forward scroll must refresh ghost and stop thrashing
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 20000; i < 25000; i++) rowsS[i]!.getVisibleCells()
+    }
+    const oscSnap = new Array<unknown>(5000)
+    for (let i = 20000; i < 25000; i++) oscSnap[i - 20000] = rowsS[i]!.getVisibleCells()
+    for (let i = 20000; i < 25000; i++) {
+      expect(rowsS[i]!.getVisibleCells()).toBe(oscSnap[i - 20000])
+    }
+  })
 })
