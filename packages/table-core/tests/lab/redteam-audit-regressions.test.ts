@@ -4381,4 +4381,56 @@ describe('red-team audit regressions', () => {
       's42',
     ])
   })
+
+  it('48. invalidates columnSizing offsets and columnOrdering indexes when options.defaultColumn changes with stable columns ref', () => {
+    const layoutFeatures = testFeatures({
+      columnSizingFeature,
+      columnOrderingFeature,
+    })
+
+    // 48a: columnSizing getStart() / getAfter() invalidate on defaultColumn.size change
+    const sizingCols: Array<
+      ColumnDef<typeof layoutFeatures, { a: number; b: number; c: number }, unknown>
+    > = [{ accessorKey: 'a' }, { accessorKey: 'b' }, { accessorKey: 'c' }]
+    const sizingTable = constructTable({
+      features: layoutFeatures,
+      data: [{ a: 1, b: 2, c: 3 }],
+      columns: sizingCols,
+      defaultColumn: { size: 100 },
+    })
+    expect(sizingTable.getColumn('b')!.getStart()).toBe(100)
+    expect(sizingTable.getColumn('b')!.getAfter()).toBe(100)
+
+    sizingTable.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { size: 250 },
+    }))
+    expect(sizingTable.options.columns).toBe(sizingCols)
+    expect(sizingTable.getColumn('b')!.getSize()).toBe(250)
+    expect(sizingTable.getTotalSize()).toBe(750)
+    expect(sizingTable.getColumn('b')!.getStart()).toBe(250)
+    expect(sizingTable.getColumn('b')!.getAfter()).toBe(250)
+
+    // 48b: columnOrdering getIndex() invalidates on defaultColumn.header (derived id) change
+    const orderCols: Array<
+      ColumnDef<typeof layoutFeatures, { a: number }, unknown>
+    > = [
+      { accessorKey: 'a' },
+      {} as ColumnDef<typeof layoutFeatures, { a: number }, unknown>,
+    ]
+    const orderTable = constructTable({
+      features: layoutFeatures,
+      data: [{ a: 1 }],
+      columns: orderCols,
+      defaultColumn: { header: 'colX' },
+    })
+    expect(orderTable.getColumn('colX')!.getIndex()).toBe(1)
+
+    orderTable.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { header: 'colY' },
+    }))
+    expect(orderTable.options.columns).toBe(orderCols)
+    expect(orderTable.getColumn('colY')!.getIndex()).toBe(1)
+  })
 })

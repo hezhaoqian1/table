@@ -30,6 +30,7 @@ function getLayoutMemoDeps<
 >(table: Table_Internal<TFeatures, TData>) {
   return [
     table.options.columns,
+    table.options.defaultColumn,
     table.atoms.columnSizing?.get(),
     table.atoms.columnOrder?.get(),
     table.atoms.columnPinning?.get(),
