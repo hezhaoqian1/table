@@ -2530,4 +2530,188 @@ describe('red-team audit regressions', () => {
       'nan',
     ])
   })
+
+  it('35. zero-alloc ASCII Irregexp filter matcher matches toLowerCase().includes() across Unicode foldings, metacharacters, dict saturation, and arrIncludes NaN', () => {
+    interface StrRow {
+      id: string
+      text: string
+      num: number | typeof Number.NaN
+      tags: Array<number>
+    }
+    const edgeStrings = [
+      'ALİ', // U+0130 -> 'i\u0307': matches 'ali' & 'i', NOT 'alic'
+      'ALİCE', // U+0130 in middle: must NOT match 'alic' or 'alice'
+      'İalice', // U+0130 before match: MUST match 'alice'
+      'OKAY', // U+212A Kelvin -> 'k': MUST match 'ok', 'k', 'kay'
+      'K.İ',
+      'A.B',
+      'AxB',
+      'A+B',
+      'AAAB',
+      'A*B',
+      'A?B',
+      '(TEST)',
+      '[0-9]',
+      '$100',
+      '^A$',
+      'A|B',
+      'A\\B',
+      '{1,2}',
+      'CAFÉ',
+      '北京',
+      'ÜBER',
+      'Line1\nLine2',
+      'Col1\tCol2',
+      'a'.repeat(320),
+    ]
+    const rows: Array<StrRow> = []
+    // 2,200 unique rows (> 256 col cap & > 2,048 global cap) to force dict saturation
+    for (let i = 0; i < 2200; i++) {
+      rows.push({
+        id: `s${i}`,
+        text:
+          i < edgeStrings.length
+            ? edgeStrings[i]!
+            : i === 2150
+              ? 'Trailing_ALİ_2150'
+              : i === 2160
+                ? 'Trailing_OKAY_2160'
+                : i === 2170
+                  ? 'Trailing_A.B_2170'
+                  : `User_${i}_${i % 3 === 0 ? 'Alice' : 'Bob'}`,
+        num: i === 5 ? Number.NaN : i % 10,
+        tags: i === 5 ? [Number.NaN, 1] : [i % 10],
+      })
+    }
+
+    const oracleIncludes = (
+      row: { getValue: (id: string) => unknown },
+      colId: string,
+      val: unknown,
+    ) => filterFns.includesString(row as never, colId, val, () => {})
+
+    const fastTable = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { id: 'text', accessorKey: 'text', filterFn: 'includesString' },
+        {
+          id: 'textCs',
+          accessorKey: 'text',
+          filterFn: 'includesStringSensitive',
+          enableGlobalFilter: false,
+        },
+        {
+          id: 'textEq',
+          accessorKey: 'text',
+          filterFn: 'equalsString',
+          enableGlobalFilter: false,
+        },
+        { id: 'num', accessorKey: 'num', filterFn: 'arrIncludes' },
+        { id: 'tags', accessorKey: 'tags', filterFn: 'arrIncludesSome' },
+      ],
+      globalFilterFn: 'includesString',
+      getRowId: (r) => r.id,
+    })
+    const oracleTable = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { id: 'text', accessorKey: 'text', filterFn: oracleIncludes as never },
+        { id: 'num', accessorKey: 'num', filterFn: oracleIncludes as never },
+        { id: 'tags', accessorKey: 'tags', filterFn: oracleIncludes as never },
+      ],
+      globalFilterFn: oracleIncludes as never,
+      getRowId: (r) => r.id,
+    })
+
+    const queries = [
+      'ali',
+      'alic',
+      'alice',
+      'i',
+      'k',
+      'ok',
+      'kay',
+      'k.i',
+      'a.b',
+      'a+b',
+      'a*b',
+      'a?b',
+      '(test)',
+      '[0-9]',
+      '$100',
+      '^a$',
+      'a|b',
+      'a\\b',
+      '{1,2}',
+      'café',
+      '北京',
+      'über',
+      'line1\nline2',
+      'col1\tcol2',
+      'a'.repeat(300),
+      'trailing_oKay'.toLowerCase(),
+      'trailing_a.b',
+    ]
+
+    for (const q of queries) {
+      // Column filter parity (hits cap=256 saturation)
+      fastTable.setGlobalFilter('')
+      oracleTable.setGlobalFilter('')
+      fastTable.setColumnFilters([{ id: 'text', value: q }])
+      oracleTable.setColumnFilters([{ id: 'text', value: q }])
+      expect(
+        fastTable.getFilteredRowModel().rows.map((r) => r.id),
+      ).toEqual(oracleTable.getFilteredRowModel().rows.map((r) => r.id))
+
+      // Global filter parity (hits cap=2048 saturation + narrowing)
+      fastTable.setColumnFilters([])
+      oracleTable.setColumnFilters([])
+      fastTable.setGlobalFilter(q)
+      oracleTable.setGlobalFilter(q)
+      expect(
+        fastTable.getFilteredRowModel().rows.map((r) => r.id),
+      ).toEqual(oracleTable.getFilteredRowModel().rows.map((r) => r.id))
+    }
+
+    // Specific Unicode assertions for Turkish İ and Kelvin K
+    fastTable.setGlobalFilter('')
+    fastTable.setColumnFilters([{ id: 'text', value: 'ali' }])
+    const aliIds = fastTable.getFilteredRowModel().rows.map((r) => r.id)
+    expect(aliIds).toContain('s0') // ALİ matches 'ali'
+    expect(aliIds).toContain('s1') // ALİCE -> 'ali\u0307ce' contains 'ali'!
+    expect(aliIds).toContain('s2150') // saturated row Trailing_ALİ_2150
+
+    fastTable.setColumnFilters([{ id: 'text', value: 'alic' }])
+    const alicIds = fastTable.getFilteredRowModel().rows.map((r) => r.id)
+    expect(alicIds).not.toContain('s1') // ALİCE -> 'ali\u0307ce' does NOT contain 'alic'
+    expect(alicIds).toContain('s2') // İalice DOES contain 'alice'
+
+    fastTable.setColumnFilters([{ id: 'text', value: 'ok' }])
+    const okIds = fastTable.getFilteredRowModel().rows.map((r) => r.id)
+    expect(okIds).toContain('s3') // OKAY matches 'ok'
+    expect(okIds).toContain('s2160') // saturated row Trailing_OKAY_2160
+
+    // Case-sensitive and equalsString paths
+    fastTable.setColumnFilters([{ id: 'textCs', value: 'A.B' }])
+    expect(fastTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      's5',
+      's2170',
+    ])
+    fastTable.setColumnFilters([{ id: 'textEq', value: 'a.b' }])
+    expect(fastTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['s5'])
+
+    // arrIncludes (>=4 items with NaN) uses strict === (NaN never matches),
+    // while arrIncludesSome (>=4 items with NaN) uses SameValueZero (NaN matches).
+    fastTable.setColumnFilters([
+      { id: 'num', value: [Number.NaN, 99, 100, 101] },
+    ])
+    expect(fastTable.getFilteredRowModel().rows).toHaveLength(0)
+
+    fastTable.setColumnFilters([
+      { id: 'tags', value: [Number.NaN, 99, 100, 101] },
+    ])
+    expect(fastTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['s5'])
+  })
 })
