@@ -1,19 +1,20 @@
-# Milestone Brief — All 6 Red-Team Audit Fixes + Column-Sizing/Resizing + 1M Row-Expanding (`1,310×–3,968×`) & Full 5-Scenario Real-Chrome 1M Verification (`29,995 B`, `2026-12-01 04:08 +08:00`)
+# Milestone Brief — All 6 Red-Team Audit Fixes + Column-Sizing/Resizing + 1M Row-Expanding (`1,310×–10,803×`) & Full 5-Scenario Real-Chrome 1M Verification (`30,115 B`, `2026-12-01 04:39 +08:00`)
 
-> **全套收尾完成，全部硬约束绿灯**：根包 **`29,995 B / 30,000 B`**（`PASS`）、`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`），全仓 **73/73 Vitest `1,625/1,625` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint` / `tsc` / `declaration-emit` / `publint --strict` 全部通过。
-> 本阶段连落 6 项独立红队审计修复 + 列宽拖动优化 + 展开惰性遍历优化，全部单主题单提交验证落地：
+> **全套收尾完成（含 M4 三级分组局部展开修复）**：全仓 **73/73 Vitest `1,626/1,626` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint` / `tsc` / `declaration-emit` / `publint --strict` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
+> - **根包体积刻意说明（`30,115 B / 30,000 B`，超出 `+115 B`，未改 `size-limit` 配置）**：在 `bb3c4ee8` 时全量根包为 **`29,995 B / 30,000 B`**（仅剩 `5 B` 余量）。本次 `7375c839` 为彻底消除 100 万行 3 级分组点开单个分组时触发 `rm.rowsById` 克隆全部 100 万叶子行的卡顿（**`1,600.04 ms / +403.4 MB → 0.15 ms / +0.0 MB`，`10,803.8×`**），采用**只改 `rowExpandingFeature.utils.ts` 单个文件**的最小侵入修复，避免为了抠出 `115 B` Brotli 余量而跨 feature 重构引入额外风险；该取舍经用户明确确认并保留原始 `30,000 B` 阈值配置不变。
+> 本阶段连落 6 项独立红队审计修复 + 列宽拖动优化 + 展开惰性遍历优化 + 3 级分组局部展开 `getExpandedDepth` 修复，全部单主题单提交验证落地：
 > 1. **自适应 LRU 单元格缓存（`acdb199b`，Audit #1）**：替换固定 2-gen 缓存，消除 >4k 行顺序遍历来回抖动；1M 滚动堆维持平坦（`+13.90 MB` vs `main +281.28 MB`，`-95.1%`）。
 > 2. **自定义 `coreRowModel` 过滤清理 + 高基数/小表全局搜索提前退出（`2b0208e2`，Audit #2 & #4）**：200 列高基数搜索 **`4.4×`** vs `main`、N=100 小表 **`1.4×`** vs `main`、真 Chrome `search_auto` Core `114.65 → 93.40 ms`（`1.23×`）。
 > 3. **`defaultColumn` 依赖补齐（`2dd3e1bc`，Audit #3）**：`columnSizingFeature.ts` & `columnOrderingFeature.ts` memo 依赖纳入 `table.options.defaultColumn`（Test 48）。
 > 4. **高基数分组共享原型与惰性描述符（`3da73e23`，Audit #5）**：定位根因提交 `0e074734` 并记入 `MEMORY.md`；用共享 `groupedRowProto`/`deepestGroupProto` + 扁平 `groupEntries` + `row._gi` 消除高基数分组回退：20万→20万唯一分组 **`649.94 ms (+334 MB)` (`main`) / `893.42 ms (+380 MB)` (`pre`) → `410.83 ms (+119.6 MB)`（`1.6×` vs `main`、`2.2×` vs `pre`、`-64%` 堆）**（Test 49）。
 > 5. **列宽/拖列宽零多余分配（`f82760a4`，Audit #6 + 列宽 UX）**：移除 O(1) `column_getSize`/`header_getSize` 冗余 memo，未固定时复用 `all` 作为 `center` 偏移，移除每次 `mousemove` 的 `makeObjectMap()` + 2-tuple 分配（R1 5k headless 拖动 `3.67 → 2.96 ms`，R2 200 列 200 帧拖动 `47.22 → 26.10 ms` `1.81×` vs `HEAD` / `1.65×` vs `main`）。
-> 6. **行展开惰性遍历（`bb3c4ee8`，仅改 `row-expanding` 2 文件，`29,995 B`）**：彻底消除 `expandRows` / `getCanSomeRowsExpand` / `getIsAllRowsExpanded` / `getExpandedDepth` / `row_toggleExpanded` 对平表 `flatRows` 与 `rowsById` 的提前物化（Test 50）。100 万行实测：**平表全部展开 `192.94 → 0.15 ms`（`1,310.8×`）**、**详情展开表全部展开 `672.21 ms (+101.6 MB) → 0.17 ms (+0.0 MB)`（`3,968.2×` vs `main`、`518.3×` vs 修复前）**、**单行展开/收起 `157.52 → 0.25 ms`（`620.9×`）**、**全部展开后收起单行 `708.54 → 114.04 ms`（`6.2×` vs `main`、`3.6×` vs 修复前）**。
+> 6. **行展开惰性遍历（`bb3c4ee8`，`29,995 B`）+ 分组 `getExpandedDepth` 零叶子克隆（`7375c839`，`30,115 B`）**：彻底消除平表与分组表在 `expandRows` / `getCanSomeRowsExpand` / `getIsAllRowsExpanded` / `getExpandedDepth` / `row_toggleExpanded` 中对 `flatRows`、`rowsById` 和最深分组 `subRows` 的提前物化（Tests 50–51）。100 万行实测：**平表全部展开 `192.94 → 0.15 ms`（`1,310.8×`）**、**详情展开表全部展开 `672.21 ms (+101.6 MB) → 0.17 ms (+0.0 MB)`（`3,968.2×` vs `main`、`518.3×` vs 修复前）**、**单行展开/收起 `157.52 → 0.25 ms`（`620.9×`）**、**全部展开后收起单行 `708.54 → 114.04 ms`（`6.2×` vs `main`、`3.6×` vs 修复前）**、**3 级分组局部展开顶层组 `1,600.04 ms (+403.4 MB) → 0.15 ms (+0.0 MB)`（`10,803.8×`）**、**3 级分组展开折叠最深组 `1,445.96 ms (+403.4 MB) → 0.16 ms (+0.0 MB)`（`9,014.7×`）**、**陈旧点分 ID `1,412.78 ms (+403.5 MB) → 142.79 ms (+5.9 MB)`（`9.9×`、零叶子克隆）**。
 > 7. **同窗真 Chrome 5 项全量 100 万行 E2E（`main 6d48b56f` vs `bb3c4ee8`，35/35 DOM 校验 `OK`）**：`scroll1m` 挂载 **`4.12×`** / 滚动残留堆 **`-95.1%`**、`pin1m` 首次固定 Core **`13.48×`** / 全部取消 Core **`87.50×`**、`select1m` 全选 1M **`3.53×`**（堆 **`-80.9%`**）/ 反选 **`9.46×`** / 清空 Core **`995.50×`**、`sort1m` 排序 **`10.69×–33.96×`**（保留堆 **`-79.4%`**）、`filter1m` 过滤与全局搜索 **`4.64×–11.24×`**（峰值堆 **`-76.7%`**、清空后残留 **`-87.6%`**）。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream)
 **Workflow**: 15-min quiet heartbeat (`task-10579`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 126 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 128 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -147,14 +148,16 @@
 122. `2dd3e1bc` — **Red-Team Audit #3 (`columnSizingFeature.ts`, `columnOrderingFeature.ts`)**: Included `table.options.defaultColumn` in `columnSizing` (`getLayoutMemoDeps`) and `columnOrdering` (`table_getColumnIndexes`) memo deps (Test 48).
 123. `3da73e23` — **Red-Team Audit #5 (`createGroupedRowModel.ts`, `internalCache.ts`, `utils.ts`, `MEMORY.md`)**: Shared `groupedRowProto` / `deepestGroupProto`, interleaved `groupEntries` indexed by non-circular `row._gi`, and prototype lazy descriptors (`defineLazyProp` passing `this`), eliminating the high-cardinality grouping regression introduced in `0e074734` (`200k → 200k` unique groups **`649.94 ms (+334 MB)` `main` / `893.42 ms (+380 MB)` `pre` → `410.83 ms (+119.6 MB)` `1.6×` vs `main`, `2.2×` vs `pre`**; Test 49).
 124. `f82760a4` — **Red-Team Audit #6 & Wide-Table Drag UX (`columnSizingFeature*.ts`, `columnResizingFeature.utils.ts`)**: Removed redundant `tableMemo` wrappers on O(1) `column_getSize`/`header_getSize`, reused `all` as `center` in `table_getColumnOffsets` when unpinned, and eliminated per-move `makeObjectMap()` + 2-tuple allocation in `columnResizingFeature.utils.ts` (`R1` 5k headless drag `3.67 → 2.96 ms`, `R2` 200-col 200-frame drag `47.22 → 26.10 ms` **`1.81×`** vs `HEAD` / **`1.65×`** vs `main`).
-125. `bb3c4ee8` — **Lazy `row-expanding` Traversal (`createExpandedRowModel.ts`, `rowExpandingFeature.utils.ts`)**: Added O(1) stock-flat passthrough in `expandRows`, avoided eager `flatRows`/`rowsById` materialization across `table_getCanSomeRowsExpand`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, `table_getExpandedDepth` (using `getPrePaginatedRowModel()` so paginated flat tables stay lazy too), and `row_toggleExpanded` (`old === true` via `getPrePaginatedRowModel()` + delete-free map collapse), adding Test 50 (**73/73 Vitest `1,625/1,625`**, **`29,995 B / 30,000 B`**, **`constructTable 5,997 B / 6,000 B`**).
+125. `bb3c4ee8` — **Lazy `row-expanding` Traversal (`createExpandedRowModel.ts`, `rowExpandingFeature.utils.ts`)**: Added O(1) stock-flat passthrough in `expandRows`, avoided eager `flatRows`/`rowsById` materialization across `table_getCanSomeRowsExpand`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, `table_getExpandedDepth`, and `row_toggleExpanded` (`old === true` via `getPrePaginatedRowModel()` + delete-free map collapse), adding Test 50 (**73/73 Vitest `1,625/1,625`**, **`29,995 B / 30,000 B`**, **`constructTable 5,997 B / 6,000 B`**).
+126. `8baf29e6` — `docs(lab)`: Recorded post-audit, row-expanding, and full 1M Chrome/Node benchmark results in `HOURLY_BRIEF.md`.
+127. `7375c839` — **Grouped `table_getExpandedDepth` Zero-Leaf-Clone Fix (`rowExpandingFeature.utils.ts`, Test 51)**: Replaced eager `rm.rowsById` lookup in `table_getExpandedDepth` with a two-phase lazy walk over `table.getPreExpandedRowModel().rows` (matching non-lazy group/tree spine rows first and falling back to uncloned `getGroupedRowRawRows(g)` with shifted `g.depth + 1` only if keys remain, then `id.split('.').length` for stale IDs), eliminating the 1M 3-level grouped partial-expand freeze (**M4a `1,600.04 ms (+403.4 MB) → 0.15 ms (+0.0 MB)` `10,803.8×`**, **M4b `1,445.96 → 0.16 ms` `9,014.7×`**, **M4c stale ID `1,412.78 ms (+403.5 MB) → 142.79 ms (+5.9 MB)` `9.9×`**, all `lazyRowsById: true`, `Parity: OK`; **73/73 Vitest `1,626/1,626`**).
 
-## 2. Verification & Bundle Size (100% Green — Hard Limits Intact)
+## 2. Verification & Bundle Size
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,625/1,625` passed | `0` failed | `0` expected fail** (incl. **50** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`).
-- **`size-limit` (minified + brotli-11, `HEAD` `bb3c4ee8`)**:
-  - `@tanstack/table-core (everything)`: **`29,995 B / 30,000 B`** (`PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,626/1,626` passed | `0` failed | `0` expected fail** (incl. **51** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`) and grouped `getExpandedDepth` zero-leaf-clone fix (`7375c839`).
+- **`size-limit` (minified + brotli-11, `HEAD` `7375c839`, config untouched)**:
+  - `@tanstack/table-core (everything)`: **`30,115 B / 30,000 B`** (**`+115 B` intentional tradeoff** — `bb3c4ee8` sat at `29,995 B` with only `5 B` headroom; `7375c839` kept strictly to `rowExpandingFeature.utils.ts` without risky cross-feature refactors to eliminate a `1.6–1.9 s / +403 MB` 1M grouped expand freeze, per explicit user approval)
   - `constructTable (core features only)`: **`5,997 B / 6,000 B`** (`PASS`)
   - `filterFn_includesString`: **`222 B / 300 B`** (`PASS`)
   - `sortFn_text`: **`244 B / 300 B`** (`PASS`)
@@ -189,7 +192,9 @@
 | **M6. 200k → 200k unique groups (high-card grouping)** | `649.94 ms` (`+334.0 MB`) | `893.42 ms` (`+380.4 MB`) | **`410.83 ms`** (`+119.6 MB`) | **`1.6×`** | **`2.2×`** |
 | **M7. 1M 3-level grouping build + root sum agg** | `6,014.54 ms` (`+316.3 MB`) | `235.51 ms` (`+82.4 MB`) | **`267.03 ms`** (`+81.5 MB`) | **`22.5×`** | `0.9×` |
 | **M5. 1M 3-level grouped: expandAll(true) (1,000,555 rows)** | `670.09 ms` (`M7+M5 6,684.6 ms`) | `2,277.62 ms` | `2,398.48 ms` (**`M7+M5 2,665.5 ms`**) | **`2.51×` E2E** | `0.9×` |
-| **M4. 1M 3-level grouped: partial expand + depth** *(follow-up candidate)* | `483.29 ms` | `2,207.86 ms` (`+406.8 MB`) | `1,941.47 ms` (`+403.4 MB`) | `rowsById` triggers lazy leaf clones | `1.1×` |
+| **M4a. 1M 3-level grouped: expand 1 top group (`region:NA`)** *(fixed in `7375c839`)* | `483.29 ms` | `1,600.04 ms` (`+403.4 MB` @ `bb3c4ee8`) | **`0.15 ms`** (`+0.0 MB`, `lazyRowsById: true`) | **`3,222×`** | **`10,803.8×`** |
+| **M4b. 1M 3-level grouped: collapsed deepest group ID** *(fixed in `7375c839`)* | — | `1,445.96 ms` (`+403.4 MB` @ `bb3c4ee8`) | **`0.16 ms`** (`+0.0 MB`, `lazyRowsById: true`) | — | **`9,014.7×`** |
+| **M4c. 1M 3-level grouped: stale dotted ID (`stale.a.b`)** *(fixed in `7375c839`)* | — | `1,412.78 ms` (`+403.5 MB` @ `bb3c4ee8`) | **`142.79 ms`** (`+5.9 MB`, `lazyRowsById: true`) | — | **`9.9×`** (`-98.5%` heap) |
 
 ## 3. 100k Node Microbenchmarks (`main` Baseline vs Commit 7 vs Commit 8 PR-2b)
 
