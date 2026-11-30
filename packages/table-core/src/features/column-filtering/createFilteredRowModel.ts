@@ -590,10 +590,7 @@ function _createFilteredRowModel<
   const prevStartCols =
     isNarrowing && allGlobalPlain ? prevNarrowing[8] : undefined
   const nextStartCols =
-    trackNarrowing &&
-    allGlobalPlain &&
-    rootRows.length <= 200_000 &&
-    globalCols!.length <= 255
+    trackNarrowing && allGlobalPlain && globalCols!.length <= 255
       ? (prevStartCols ?? new Uint8Array(rootRows.length))
       : undefined
   let fusedRows: Array<Row<TFeatures, TData>> | undefined = prevMatched
@@ -628,7 +625,7 @@ function _createFilteredRowModel<
   const loopCount = prevMatched ? prevMatched.length : flatRows.length
   const allRowsPlain =
     canHoistOrig &&
-    (!prevMatched || prevMatched.length > 8192) &&
+    !prevMatched &&
     checkPlainRows(
       flatRows,
       columnsVersion,
