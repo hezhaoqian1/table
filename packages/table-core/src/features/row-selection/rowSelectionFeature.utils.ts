@@ -280,25 +280,6 @@ export function table_toggleAllRowsSelected<
       const enableRowSelectionFn = isFunction(enableRowSelection)
         ? enableRowSelection
         : undefined
-      const rowsByIdDesc = Object.getOwnPropertyDescriptor(
-        preGroupedRowModel,
-        'rowsById',
-      )
-
-      if (rowsByIdDesc && !rowsByIdDesc.get) {
-        const rowsById = preGroupedRowModel.rowsById
-        const next = makeObjectMap<true>()
-        for (const id in old) {
-          if (hasOwn(old, id)) {
-            const row = hasOwn(rowsById, id) ? rowsById[id] : undefined
-            if (!row || (enableRowSelectionFn && !enableRowSelectionFn(row))) {
-              next[id] = old[id]!
-            }
-          }
-        }
-        return next
-      }
-
       const rowSelection = cloneMap(old)
       const preGroupedFlatRows = getModelFlatRows(preGroupedRowModel)
       for (let i = 0; i < preGroupedFlatRows.length; i++) {
@@ -1067,29 +1048,20 @@ function isRowSelectableInSelectAll<
   // Walk uncached ancestors upward, then record the shared verdict for every
   // id visited. A blocked ancestor blocks its whole subtree.
   const rowsById = table.getCoreRowModel().rowsById
-  const visited: Array<string> = []
-  let selectable = true
-  let currentId: string | undefined = parentId
-  while (currentId !== undefined) {
-    const known = subtreeCache!.get(currentId)
-    if (known !== undefined) {
-      selectable = known
-      break
+  const check = (id: string): boolean => {
+    let ok = subtreeCache!.get(id)
+    if (ok === undefined) {
+      const parent = hasOwn(rowsById, id)
+        ? rowsById[id]!
+        : table.getRow(id, true)
+      ok =
+        enableSubRowSelection(parent) &&
+        (parent.parentId === undefined || check(parent.parentId))
+      subtreeCache!.set(id, ok)
     }
-    visited.push(currentId)
-    const parent: Row<TFeatures, TData> = hasOwn(rowsById, currentId)
-      ? rowsById[currentId]!
-      : table.getRow(currentId, true)
-    if (!enableSubRowSelection(parent)) {
-      selectable = false
-      break
-    }
-    currentId = parent.parentId
+    return ok
   }
-  for (let i = 0; i < visited.length; i++) {
-    subtreeCache!.set(visited[i]!, selectable)
-  }
-  return selectable
+  return check(parentId)
 }
 
 function pruneAncestorRowIds<

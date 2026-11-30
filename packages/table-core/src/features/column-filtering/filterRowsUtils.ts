@@ -1,10 +1,13 @@
 import {
   copyLazyRowFilters,
   defineLazyProp,
-  getOwnValuesCache,
   getTableFlatRowFilters,
 } from '../../core/internalCache'
-import { hasOwn, makeObjectMap } from '../../utils'
+import {
+  copyInstancePropertiesWithoutMemos,
+  hasOwn,
+  makeObjectMap,
+} from '../../utils'
 import type { Row_ColumnFiltering } from './columnFilteringFeature.types'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Row } from '../../types/Row'
@@ -36,18 +39,8 @@ function cloneRowWithSubRows<
   const newRow = Object.create(
     Object.getPrototypeOf(row),
   ) as Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
+  copyInstancePropertiesWithoutMemos(newRow, row)
   newRow._displayIndexCache = -1
-  if (hasOwn(row, '_uniqueValuesCache')) {
-    newRow._uniqueValuesCache = row._uniqueValuesCache
-  }
-  const ownValuesCache = getOwnValuesCache(row)
-  if (ownValuesCache) newRow._valuesCache = ownValuesCache
-  newRow._valuesCacheVersion = row._valuesCacheVersion
-  newRow.depth = row.depth
-  newRow.id = row.id
-  newRow.index = row.index
-  newRow.original = row.original
-  newRow.parentId = row.parentId
   newRow.subRows = subRows
   if (hasExtraInitFns) {
     const initFns = table._rowInstanceInitFns
@@ -55,11 +48,7 @@ function cloneRowWithSubRows<
       initFns[i]!(newRow)
     }
   }
-  if (hasOwn(row, 'columnFilters')) newRow.columnFilters = row.columnFilters
-  else copyLazyRowFilters(newRow, row)
-  if (hasOwn(row, 'columnFiltersMeta')) {
-    newRow.columnFiltersMeta = row.columnFiltersMeta
-  }
+  if (!hasOwn(row, 'columnFilters')) copyLazyRowFilters(newRow, row)
   return newRow
 }
 

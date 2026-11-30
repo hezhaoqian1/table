@@ -6,41 +6,7 @@ import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { RowData } from '../../types/type-utils'
 
-interface FilterSnapshot {
-  readonly id: string
-  readonly value: unknown
-}
-
-function sameFilterValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
-    for (let i = 0; i < a.length; i++) {
-      if (!Object.is(a[i], b[i])) return false
-    }
-    return true
-  }
-  return false
-}
-
-function sameOtherColumnFilters(
-  prev: ReadonlyArray<FilterSnapshot>,
-  next: ColumnFiltersState | undefined,
-  excludeId: string,
-): boolean {
-  let prevIdx = 0
-  const prevLen = prev.length
-  if (next) {
-    for (let i = 0; i < next.length; i++) {
-      const f = next[i]!
-      if (f.id === excludeId) continue
-      if (prevIdx >= prevLen) return false
-      const p = prev[prevIdx]!
-      if (p.id !== f.id || !sameFilterValue(p.value, f.value)) return false
-      prevIdx++
-    }
-  }
-  return prevIdx === prevLen
-}
+const ARRAY_TAG = /* @__PURE__ */ Symbol()
 
 /**
  * Creates a memoized faceted row model factory.
@@ -57,8 +23,6 @@ export function createFacetedRowModel<
   return (_table, columnId) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
     const isGlobal = columnId === '__global__'
-    let prevOtherFilters: Array<FilterSnapshot> = []
-    let otherFiltersRev = 0
 
     return tableMemo({
       feature: 'columnFacetingFeature',
@@ -74,35 +38,34 @@ export function createFacetedRowModel<
         // preRowModel rows are up to date before `_createFacetedRowModel` runs.
         table.getFilteredRowModel()
 
-        if (!sameOtherColumnFilters(prevOtherFilters, columnFilters, columnId)) {
-          const nextOther: Array<FilterSnapshot> = []
-          if (columnFilters) {
-            for (let i = 0; i < columnFilters.length; i++) {
-              const f = columnFilters[i]!
-              if (f.id !== columnId) {
-                nextOther.push({
-                  id: f.id,
-                  value: Array.isArray(f.value) ? f.value.slice() : f.value,
-                })
+        const deps: [RowModel<TFeatures, TData>, ...Array<unknown>] = [
+          preRowModel,
+        ]
+        if (columnFilters) {
+          for (let i = 0; i < columnFilters.length; i++) {
+            const f = columnFilters[i]!
+            if (f.id !== columnId) {
+              deps.push(f.id)
+              const v = f.value
+              if (Array.isArray(v)) {
+                deps.push(ARRAY_TAG, v.length)
+                for (let j = 0; j < v.length; j++) deps.push(v[j])
+              } else {
+                deps.push(v)
               }
             }
           }
-          prevOtherFilters = nextOther
-          otherFiltersRev++
         }
 
         const hasEffectiveGlobal = !isGlobal && hasGlobalFilter
-        if (!prevOtherFilters.length && !hasEffectiveGlobal) {
-          return [preRowModel, otherFiltersRev] as [
-            RowModel<TFeatures, TData>,
-            ...Array<unknown>,
-          ]
+        if (deps.length === 1 && !hasEffectiveGlobal) {
+          return deps
         }
 
         const o = table.options
-        const deps: [RowModel<TFeatures, TData>, ...Array<unknown>] = [
-          preRowModel,
-          otherFiltersRev,
+        deps.push(
+          ARRAY_TAG,
+          hasEffectiveGlobal,
           o.manualFiltering,
           o.filterFromLeafRows,
           o.maxLeafRowFilterDepth,
@@ -111,7 +74,7 @@ export function createFacetedRowModel<
           o.enableFilters,
           o.enableColumnFilters,
           table._rowModelFns.filterFns,
-        ]
+        )
         if (hasEffectiveGlobal) {
           deps.push(
             globalFilter,
