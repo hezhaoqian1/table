@@ -5,14 +5,13 @@ import {
   isStockFlatRowModel,
 } from '../../core/internalCache'
 import { isFlatFilteredRowModel } from '../column-filtering/filterRowsUtils'
-import {
-  column_getFacetedRowModel,
-  table_getGlobalFacetedRowModel,
-} from './columnFacetingFeature.utils'
+import { column_getFacetedRowModel } from './columnFacetingFeature.utils'
 import type { Row } from '../../types/Row'
 import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowData } from '../../types/type-utils'
+
+export const globalFacetCol = { id: '__global__' }
 
 export type FacetedColumnSpec = readonly [string, string | undefined, boolean]
 
@@ -60,10 +59,8 @@ export function getFacetedMemoDeps<
   const isGlobal = columnId === '__global__'
   const column = isGlobal ? undefined : table.getColumn(columnId)
   const rowModel = isGlobal
-    ? callMemoOrStaticFn(
-        table,
-        'getGlobalFacetedRowModel',
-        table_getGlobalFacetedRowModel,
+    ? callMemoOrStaticFn(table, 'getGlobalFacetedRowModel', (t) =>
+        column_getFacetedRowModel(globalFacetCol as never, t),
       )
     : column
       ? callMemoOrStaticFn(

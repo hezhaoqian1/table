@@ -3,10 +3,8 @@ import {
   column_getFacetedMinMaxValues,
   column_getFacetedRowModel,
   column_getFacetedUniqueValues,
-  table_getGlobalFacetedMinMaxValues,
-  table_getGlobalFacetedRowModel,
-  table_getGlobalFacetedUniqueValues,
 } from './columnFacetingFeature.utils'
+import { globalFacetCol } from './facetedMemoDeps'
 import type { TableFeature } from '../../types/TableFeatures'
 
 /**
@@ -36,13 +34,13 @@ export const columnFacetingFeature: TableFeature = {
   constructTableAPIs: (table) => {
     assignTableAPIs('columnFacetingFeature', table, {
       table_getGlobalFacetedRowModel: {
-        fn: () => table_getGlobalFacetedRowModel(table),
+        fn: () => column_getFacetedRowModel(globalFacetCol as never, table),
       },
       table_getGlobalFacetedMinMaxValues: {
-        fn: () => table_getGlobalFacetedMinMaxValues(table),
+        fn: () => column_getFacetedMinMaxValues(globalFacetCol as never, table),
       },
       table_getGlobalFacetedUniqueValues: {
-        fn: () => table_getGlobalFacetedUniqueValues(table),
+        fn: () => column_getFacetedUniqueValues(globalFacetCol as never, table),
       },
     })
   },
