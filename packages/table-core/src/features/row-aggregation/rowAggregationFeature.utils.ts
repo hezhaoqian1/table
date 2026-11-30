@@ -202,68 +202,64 @@ export function column_getAggregationFns<
     return previous[3]
   }
 
-  const finish = (
-    value: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>,
-  ) => {
-    ;(column as any)._agf = [
-      option,
-      registry,
-      coreRowModel,
-      value,
-    ] satisfies ResolvedAggregationFnsCacheEntry<TFeatures, TData>
-    return value
-  }
-
-  if (option == null) return finish([])
-
-  if (!Array.isArray(option)) {
-    return finish([
+  let value: ReadonlyArray<ResolvedAggregationFn<TFeatures, TData>>
+  if (option == null) {
+    value = []
+  } else if (!Array.isArray(option)) {
+    value = [
       {
         aggregationFn: resolveAggregationFn(column, option as any),
         id: typeof option === 'string' ? option : undefined,
       },
-    ])
-  }
-
-  const getItemId = (item: unknown) =>
-    typeof item === 'string'
-      ? item
-      : isAggregationFnDescriptor(item)
-        ? item.id
-        : undefined
-  const ids = makeObjectMap<number>()
-  for (let i = 0; i < option.length; i++) {
-    const id = getItemId(option[i])
-    if (id !== undefined) ids[id] = (ids[id] ?? 0) + 1
-  }
-
-  const resolved: Array<ResolvedAggregationFn<TFeatures, TData>> = []
-
-  for (let i = 0; i < option.length; i++) {
-    const item = option[i]
-    const id = getItemId(item)
-    const invalid = id === undefined || ids[id]! > 1
-
-    if (process.env.NODE_ENV === 'development' && invalid) {
-      console.warn(
-        id === undefined
-          ? `aggregationFn at index ${i} for column '${column.id}' needs a stable id`
-          : `aggregationFn id '${id}' for column '${column.id}' is duplicated`,
-      )
+    ]
+  } else {
+    const getItemId = (item: unknown) =>
+      typeof item === 'string'
+        ? item
+        : isAggregationFnDescriptor(item)
+          ? item.id
+          : undefined
+    const ids = makeObjectMap<number>()
+    for (let i = 0; i < option.length; i++) {
+      const id = getItemId(option[i])
+      if (id !== undefined) ids[id] = (ids[id] ?? 0) + 1
     }
 
-    resolved.push({
-      aggregationFn: invalid
-        ? undefined
-        : resolveAggregationFn(
-            column,
-            isAggregationFnDescriptor(item) ? item.aggregationFn : item,
-          ),
-      id,
-    })
+    const resolved: Array<ResolvedAggregationFn<TFeatures, TData>> = []
+
+    for (let i = 0; i < option.length; i++) {
+      const item = option[i]
+      const id = getItemId(item)
+      const invalid = id === undefined || ids[id]! > 1
+
+      if (process.env.NODE_ENV === 'development' && invalid) {
+        console.warn(
+          id === undefined
+            ? `aggregationFn at index ${i} for column '${column.id}' needs a stable id`
+            : `aggregationFn id '${id}' for column '${column.id}' is duplicated`,
+        )
+      }
+
+      resolved.push({
+        aggregationFn: invalid
+          ? undefined
+          : resolveAggregationFn(
+              column,
+              isAggregationFnDescriptor(item) ? item.aggregationFn : item,
+            ),
+        id,
+      })
+    }
+    value = resolved
   }
 
-  return finish(resolved)
+  ;(column as any)._agf = [
+    option,
+    registry,
+    coreRowModel,
+    value,
+  ] satisfies ResolvedAggregationFnsCacheEntry<TFeatures, TData>
+  return value
 }
 
 const aggPartialCache = /* @__PURE__ */ new WeakMap<

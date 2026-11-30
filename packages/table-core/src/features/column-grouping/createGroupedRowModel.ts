@@ -346,19 +346,15 @@ function _createGroupedRowModel<
             return origVc[colId]
           }
 
-          if (groupedRows[0]) {
-            const val = groupedRows[0].getValue(colId) ?? undefined
-            if (!thisVc || (this !== row && thisVc === origVc)) {
-              this._valuesCache = thisVc
-                ? Object.assign(makeObjectMap(), origVc)
-                : makeObjectMap()
-            }
-            this._valuesCacheVersion = curColsVer
-            this._valuesCache[colId] = val
-            return val
+          const val = groupedRows[0]!.getValue(colId) ?? undefined
+          if (!thisVc || (this !== row && thisVc === origVc)) {
+            this._valuesCache = thisVc
+              ? Object.assign(makeObjectMap(), origVc)
+              : makeObjectMap()
           }
-
-          return undefined
+          this._valuesCacheVersion = curColsVer
+          this._valuesCache[colId] = val
+          return val
         }
 
         const aggHost = this as unknown as {
@@ -374,33 +370,29 @@ function _createGroupedRowModel<
         const orig =
           this !== row ? (row as unknown as typeof aggHost) : undefined
         const origCache = orig?._aggregationValuesCache
+        let val: unknown
         if (
           orig &&
           origCache &&
           (orig._agcv ?? curColsVer) === curColsVer &&
           hasOwn(origCache, colId)
         ) {
-          aggHost._agcv = curColsVer
-          return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] =
-            origCache[colId])
-        }
+          val = origCache[colId]
+        } else {
+          // rowAggregationFeature provides the executor, so grouping
+          // without aggregation never bundles it
+          const aggregate = getAggregateColumnValue(table)
+          const column = table_getColumn(table, colId) as
+            | (Column_Internal<TFeatures, TData, unknown> & {
+                getAggregationFns?: unknown
+              })
+            | undefined
+          if (!aggregate || typeof column?.getAggregationFns !== 'function') {
+            return undefined
+          }
 
-        // rowAggregationFeature provides the executor, so grouping
-        // without aggregation never bundles it
-        const aggregate = getAggregateColumnValue(table)
-        const column = table_getColumn(table, colId) as
-          | (Column_Internal<TFeatures, TData, unknown> & {
-              getAggregationFns?: unknown
-            })
-          | undefined
-        if (!aggregate || typeof column?.getAggregationFns !== 'function') {
-          return undefined
-        }
-
-        const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
-        aggHost._agcv = curColsVer
-        return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] =
-          aggregate({
+          const rawRows = isDeepestGroup ? getGroupedRowRawRows(row) : undefined
+          val = aggregate({
             subRows: rawRows ? undefined : row.subRows,
             column: column as unknown as Column<TFeatures, TData, unknown>,
             groupingRow: row,
@@ -408,7 +400,11 @@ function _createGroupedRowModel<
               (rawRows as ReadonlyArray<Row<TFeatures, TData>> | undefined) ??
               (isDeepestGroup ? row.subRows : groupedRows),
             uniqueRows: true,
-          }))
+          })
+        }
+        aggHost._agcv = curColsVer
+        return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] =
+          val)
       }
       markGroupedGetValue(getGroupedValue)
       Object.assign(row, {
@@ -429,23 +425,16 @@ function _createGroupedRowModel<
             setGroupedRowRawRows(row, undefined)
           },
         )
-        defineLazyProp(row, 'leafRows', () =>
-          isFlatInput
-            ? row.subRows
-            : (normalizeUniqueAggregationRows(row.subRows, Infinity) as Array<
-                Row<TFeatures, TData>
-              >),
-        )
-      } else {
-        defineLazyProp(row, 'leafRows', () =>
-          resolveClonedRows(
-            row,
-            isFlatInput
-              ? groupedRows
-              : normalizeUniqueAggregationRows(groupedRows, Infinity),
-          ),
-        )
       }
+      defineLazyProp(row, 'leafRows', () => {
+        const src = isDeepestGroup ? row.subRows : groupedRows
+        const leaves = isFlatInput
+          ? src
+          : normalizeUniqueAggregationRows(src, Infinity)
+        return isDeepestGroup
+          ? (leaves as Array<Row<TFeatures, TData>>)
+          : resolveClonedRows(row, leaves)
+      })
 
       groupedResult.push(row)
     }

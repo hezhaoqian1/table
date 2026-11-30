@@ -274,33 +274,28 @@ export function header_getResizeHandler<
       })
     }
 
-    const stop = (e: Event) => {
-      if (e.cancelable) {
-        e.preventDefault()
-        e.stopPropagation()
+    const wrap =
+      (fn: (x?: number) => void): EventListener =>
+      (e) => {
+        if (isTouch) {
+          if (e.cancelable) {
+            e.preventDefault()
+            e.stopPropagation()
+          }
+          fn((e as TouchEvent).touches[0]?.clientX)
+        } else {
+          fn((e as MouseEvent).clientX)
+        }
       }
-    }
     const listeners: Array<[string, EventListener]> = isTouch
       ? [
-          [
-            'touchmove',
-            (e) => {
-              stop(e)
-              onMove((e as TouchEvent).touches[0]?.clientX)
-            },
-          ],
-          [
-            'touchend',
-            (e) => {
-              stop(e)
-              onEnd((e as TouchEvent).touches[0]?.clientX)
-            },
-          ],
+          ['touchmove', wrap(onMove)],
+          ['touchend', wrap(onEnd)],
           ['touchcancel', () => onEnd()],
         ]
       : [
-          ['mousemove', (e) => onMove((e as MouseEvent).clientX)],
-          ['mouseup', (e) => onEnd((e as MouseEvent).clientX)],
+          ['mousemove', wrap(onMove)],
+          ['mouseup', wrap(onEnd)],
         ]
 
     const passiveIfSupported = passiveEventSupported()

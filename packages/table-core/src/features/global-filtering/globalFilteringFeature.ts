@@ -42,8 +42,8 @@ export const globalFilteringFeature: TableFeature = {
       globalFilterFn: 'auto',
       getColumnCanGlobalFilter: (column) => {
         if (
-          'enableGlobalFilter' in column.columnDef &&
-          column.columnDef.enableGlobalFilter === true
+          (column.columnDef as { enableGlobalFilter?: boolean })
+            .enableGlobalFilter === true
         ) {
           return true
         }
@@ -84,8 +84,7 @@ export const globalFilteringFeature: TableFeature = {
         }
 
         if (!colCache) {
-          colCache = new WeakMap<object, boolean>()
-          defaultCanGlobalFilterCache.set(coreRowModel, colCache)
+          defaultCanGlobalFilterCache.set(coreRowModel, (colCache = new WeakMap()))
         }
         colCache.set(column, result)
         return result
