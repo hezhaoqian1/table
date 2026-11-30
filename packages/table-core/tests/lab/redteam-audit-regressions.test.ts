@@ -3305,4 +3305,133 @@ describe('red-team audit regressions', () => {
       }
     }
   })
+
+  it('40. global search startCols narrowing (incl. >16 tail cols, _valuesCache mutation reset, qLen Unicode parity, and non-plain isolation)', () => {
+    // 1. Wide 20-column table exercising unrolled 0..15 + tail 16..19 startCols narrowing,
+    //    allMatched -> narrowing, backspacing reset, _valuesCache mutation reset, and Unicode qLen parity
+    type WideRow = Record<string, unknown> & { id: string }
+    const colNames = Array.from({ length: 20 }, (_, i) => `c${i}`)
+    const makeRow = (id: string, overrides: Record<string, unknown>): WideRow =>
+      Object.assign(
+        { id },
+        Object.fromEntries(colNames.map((c) => [c, 'zzz'])),
+        overrides,
+      )
+
+    const wideData: Array<WideRow> = [
+      makeRow('r0-col0', { c0: 'alpha one', c18: 'tail' }),
+      makeRow('r1-col5', { c5: 'Alpha Beta', c19: 'alpha gamma' }),
+      makeRow('r2-col17', { c17: 'alpha tail17' }),
+      makeRow('r3-col19', { c19: 'alpha tail19' }),
+      makeRow('r4-unicode', { c2: '\u0130', c3: '\u212a' }), // Turkish İ (len 1 -> 'i\u0307' len 2), Kelvin K
+      makeRow('r5-all', { c1: 'a', c18: 'alpha deep' }),
+    ]
+
+    const makeTable = (
+      oracle: boolean,
+      globalFilterFn: 'includesString' | 'includesStringSensitive' = 'includesString',
+    ) =>
+      constructTable({
+        features: fullFeatures,
+        data: wideData,
+        columns: [
+          ...colNames.map((c) => ({
+            id: c,
+            accessorKey: c,
+            enableGlobalFilter: true,
+          })),
+          {
+            id: 'computed',
+            accessorFn: (r: WideRow) => `comp:${r.id}`,
+            enableGlobalFilter: false,
+          },
+        ],
+        getRowId: (r) => r.id,
+        globalFilterFn: oracle
+          ? (row, colId, val) => filterFns[globalFilterFn](row, colId, val, () => {})
+          : globalFilterFn,
+      })
+
+    const fast = makeTable(false)
+    const oracle = makeTable(true)
+
+    // Warm unrelated non-global accessorFn column on row 0: must NOT poison plain global filtering
+    const coreRows = fast.getCoreRowModel().rows
+    expect(coreRows[0]!.getValue('computed')).toBe('comp:r0-col0')
+    expect(Object.hasOwn(coreRows[0]!, '_valuesCache')).toBe(true)
+
+    // Monotonic narrowing across allMatched/partial, tail cols >16, backspace reset, and Unicode qLen
+    for (const q of [
+      'a',
+      'al',
+      'alp',
+      'alpha',
+      'alpha ',
+      'alpha t',
+      'alpha tail19',
+      'alpha', // non-narrowing backspace MUST reset startCols cleanly
+      'alpha gamma', // matches col 19 after col 5 failed on r1-col5
+      'i', // Turkish İ (len 1) matches ASCII 'i' (len 1)
+      'i\u0307', // Non-ASCII len 2 MUST still match Turkish İ (len 1, qLen = 0)
+      'in', // ASCII len 2 MUST NOT match Turkish İ (len 1)
+      'k', // Kelvin K matches ASCII 'k'
+      '',
+    ]) {
+      fast.setGlobalFilter(q)
+      oracle.setGlobalFilter(q)
+      expect(
+        fast.getFilteredRowModel().rows.map((r) => r.id),
+        `CI query=${JSON.stringify(q)}`,
+      ).toEqual(oracle.getFilteredRowModel().rows.map((r) => r.id))
+    }
+
+    for (let i = 1; i < coreRows.length; i++) {
+      expect(Object.hasOwn(coreRows[i]!, '_valuesCache')).toBe(false)
+    }
+
+    // Mutating row._valuesCache on col 0 AFTER narrowing sets startCols[i] > 0 MUST reset sc = 0 and match
+    fast.setGlobalFilter('a')
+    expect(fast.getFilteredRowModel().rows.map((r) => r.id)).toContain(
+      'r2-col17',
+    )
+    // r2-col17 matched at col 17 ('alpha tail17'); now override c0 in _valuesCache to match 'override0'
+    coreRows[2]!._valuesCache.c0 = 'alpha override0'
+    fast.setGlobalFilter('alpha override0')
+    expect(fast.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      'r2-col17',
+    ])
+
+    // Case-sensitive narrowing parity
+    const csFast = makeTable(false, 'includesStringSensitive')
+    const csOracle = makeTable(true, 'includesStringSensitive')
+    for (const q of ['A', 'Al', 'Alpha', 'Alpha B', 'a', 'alpha']) {
+      csFast.setGlobalFilter(q)
+      csOracle.setGlobalFilter(q)
+      expect(
+        csFast.getFilteredRowModel().rows.map((r) => r.id),
+        `CS query=${JSON.stringify(q)}`,
+      ).toEqual(csOracle.getFilteredRowModel().rows.map((r) => r.id))
+    }
+
+    // Non-plain accessorFn column disables startCols cleanly
+    let dynTag = 'miss'
+    const dynTable = constructTable({
+      features: fullFeatures,
+      data: [{ id: 'd0', a: 'zzz', b: 'alpha' }],
+      columns: [
+        { id: 'dyn', accessorFn: () => dynTag, enableGlobalFilter: true },
+        { id: 'b', accessorKey: 'b', enableGlobalFilter: true },
+      ],
+      getRowId: (r) => r.id,
+      globalFilterFn: 'includesString',
+    })
+    dynTable.setGlobalFilter('a')
+    expect(dynTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['d0'])
+    dynTag = 'alpha-dyn'
+    // Clear own _valuesCache so col 0 re-runs accessorFn while orig stays hoisted,
+    // proving allGlobalPlain === false disables startCols skipping.
+    Reflect.deleteProperty(dynTable.getCoreRowModel().rows[0]!, '_valuesCache')
+    dynTable.setGlobalFilter('alpha-dyn')
+    expect(dynTable.getFilteredRowModel().rows.map((r) => r.id)).toEqual(['d0'])
+  })
 })
