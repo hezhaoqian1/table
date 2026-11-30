@@ -2827,4 +2827,77 @@ describe('red-team audit regressions', () => {
     table.setGrouping(['g1', 'g2'])
     expect(table.getGroupedRowModel().rows[0]!.groupingValue).toBe('OVERRIDE')
   })
+
+  it('37. checkPlainRows isolates unrelated accessorFn _valuesCache entries and GroupTrieNode promotes cleanly to Map above 256 groups', () => {
+    interface HighCardRow {
+      id: string
+      g: string
+      val: number
+      first: string
+      last: string
+    }
+
+    // 305 distinct groups (>256 promotion threshold), each appearing twice,
+    // including non-sorted numeric strings and prototype keys before & after 256
+    const orderedKeys: Array<string> = [
+      '10',
+      '2',
+      '0',
+      '__proto__',
+      'constructor',
+    ]
+    for (let i = 0; i < 298; i++) orderedKeys.push(`grp_${i}`)
+    orderedKeys.push('99', '7') // added AFTER index 256 (post-Map promotion)
+
+    const rows: Array<HighCardRow> = []
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < orderedKeys.length; i++) {
+        rows.push({
+          id: `r_${pass}_${i}`,
+          g: orderedKeys[i]!,
+          val: pass === 0 ? i + 1 : 1000,
+          first: 'A',
+          last: String(i),
+        })
+      }
+    }
+
+    const table = constructTable({
+      features: fullFeatures,
+      data: rows,
+      columns: [
+        { id: 'g', accessorKey: 'g' },
+        { id: 'val', accessorKey: 'val', aggregationFn: 'sum' },
+        { id: 'computed', accessorFn: (r) => `${r.first}-${r.last}` },
+      ],
+      getRowId: (r) => r.id,
+    })
+
+    // Warm unrelated accessorFn column on row 0: must NOT poison plain 'g' / 'val'
+    const coreRows = table.getCoreRowModel().rows
+    expect(coreRows[0]!.getValue('computed')).toBe('A-0')
+    expect(Object.hasOwn(coreRows[0]!, '_valuesCache')).toBe(true)
+
+    table.setGrouping(['g'])
+    const gm = table.getGroupedRowModel()
+    expect(gm.rows.map((r) => r.groupingValue)).toEqual(orderedKeys)
+    // Verify sums both before and after 256 promotion boundary
+    expect(gm.rows[0]!.getValue('val')).toBe(1001)
+    expect(gm.rows[255]!.getValue('val')).toBe(1256)
+    expect(gm.rows[256]!.getValue('val')).toBe(1257)
+    expect(gm.rows[orderedKeys.length - 1]!.getValue('val')).toBe(
+      1000 + orderedKeys.length,
+    )
+
+    // Unrelated 'computed' warm cache on row 0 must NOT force rows[1..N] to materialize _valuesCache
+    for (let i = 1; i < coreRows.length; i++) {
+      expect(Object.hasOwn(coreRows[i]!, '_valuesCache')).toBe(false)
+    }
+
+    // Mutating the ACTUAL target column ('val') on row 0 MUST still be honored
+    coreRows[0]!._valuesCache.val = 5000
+    table.setGrouping([])
+    table.setGrouping(['g'])
+    expect(table.getGroupedRowModel().rows[0]!.getValue('val')).toBe(6000)
+  })
 })

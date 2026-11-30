@@ -399,9 +399,11 @@ export function checkPlainRows<
   rows: ReadonlyArray<Row<TFeatures, TData>>,
   columnsVersion: number,
   protoGetValue: unknown,
+  colIds: string | ReadonlyArray<string>,
 ): boolean {
   const prev = peekVC
   peekVC = true
+  const isSingle = typeof colIds === 'string'
   try {
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!
@@ -411,11 +413,14 @@ export function checkPlainRows<
       if (vc) {
         const ver = (row as { _valuesCacheVersion?: number })
           ._valuesCacheVersion
-        if (
-          (ver === columnsVersion || ver === undefined) &&
-          hasOwnCacheKey(vc)
-        ) {
-          return false
+        if (ver === columnsVersion || ver === undefined) {
+          if (isSingle) {
+            if (hasOwn(vc, colIds)) return false
+          } else {
+            for (let j = 0; j < colIds.length; j++) {
+              if (hasOwn(vc, colIds[j]!)) return false
+            }
+          }
         }
       }
     }
