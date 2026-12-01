@@ -16,7 +16,7 @@ import {
   getTableColumnsVersion,
   getTableFlatRowFilters,
   getValidValuesCache,
-  isStockFlatRowModel,
+  isStockFn,
   markGroupedGetValue,
   readRowGroupingValue,
   readRowPlainOrCachedValue,
@@ -51,32 +51,49 @@ export function createGroupedRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
+    let lastFlatCols: unknown
+    let lastSig: Array<unknown> | undefined
+    let sigGen = 0
+
     return createRevisionedRowModelMemo(
       table,
       'columnGroupingFeature',
       'table.getGroupedRowModel',
-      () => {
+      (): Array<unknown> => {
         const grouping = table.atoms.grouping?.get()
         const pre = table.getPreGroupedRowModel()
         if (!grouping?.length) return [grouping, pre]
-        const deps: Array<unknown> = [grouping, pre]
         const flatCols = table.getAllFlatColumns()
-        for (let i = 0; i < flatCols.length; i++) {
-          const col = flatCols[i]!
-          const def = col.columnDef as {
-            getGroupingValue?: unknown
-            aggregationFn?: unknown
-            maxAggregationDepth?: unknown
+        const stockGetCol = isStockFn(table.getColumn)
+        if (flatCols !== lastFlatCols || !stockGetCol) {
+          const nextSig: Array<unknown> = []
+          for (let i = 0; i < flatCols.length; i++) {
+            const col = flatCols[i]!
+            const def = col.columnDef as {
+              getGroupingValue?: unknown
+              aggregationFn?: unknown
+              maxAggregationDepth?: unknown
+            }
+            nextSig.push(
+              col.id,
+              getPlainAccessorKey(col) ?? col.accessorFn,
+              def.getGroupingValue,
+              def.aggregationFn,
+              def.maxAggregationDepth,
+            )
           }
-          deps.push(
-            col.id,
-            getPlainAccessorKey(col) ?? col.accessorFn,
-            def.getGroupingValue,
-            def.aggregationFn,
-            def.maxAggregationDepth,
-          )
+          const prevSig = lastSig
+          if (
+            !prevSig ||
+            nextSig.length !== prevSig.length ||
+            nextSig.some((v, i) => !Object.is(v, prevSig[i]))
+          ) {
+            sigGen++
+          }
+          lastFlatCols = stockGetCol ? flatCols : undefined
+          lastSig = nextSig
         }
-        return deps
+        return [grouping, pre, sigGen]
       },
       (deps) => deps[1] as RowModel<TFeatures, TData>,
       (deps) => [deps[0]],
@@ -142,9 +159,7 @@ function _createGroupedRowModel<
   }
 
   const columnsVersion = getTableColumnsVersion(table)
-  const isFlatInput =
-    isStockFlatRowModel(rowModel) ||
-    rowModel.flatRows.length === rowModel.rows.length
+  let isFlatInput = true
   const protoGetValue = getRowProtoGetValue(table)
 
   // Single-pass N-level Trie grouping preserving exact JS Map insertion order
@@ -187,6 +202,7 @@ function _createGroupedRowModel<
   ) {
     for (let i = 0; i < sourceLen; i++) {
       const row = sourceRows[i]!
+      if (row.subRows.length) isFlatInput = false
       const orig = row.original as Record<string, unknown> | null | undefined
       cur = root
       step(orig?.[pk0!], row, depthCount > 1)
@@ -196,6 +212,7 @@ function _createGroupedRowModel<
   } else {
     for (let i = 0; i < sourceLen; i++) {
       const row = sourceRows[i]!
+      if (row.subRows.length) isFlatInput = false
       cur = root
       for (let d = 0; d < depthCount; d++) {
         const colId = existingGrouping[d]!
@@ -238,7 +255,7 @@ function _createGroupedRowModel<
       >
       copyInstancePropertiesWithoutMemos(cloned, src)
       if (hasFlatFilters) copyLazyRowFilters(cloned, src)
-      if (depth !== src.depth) {
+      if (depth !== src.depth && hasOwn(src, '_groupingValuesCache')) {
         const srcCache = (
           src as { _groupingValuesCache?: Record<string, unknown> }
         )._groupingValuesCache

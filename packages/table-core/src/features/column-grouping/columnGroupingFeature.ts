@@ -4,7 +4,10 @@ import {
   makeObjectMap,
   makeStateUpdater,
 } from '../../utils'
-import { getTableColumnsVersion } from '../../core/internalCache'
+import {
+  defineLazyProp,
+  getTableColumnsVersion,
+} from '../../core/internalCache'
 import { orderColumns } from '../column-ordering/columnOrderingFeature.utils'
 import {
   cell_getIsGrouped,
@@ -63,13 +66,14 @@ export const columnGroupingFeature: TableFeature = {
       row_getIsGrouped: { fn: row_getIsGrouped },
       row_getGroupingValue: { fn: row_getGroupingValue },
     })
-  },
-
-  initRowInstanceData: (row) => {
-    const groupingRow = row as typeof row & Partial<Row_ColumnGrouping>
-    groupingRow._groupingValuesCache = makeObjectMap()
-    groupingRow._groupingValuesCacheVersion =
-      row._valuesCacheVersion ?? getTableColumnsVersion(row.table)
+    defineLazyProp(
+      prototype,
+      '_groupingValuesCache',
+      (row: Partial<Row_ColumnGrouping>) => {
+        row._groupingValuesCacheVersion = getTableColumnsVersion(table)
+        return makeObjectMap()
+      },
+    )
   },
 
   constructTableAPIs: (table) => {

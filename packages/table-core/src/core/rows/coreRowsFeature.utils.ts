@@ -123,10 +123,10 @@ export function row_getValue<
     ]
   }
 
-  const value = column.accessorFn(row.original, row.index)
-  row._valuesCache[columnId] = value
-
-  return value
+  return (row._valuesCache[columnId] = column.accessorFn(
+    row.original,
+    row.index,
+  ))
 }
 
 /**
@@ -144,33 +144,20 @@ export function row_getUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, columnId: string) {
-  const columnsVersion = getTableColumnsVersion(row.table)
-  syncOwnRowValueCaches(row, columnsVersion)
+  syncOwnRowValueCaches(row, getTableColumnsVersion(row.table))
 
-  if (
-    hasOwn(row, '_uniqueValuesCache') &&
-    hasOwn(row._uniqueValuesCache, columnId)
-  ) {
-    return row._uniqueValuesCache[columnId]
+  if (hasOwn(row, '_uniqueValuesCache')) {
+    const uvc = row._uniqueValuesCache
+    if (hasOwn(uvc, columnId)) return uvc[columnId]
   }
 
   const column = row.table.getColumn(columnId)
+  if (!column?.accessorFn) return undefined
 
-  if (!column?.accessorFn) {
-    return undefined
-  }
-
-  if (!column.columnDef.getUniqueValues) {
-    row._uniqueValuesCache[columnId] = [row.getValue(columnId)]
-    return row._uniqueValuesCache[columnId]
-  }
-
-  row._uniqueValuesCache[columnId] = column.columnDef.getUniqueValues(
-    row.original,
-    row.index,
-  )
-
-  return row._uniqueValuesCache[columnId]
+  const def = column.columnDef
+  return (row._uniqueValuesCache[columnId] = def.getUniqueValues
+    ? def.getUniqueValues(row.original, row.index)
+    : [row.getValue(columnId)])
 }
 
 /**
@@ -266,13 +253,8 @@ export function row_getParentRows<
   TData extends RowData,
 >(row: Row<TFeatures, TData>) {
   const parentRows: Array<Row<TFeatures, TData>> = []
-  let currentRow = row
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-  while (true) {
-    const parentRow = currentRow.getParentRow()
-    if (!parentRow) break
-    parentRows.push(parentRow)
-    currentRow = parentRow
+  for (let r = row.getParentRow(); r; r = r.getParentRow()) {
+    parentRows.push(r)
   }
   return parentRows.reverse()
 }

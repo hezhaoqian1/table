@@ -29,9 +29,10 @@ export function getRowProtoGetUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): unknown {
-  return getRowProtoGetValue(table) !== undefined
-    ? (table._rowPrototype as { getUniqueValues?: unknown } | undefined)
-        ?.getUniqueValues
+  const fn = (table._rowPrototype as { getUniqueValues?: unknown } | undefined)
+    ?.getUniqueValues
+  return getRowProtoGetValue(table) !== undefined && isStockFn(fn)
+    ? fn
     : undefined
 }
 

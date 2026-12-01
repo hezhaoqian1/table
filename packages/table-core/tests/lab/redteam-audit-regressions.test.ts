@@ -34,7 +34,7 @@ import { cellSelectionFeature } from '../../src/spreadsheet'
 import { getRowModelRevision } from '../../src/core/internalCache'
 import { aggregateColumnValue } from '../../src/static-functions'
 import { testFeatures } from '../fixtures/features'
-import type { ColumnDef, RowModel } from '../../src'
+import type { ColumnDef, RowModel, TableFeature } from '../../src'
 
 function isLazyProtoProp(obj: object, key: string): boolean {
   if (Object.hasOwn(obj, key)) return false
@@ -6661,5 +6661,336 @@ describe('red-team audit regressions', () => {
         ['Y', 19],
       ]),
     )
+  })
+
+  it('56. Independent read-only audit regressions: [C1-1] getRowsInDisplayOrder with getIsRowExpanded, [C1-2] prototype getUniqueValues override, [C4-1] lazy _groupingValuesCache, [C4-4] row-model memo invalidation', () => {
+    // [C1-1]: Tree table with paginateExpandedRows: false & dynamic getIsRowExpanded option
+    interface DisplayTreeRow {
+      id: string
+      subRows?: Array<DisplayTreeRow>
+    }
+    const expandDisplayFeatures = testFeatures({
+      rowExpandingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      rowPaginationFeature,
+      paginatedRowModel: createPaginatedRowModel(),
+    })
+    const displayTreeData: Array<DisplayTreeRow> = [
+      { id: 'r0', subRows: [{ id: 'r0-c0' }, { id: 'r0-c1' }] },
+      { id: 'r1', subRows: [{ id: 'r1-c0' }] },
+    ]
+    const displayTable = constructTable({
+      features: expandDisplayFeatures,
+      data: displayTreeData,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      columns: [{ id: 'id', accessorKey: 'id' }],
+      paginateExpandedRows: false,
+      getIsRowExpanded: () => false,
+    })
+    const child0 = displayTable.getCoreRowModel().rows[0]!.subRows[0]!
+    const child1 = displayTable.getCoreRowModel().rows[1]!.subRows[0]!
+    expect(displayTable.getRowsInDisplayOrder().map((r) => r.id)).toEqual([
+      'r0',
+      'r1',
+    ])
+    expect(child0.getDisplayIndex()).toBe(-1)
+    expect(child1.getDisplayIndex()).toBe(-1)
+
+    displayTable.setOptions((old) => ({
+      ...old,
+      getIsRowExpanded: () => true,
+    }))
+    expect(displayTable.getRowsInDisplayOrder().map((r) => r.id)).toEqual([
+      'r0',
+      'r0-c0',
+      'r0-c1',
+      'r1',
+      'r1-c0',
+    ])
+    expect(child0.getDisplayIndex()).toBe(1)
+    expect(child1.getDisplayIndex()).toBe(4)
+
+    // [C1-2]: Custom feature overriding prototype.getUniqueValues (without overriding getValue)
+    const customUniqueValuesFeature: TableFeature = {
+      assignRowPrototype: (p) => {
+        p.getUniqueValues = function (
+          this: { getValue: (colId: string) => unknown },
+          id: string,
+        ) {
+          return String(this.getValue(id)).split(',')
+        }
+      },
+    }
+    const baseUniqueFacetFeatures = testFeatures({
+      columnFacetingFeature,
+      facetedUniqueValues: createFacetedUniqueValues(),
+    })
+    const customUniqueFacetFeatures = {
+      ...baseUniqueFacetFeatures,
+      customUniqueValuesFeature,
+    } as typeof baseUniqueFacetFeatures
+    const customUniqueTable = constructTable({
+      features: customUniqueFacetFeatures,
+      data: [{ tags: 'a,b' }, { tags: 'b,c' }],
+      columns: [{ accessorKey: 'tags' }],
+    })
+    expect(
+      customUniqueTable.getColumn('tags')!.getFacetedUniqueValues(),
+    ).toEqual(
+      new Map([
+        ['a', 1],
+        ['b', 2],
+        ['c', 1],
+      ]),
+    )
+
+    // [C4-1]: Core row does NOT eagerly own _groupingValuesCache; getGroupingValue works, caches, and invalidates
+    interface LabelRow {
+      id: string
+      label: string
+    }
+    const c41Features = testFeatures({
+      columnGroupingFeature,
+      groupedRowModel: createGroupedRowModel(),
+    })
+    let grpCalls = 0
+    const makeC41Cols = (
+      fn: (row: LabelRow) => string,
+    ): Array<ColumnDef<typeof c41Features, LabelRow, unknown>> => [
+      { id: 'label', accessorKey: 'label', getGroupingValue: fn },
+    ]
+    const c41Table = constructTable({
+      features: c41Features,
+      data: [
+        { id: '0', label: 'alpha' },
+        { id: '1', label: 'apricot' },
+        { id: '2', label: 'beta' },
+      ],
+      columns: makeC41Cols((row) => {
+        grpCalls++
+        return row.label[0]!
+      }),
+    })
+    const c41CoreRow0 = c41Table.getCoreRowModel().rows[0]!
+    expect(Object.hasOwn(c41CoreRow0, '_groupingValuesCache')).toBe(false)
+
+    c41Table.setGrouping(['label'])
+    expect(
+      c41Table.getGroupedRowModel().rows.map((r) => r.id),
+    ).toEqual(['label:a', 'label:b'])
+    expect(c41CoreRow0.getGroupingValue('label')).toBe('a')
+    const callsAfterFirstRead = grpCalls
+    expect(c41CoreRow0.getGroupingValue('label')).toBe('a')
+    expect(grpCalls).toBe(callsAfterFirstRead)
+
+    c41Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC41Cols((row) => {
+        grpCalls++
+        return row.label.toUpperCase()
+      }),
+    }))
+    expect(
+      c41Table.getGroupedRowModel().rows.map((r) => r.id),
+    ).toEqual(['label:ALPHA', 'label:APRICOT', 'label:BETA'])
+    expect(c41CoreRow0.getGroupingValue('label')).toBe('ALPHA')
+    const callsAfterSecondRead = grpCalls
+    expect(c41CoreRow0.getGroupingValue('label')).toBe('ALPHA')
+    expect(grpCalls).toBe(callsAfterSecondRead)
+
+    // [C4-4]: Active grouping + globalFilter + columnFilters + facetedRowModel memo reuse & behavioral invalidation
+    interface C44Row {
+      id: string
+      groupA: string
+      groupB: string
+      cat: string
+      altCat: string
+      note: string
+    }
+    const c44Features = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      columnGroupingFeature,
+      columnSizingFeature,
+      facetedRowModel: createFacetedRowModel(),
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      globalFilteringFeature,
+      groupedRowModel: createGroupedRowModel(),
+    })
+    const c44Data: Array<C44Row> = [
+      {
+        id: '0',
+        groupA: 'X',
+        groupB: 'P',
+        cat: 'alpha',
+        altCat: 'beta',
+        note: 'hello',
+      },
+      {
+        id: '1',
+        groupA: 'X',
+        groupB: 'Q',
+        cat: 'beta',
+        altCat: 'alpha',
+        note: 'world',
+      },
+      {
+        id: '2',
+        groupA: 'Y',
+        groupB: 'P',
+        cat: 'alpha',
+        altCat: 'alpha',
+        note: 'hello',
+      },
+      {
+        id: '3',
+        groupA: 'Y',
+        groupB: 'Q',
+        cat: 'gamma',
+        altCat: 'beta',
+        note: 'hello',
+      },
+    ]
+    const makeC44Cols = (opts?: {
+      header?: string
+      catKey?: 'cat' | 'altCat'
+      getGroupingValue?: (row: C44Row) => string
+      catFilterFn?: 'equalsString' | 'includesString'
+      noteEnableGlobalFilter?: boolean
+    }): Array<ColumnDef<typeof c44Features, C44Row, unknown>> => [
+      {
+        id: 'groupA',
+        header: opts?.header ?? 'Group A',
+        accessorKey: 'groupA',
+        ...(opts?.getGroupingValue
+          ? { getGroupingValue: opts.getGroupingValue }
+          : {}),
+      },
+      {
+        id: 'cat',
+        header: opts?.header ?? 'Cat',
+        accessorKey: opts?.catKey ?? 'cat',
+        filterFn: opts?.catFilterFn ?? 'equalsString',
+      },
+      {
+        id: 'note',
+        accessorKey: 'note',
+        enableGlobalFilter: opts?.noteEnableGlobalFilter ?? true,
+      },
+    ]
+    const c44Table = constructTable({
+      features: c44Features,
+      data: c44Data,
+      getRowId: (row) => row.id,
+      columns: makeC44Cols(),
+      globalFilterFn: 'includesString',
+      initialState: {
+        grouping: ['groupA'],
+        columnFilters: [{ id: 'cat', value: 'alpha' }],
+        globalFilter: 'hello',
+      },
+    })
+
+    const filt0 = c44Table.getFilteredRowModel()
+    const grp0 = c44Table.getGroupedRowModel()
+    const facCat0 = c44Table.getColumn('cat')!.getFacetedRowModel()
+    const facGrp0 = c44Table.getColumn('groupA')!.getFacetedRowModel()
+    expect(filt0.rows.map((r) => r.id)).toEqual(['0', '2'])
+    expect(grp0.rows.map((r) => r.id)).toEqual(['groupA:X', 'groupA:Y'])
+    expect(facCat0.rows.map((r) => r.id)).toEqual(['0', '2', '3'])
+    expect(facGrp0.rows.map((r) => r.id)).toEqual(['0', '2'])
+
+    // (a) Unrelated state update (setColumnSizing) reuses exact row-model refs
+    c44Table.setColumnSizing({ groupA: 220 })
+    expect(c44Table.getFilteredRowModel()).toBe(filt0)
+    expect(c44Table.getGroupedRowModel()).toBe(grp0)
+    expect(c44Table.getColumn('cat')!.getFacetedRowModel()).toBe(facCat0)
+    expect(c44Table.getColumn('groupA')!.getFacetedRowModel()).toBe(facGrp0)
+
+    // (b) Inline columns header-only change reuses exact row-model refs
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols({ header: 'Renamed Header' }),
+    }))
+    expect(c44Table.getFilteredRowModel()).toBe(filt0)
+    expect(c44Table.getGroupedRowModel()).toBe(grp0)
+    expect(c44Table.getColumn('cat')!.getFacetedRowModel()).toBe(facCat0)
+    expect(c44Table.getColumn('groupA')!.getFacetedRowModel()).toBe(facGrp0)
+
+    // (c1) Behavioral change: swap accessorKey (cat -> altCat)
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols({ catKey: 'altCat' }),
+    }))
+    const filtSwapKey = c44Table.getFilteredRowModel()
+    const grpSwapKey = c44Table.getGroupedRowModel()
+    const facGrpSwapKey = c44Table.getColumn('groupA')!.getFacetedRowModel()
+    expect(filtSwapKey).not.toBe(filt0)
+    expect(grpSwapKey).not.toBe(grp0)
+    expect(facGrpSwapKey).not.toBe(facGrp0)
+    expect(filtSwapKey.rows.map((r) => r.id)).toEqual(['2'])
+    expect(grpSwapKey.rows.map((r) => r.id)).toEqual(['groupA:Y'])
+    expect(facGrpSwapKey.rows.map((r) => r.id)).toEqual(['2'])
+
+    // (c2) Behavioral change: swap ONLY getGroupingValue (group by groupB while filtered stays identical)
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols(),
+    }))
+    const filtBeforeGrpFn = c44Table.getFilteredRowModel()
+    const grpBeforeGrpFn = c44Table.getGroupedRowModel()
+    expect(grpBeforeGrpFn.rows.map((r) => r.id)).toEqual([
+      'groupA:X',
+      'groupA:Y',
+    ])
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols({ getGroupingValue: (r) => r.groupB }),
+    }))
+    expect(c44Table.getFilteredRowModel()).toBe(filtBeforeGrpFn)
+    const grpByFn = c44Table.getGroupedRowModel()
+    expect(grpByFn).not.toBe(grpBeforeGrpFn)
+    expect(grpByFn.rows.map((r) => r.id)).toEqual(['groupA:P'])
+    expect(grpByFn.rows[0]!.subRows.map((r) => r.id)).toEqual(['0', '2'])
+
+    // (c3) Behavioral change: swap filterFn (equalsString -> includesString)
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols({ catFilterFn: 'equalsString' }),
+    }))
+    c44Table.setColumnFilters([{ id: 'cat', value: 'a' }])
+    expect(c44Table.getFilteredRowModel().rows).toEqual([])
+    expect(c44Table.getColumn('groupA')!.getFacetedRowModel().rows).toEqual([])
+
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols({ catFilterFn: 'includesString' }),
+    }))
+    expect(c44Table.getFilteredRowModel().rows.map((r) => r.id)).toEqual([
+      '0',
+      '2',
+      '3',
+    ])
+    expect(
+      c44Table.getColumn('groupA')!.getFacetedRowModel().rows.map((r) => r.id),
+    ).toEqual(['0', '2', '3'])
+    expect(c44Table.getGroupedRowModel().rows.map((r) => r.id)).toEqual([
+      'groupA:X',
+      'groupA:Y',
+    ])
+
+    // (c4) Behavioral change: swap enableGlobalFilter (note: true -> false)
+    c44Table.setOptions((prev) => ({
+      ...prev,
+      columns: makeC44Cols({
+        catFilterFn: 'includesString',
+        noteEnableGlobalFilter: false,
+      }),
+    }))
+    expect(c44Table.getFilteredRowModel().rows).toEqual([])
+    expect(c44Table.getColumn('cat')!.getFacetedRowModel().rows).toEqual([])
+    expect(c44Table.getGroupedRowModel().rows).toEqual([])
   })
 })

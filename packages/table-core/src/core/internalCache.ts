@@ -151,7 +151,9 @@ export function readRowGroupingValue<
     row: Row<TFeatures, TData>,
   ) => unknown,
 ): unknown {
-  let cache = row._groupingValuesCache
+  let cache = hasOwn(row, '_groupingValuesCache')
+    ? row._groupingValuesCache
+    : undefined
   if (cache) {
     if (row._groupingValuesCacheVersion !== columnsVersion) {
       if (row._groupingValuesCacheVersion !== undefined) {
@@ -176,7 +178,8 @@ export function readRowGroupingValue<
     )?.getGroupingValue
   if (!fn) return row.getValue(columnId)
   const value = fn(row.original, row.index, row)
-  if (cache) cache[columnId] = value
+  ;(row._groupingValuesCache ??= makeObjectMap())[columnId] = value
+  row._groupingValuesCacheVersion = columnsVersion
   return value
 }
 

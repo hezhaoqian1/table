@@ -61,18 +61,19 @@ export const coreRowsFeature: TableFeature = {
       },
     })
     markStockFn(prototype.getValue as object)
+    markStockFn(prototype.getUniqueValues as object)
   },
   constructTableAPIs: (table) => {
     assignTableAPIs('coreRowsFeature', table, {
       table_getRowsInDisplayOrder: {
         fn: () => table_getRowsInDisplayOrder(table),
-        memoDeps: () => [
-          table.getPrePaginatedRowModel().rows,
-          table.options.paginateExpandedRows,
-          table.options.paginateExpandedRows === false
-            ? table.atoms.expanded?.get()
-            : undefined,
-        ],
+        memoDeps: () => {
+          const o = table.options
+          const r = table.getPrePaginatedRowModel().rows
+          return o.paginateExpandedRows === false
+            ? [r, table.atoms.expanded?.get(), o.getIsRowExpanded]
+            : [r]
+        },
       },
       table_getRowId: {
         fn: (originalRow, index, parent) =>
