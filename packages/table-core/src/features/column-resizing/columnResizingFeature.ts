@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   column_getCanResize,
   column_getIsResizing,
@@ -32,27 +29,23 @@ export const columnResizingFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnResizingFeature', prototype, table, {
-      column_getCanResize: { fn: column_getCanResize },
-      column_getIsResizing: { fn: column_getIsResizing },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getCanResize: column_getCanResize,
+      getIsResizing: column_getIsResizing,
     })
   },
 
-  assignHeaderPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnResizingFeature', prototype, table, {
-      header_getResizeHandler: { fn: header_getResizeHandler },
+  assignHeaderPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getResizeHandler: header_getResizeHandler,
     })
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('columnResizingFeature', table, {
-      table_setColumnResizing: {
-        fn: (updater) => table_setColumnResizing(table, updater),
-      },
-      table_resetHeaderSizeInfo: {
-        fn: (defaultState) => table_resetHeaderSizeInfo(table, defaultState),
-      },
+    bindTableAPIs(table, {
+      setColumnResizing: table_setColumnResizing,
+      resetHeaderSizeInfo: table_resetHeaderSizeInfo,
     })
   },
 }

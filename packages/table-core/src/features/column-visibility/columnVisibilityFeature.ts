@@ -3,7 +3,11 @@ import {
   assignTableAPIs,
   makeStateUpdater,
 } from '../../utils'
-import { getRowCellCacheEntry } from '../../core/internalCache'
+import {
+  bindProtoAPIs,
+  bindTableAPIs,
+  getRowCellCacheEntry,
+} from '../../core/internalCache'
 import {
   column_getCanHide,
   column_getIsVisible,
@@ -79,40 +83,33 @@ export const columnVisibilityFeature: TableFeature = {
           column.columns,
         ],
       },
-      column_getCanHide: { fn: column_getCanHide },
-      column_getToggleVisibilityHandler: {
-        fn: column_getToggleVisibilityHandler,
-      },
-      column_toggleVisibility: { fn: column_toggleVisibility },
+    })
+    bindProtoAPIs(prototype, {
+      getCanHide: column_getCanHide,
+      getToggleVisibilityHandler: column_getToggleVisibilityHandler,
+      toggleVisibility: column_toggleVisibility,
     })
   },
 
-  assignRowPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnVisibilityFeature', prototype, table, {
-      row_getVisibleCells: {
-        fn: (row) =>
-          getVisCached<
-            typeof table extends { _features: infer F extends TableFeatures }
-              ? F
-              : TableFeatures,
-            RowData,
-            ReturnType<typeof row_getVisibleCells>
-          >(row, false),
-      },
-      row_getVisibleCellsByColumnId: {
-        fn: (row) =>
-          getVisCached<
-            typeof table extends { _features: infer F extends TableFeatures }
-              ? F
-              : TableFeatures,
-            RowData,
-            ReturnType<typeof row_getVisibleCellsByColumnId>
-          >(row, true),
-      },
+  assignRowPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getVisibleCells: (row: Row<TableFeatures, RowData>) =>
+        getVisCached(row, false),
+      getVisibleCellsByColumnId: (row: Row<TableFeatures, RowData>) =>
+        getVisCached(row, true),
     })
   },
 
   constructTableAPIs: (table) => {
+    bindTableAPIs(table, {
+      setColumnVisibility: table_setColumnVisibility,
+      resetColumnVisibility: table_resetColumnVisibility,
+      toggleAllColumnsVisible: table_toggleAllColumnsVisible,
+      getIsAllColumnsVisible: table_getIsAllColumnsVisible,
+      getIsSomeColumnsVisible: table_getIsSomeColumnsVisible,
+      getToggleAllColumnsVisibilityHandler:
+        table_getToggleAllColumnsVisibilityHandler,
+    })
     assignTableAPIs('columnVisibilityFeature', table, {
       table_getVisibleFlatColumns: {
         fn: () => table_getVisibleFlatColumns(table),
@@ -127,24 +124,6 @@ export const columnVisibilityFeature: TableFeature = {
           table.getAllLeafColumns(),
           table.atoms.columnVisibility?.get(),
         ],
-      },
-      table_setColumnVisibility: {
-        fn: (updater) => table_setColumnVisibility(table, updater),
-      },
-      table_resetColumnVisibility: {
-        fn: (defaultState) => table_resetColumnVisibility(table, defaultState),
-      },
-      table_toggleAllColumnsVisible: {
-        fn: (value) => table_toggleAllColumnsVisible(table, value),
-      },
-      table_getIsAllColumnsVisible: {
-        fn: () => table_getIsAllColumnsVisible(table),
-      },
-      table_getIsSomeColumnsVisible: {
-        fn: () => table_getIsSomeColumnsVisible(table),
-      },
-      table_getToggleAllColumnsVisibilityHandler: {
-        fn: () => table_getToggleAllColumnsVisibilityHandler(table),
       },
     })
   },

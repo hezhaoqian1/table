@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { assignTableAPIs, makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   getDefaultRowSelectionState,
   row_getCanMultiSelect,
@@ -67,16 +64,16 @@ export const rowSelectionFeature: TableFeature = {
     }
   },
 
-  assignRowPrototype: (prototype, table) => {
-    assignPrototypeAPIs('rowSelectionFeature', prototype, table, {
-      row_toggleSelected: { fn: row_toggleSelected },
-      row_getIsSelected: { fn: row_getIsSelected },
-      row_getIsSomeSelected: { fn: row_getIsSomeSelected },
-      row_getIsAllSubRowsSelected: { fn: row_getIsAllSubRowsSelected },
-      row_getCanSelect: { fn: row_getCanSelect },
-      row_getCanSelectSubRows: { fn: row_getCanSelectSubRows },
-      row_getCanMultiSelect: { fn: row_getCanMultiSelect },
-      row_getToggleSelectedHandler: { fn: row_getToggleSelectedHandler },
+  assignRowPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      toggleSelected: row_toggleSelected,
+      getIsSelected: row_getIsSelected,
+      getIsSomeSelected: row_getIsSomeSelected,
+      getIsAllSubRowsSelected: row_getIsAllSubRowsSelected,
+      getCanSelect: row_getCanSelect,
+      getCanSelectSubRows: row_getCanSelectSubRows,
+      getCanMultiSelect: row_getCanMultiSelect,
+      getToggleSelectedHandler: row_getToggleSelectedHandler,
     })
   },
 
@@ -90,23 +87,17 @@ export const rowSelectionFeature: TableFeature = {
       table.options.enableRowSelection,
       table.options.enableSubRowSelection,
     ]
+    bindTableAPIs(table, {
+      setRowSelection: table_setRowSelection,
+      resetRowSelection: table_resetRowSelection,
+      toggleAllRowsSelected: table_toggleAllRowsSelected,
+      toggleAllPageRowsSelected: table_toggleAllPageRowsSelected,
+      getPreSelectedRowModel: table_getPreSelectedRowModel,
+      getToggleAllRowsSelectedHandler: table_getToggleAllRowsSelectedHandler,
+      getToggleAllPageRowsSelectedHandler:
+        table_getToggleAllPageRowsSelectedHandler,
+    })
     assignTableAPIs('rowSelectionFeature', table, {
-      table_setRowSelection: {
-        fn: (updater) => table_setRowSelection(table, updater),
-      },
-      table_resetRowSelection: {
-        fn: (defaultState) => table_resetRowSelection(table, defaultState),
-      },
-      table_toggleAllRowsSelected: {
-        fn: (value, opts) => table_toggleAllRowsSelected(table, value, opts),
-      },
-      table_toggleAllPageRowsSelected: {
-        fn: (value, opts) =>
-          table_toggleAllPageRowsSelected(table, value, opts),
-      },
-      table_getPreSelectedRowModel: {
-        fn: () => table_getPreSelectedRowModel(table),
-      },
       table_getSelectedRowModel: {
         fn: () => table_getSelectedRowModel(table),
         memoDeps: selModel(() => table.getCoreRowModel()),
@@ -142,12 +133,6 @@ export const rowSelectionFeature: TableFeature = {
           table.getPaginatedRowModel(),
           table.options.enableRowSelection,
         ],
-      },
-      table_getToggleAllRowsSelectedHandler: {
-        fn: () => table_getToggleAllRowsSelectedHandler(table),
-      },
-      table_getToggleAllPageRowsSelectedHandler: {
-        fn: () => table_getToggleAllPageRowsSelectedHandler(table),
       },
     })
   },

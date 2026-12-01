@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { assignTableAPIs, makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   column_getIndex,
   column_getIsFirstColumn,
@@ -32,15 +29,19 @@ export const columnOrderingFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnOrderingFeature', prototype, table, {
-      column_getIndex: { fn: column_getIndex },
-      column_getIsFirstColumn: { fn: column_getIsFirstColumn },
-      column_getIsLastColumn: { fn: column_getIsLastColumn },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getIndex: column_getIndex,
+      getIsFirstColumn: column_getIsFirstColumn,
+      getIsLastColumn: column_getIsLastColumn,
     })
   },
 
   constructTableAPIs: (table) => {
+    bindTableAPIs(table, {
+      setColumnOrder: table_setColumnOrder,
+      resetColumnOrder: table_resetColumnOrder,
+    })
     assignTableAPIs('columnOrderingFeature', table, {
       table_getColumnIndexes: {
         fn: () => table_getColumnIndexes(table),
@@ -53,12 +54,6 @@ export const columnOrderingFeature: TableFeature = {
           table.atoms.grouping?.get(),
           table.options.groupedColumnMode,
         ],
-      },
-      table_setColumnOrder: {
-        fn: (updater) => table_setColumnOrder(table, updater),
-      },
-      table_resetColumnOrder: {
-        fn: (defaultState) => table_resetColumnOrder(table, defaultState),
       },
       table_getOrderColumnsFn: {
         fn: () => table_getOrderColumnsFn(table),

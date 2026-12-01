@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   column_getAfter,
   column_getSize,
@@ -43,46 +40,32 @@ export const columnSizingFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnSizingFeature', prototype, table, {
-      // O(1) lookups / arithmetic, so avoid per-column memo overhead
-      column_getSize: { fn: column_getSize },
-      column_getStart: { fn: column_getStart },
-      column_getAfter: { fn: column_getAfter },
-      column_resetSize: { fn: column_resetSize },
+  assignColumnPrototype: (prototype) => {
+    // O(1) lookups / arithmetic, so avoid per-column memo overhead
+    bindProtoAPIs(prototype, {
+      getSize: column_getSize,
+      getStart: column_getStart,
+      getAfter: column_getAfter,
+      resetSize: column_resetSize,
     })
   },
 
-  assignHeaderPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnSizingFeature', prototype, table, {
-      header_getSize: { fn: header_getSize },
-      header_getStart: { fn: header_getStart },
+  assignHeaderPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getSize: header_getSize,
+      getStart: header_getStart,
     })
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('columnSizingFeature', table, {
-      table_getColumnOffsets: {
-        fn: () => table_getColumnOffsets(table),
-      },
-      table_setColumnSizing: {
-        fn: (updater) => table_setColumnSizing(table, updater),
-      },
-      table_resetColumnSizing: {
-        fn: (defaultState) => table_resetColumnSizing(table, defaultState),
-      },
-      table_getTotalSize: {
-        fn: () => table_getTotalSize(table),
-      },
-      table_getStartTotalSize: {
-        fn: () => table_getStartTotalSize(table),
-      },
-      table_getCenterTotalSize: {
-        fn: () => table_getCenterTotalSize(table),
-      },
-      table_getEndTotalSize: {
-        fn: () => table_getEndTotalSize(table),
-      },
+    bindTableAPIs(table, {
+      getColumnOffsets: table_getColumnOffsets,
+      setColumnSizing: table_setColumnSizing,
+      resetColumnSizing: table_resetColumnSizing,
+      getTotalSize: table_getTotalSize,
+      getStartTotalSize: table_getStartTotalSize,
+      getCenterTotalSize: table_getCenterTotalSize,
+      getEndTotalSize: table_getEndTotalSize,
     })
   },
 }

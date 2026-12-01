@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   getDefaultExpandedState,
   row_getCanExpand,
@@ -41,50 +38,30 @@ export const rowExpandingFeature: TableFeature = {
     }
   },
 
-  assignRowPrototype: (prototype, table) => {
-    assignPrototypeAPIs('rowExpandingFeature', prototype, table, {
-      row_toggleExpanded: { fn: row_toggleExpanded },
-      row_getIsExpanded: { fn: row_getIsExpanded },
-      row_getCanExpand: { fn: row_getCanExpand },
-      row_getIsAllParentsExpanded: { fn: row_getIsAllParentsExpanded },
-      row_getToggleExpandedHandler: { fn: row_getToggleExpandedHandler },
+  assignRowPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      toggleExpanded: row_toggleExpanded,
+      getIsExpanded: row_getIsExpanded,
+      getCanExpand: row_getCanExpand,
+      getIsAllParentsExpanded: row_getIsAllParentsExpanded,
+      getToggleExpandedHandler: row_getToggleExpandedHandler,
     })
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('rowExpandingFeature', table, {
-      table_autoResetExpanded: {
-        fn: () => table_autoResetExpanded(table),
-      },
-      table_setExpanded: {
-        fn: (updater) => table_setExpanded(table, updater),
-      },
-      table_toggleAllRowsExpanded: {
-        fn: (expanded) => table_toggleAllRowsExpanded(table, expanded),
-      },
-      table_resetExpanded: {
-        fn: (defaultState) => table_resetExpanded(table, defaultState),
-      },
-      table_getCanSomeRowsExpand: {
-        fn: () => table_getCanSomeRowsExpand(table),
-      },
-      table_getToggleAllRowsExpandedHandler: {
-        fn: () => table_getToggleAllRowsExpandedHandler(table),
-      },
-      table_getIsSomeRowsExpanded: {
-        fn: () => table_getIsSomeRowsExpanded(table),
-      },
-      table_getIsAllRowsExpanded: {
-        fn: () => table_getIsAllRowsExpanded(table),
-      },
-      table_getExpandedDepth: {
-        fn: () => table_getExpandedDepth(table),
-      },
-      // Internal: row display order and the paginated row model expand rows
-      // through this
-      table__expandRows: {
-        fn: expandRows,
-      },
+    bindTableAPIs(table, {
+      autoResetExpanded: table_autoResetExpanded,
+      setExpanded: table_setExpanded,
+      toggleAllRowsExpanded: table_toggleAllRowsExpanded,
+      resetExpanded: table_resetExpanded,
+      getCanSomeRowsExpand: table_getCanSomeRowsExpand,
+      getToggleAllRowsExpandedHandler: table_getToggleAllRowsExpandedHandler,
+      getIsSomeRowsExpanded: table_getIsSomeRowsExpanded,
+      getIsAllRowsExpanded: table_getIsAllRowsExpanded,
+      getExpandedDepth: table_getExpandedDepth,
     })
+    // Internal: row display order and the paginated row model expand rows
+    // through this
+    ;(table as unknown as Record<string, unknown>)._expandRows = expandRows
   },
 }

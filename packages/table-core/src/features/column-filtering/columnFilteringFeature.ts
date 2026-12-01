@@ -1,9 +1,9 @@
+import { makeStateUpdater } from '../../utils'
 import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
-import { defineLazyRowColumnFilters } from '../../core/internalCache'
+  bindProtoAPIs,
+  bindTableAPIs,
+  defineLazyRowColumnFilters,
+} from '../../core/internalCache'
 import {
   column_getAutoFilterFn,
   column_getCanFilter,
@@ -43,15 +43,15 @@ export const columnFilteringFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnFilteringFeature', prototype, table, {
-      column_getAutoFilterFn: { fn: column_getAutoFilterFn },
-      column_getFilterFn: { fn: column_getFilterFn },
-      column_getCanFilter: { fn: column_getCanFilter },
-      column_getIsFiltered: { fn: column_getIsFiltered },
-      column_getFilterValue: { fn: column_getFilterValue },
-      column_getFilterIndex: { fn: column_getFilterIndex },
-      column_setFilterValue: { fn: column_setFilterValue },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getAutoFilterFn: column_getAutoFilterFn,
+      getFilterFn: column_getFilterFn,
+      getCanFilter: column_getCanFilter,
+      getIsFiltered: column_getIsFiltered,
+      getFilterValue: column_getFilterValue,
+      getFilterIndex: column_getFilterIndex,
+      setFilterValue: column_setFilterValue,
     })
   },
 
@@ -60,13 +60,9 @@ export const columnFilteringFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('columnFilteringFeature', table, {
-      table_setColumnFilters: {
-        fn: (updater) => table_setColumnFilters(table, updater),
-      },
-      table_resetColumnFilters: {
-        fn: (defaultState) => table_resetColumnFilters(table, defaultState),
-      },
+    bindTableAPIs(table, {
+      setColumnFilters: table_setColumnFilters,
+      resetColumnFilters: table_resetColumnFilters,
     })
   },
 }

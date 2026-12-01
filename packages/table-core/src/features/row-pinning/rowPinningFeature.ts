@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { assignTableAPIs, makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   row_getCanPin,
   row_getIsPinned,
@@ -37,12 +34,12 @@ export const rowPinningFeature: TableFeature = {
     }
   },
 
-  assignRowPrototype: (prototype, table) => {
-    assignPrototypeAPIs('rowPinningFeature', prototype, table, {
-      row_getCanPin: { fn: row_getCanPin },
-      row_getIsPinned: { fn: row_getIsPinned },
-      row_getPinnedIndex: { fn: row_getPinnedIndex },
-      row_pin: { fn: row_pin },
+  assignRowPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getCanPin: row_getCanPin,
+      getIsPinned: row_getIsPinned,
+      getPinnedIndex: row_getPinnedIndex,
+      pin: row_pin,
     })
   },
 
@@ -63,16 +60,12 @@ export const rowPinningFeature: TableFeature = {
         : [pinned, false, table.getRowModel().rows]
     }
 
+    bindTableAPIs(table, {
+      setRowPinning: table_setRowPinning,
+      resetRowPinning: table_resetRowPinning,
+      getIsSomeRowsPinned: table_getIsSomeRowsPinned,
+    })
     assignTableAPIs('rowPinningFeature', table, {
-      table_setRowPinning: {
-        fn: (updater) => table_setRowPinning(table, updater),
-      },
-      table_resetRowPinning: {
-        fn: (defaultState) => table_resetRowPinning(table, defaultState),
-      },
-      table_getIsSomeRowsPinned: {
-        fn: (position) => table_getIsSomeRowsPinned(table, position),
-      },
       table_getTopRows: {
         fn: () => table_getTopRows(table),
         memoDeps: () => getPinnedRowsMemoDeps('top'),

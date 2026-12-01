@@ -1,5 +1,6 @@
 import {
   copyInstancePropertiesWithoutMemos,
+  flattenBy,
   hasOwn,
   makeObjectMap,
 } from '../../utils'
@@ -518,20 +519,7 @@ function _createGroupedRowModel<
     rows: buildGroupRows(root.c!, 0),
   } as RowModel<TFeatures, TData>
 
-  defineLazyProp(out, 'flatRows', () => {
-    const flat: Array<Row<TFeatures, TData>> = []
-    const collect = (rows: ReadonlyArray<Row<TFeatures, TData>>) => {
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i]!
-        flat.push(r)
-        if (r.subRows.length) {
-          collect(r.subRows)
-        }
-      }
-    }
-    collect(out.rows)
-    return flat
-  })
+  defineLazyProp(out, 'flatRows', () => flattenBy(out.rows, (r) => r.subRows))
 
   defineLazyProp(out, 'rowsById', () => {
     const map = makeObjectMap<Row<TFeatures, TData>>()

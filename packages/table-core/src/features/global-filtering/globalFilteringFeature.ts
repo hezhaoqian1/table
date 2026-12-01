@@ -1,9 +1,7 @@
+import { makeStateUpdater } from '../../utils'
 import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
-import {
+  bindProtoAPIs,
+  bindTableAPIs,
   defineLazyRowColumnFilters,
   getPlainAccessorKey,
   getRowProtoGetValue,
@@ -92,9 +90,9 @@ export const globalFilteringFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('globalFilteringFeature', prototype, table, {
-      column_getCanGlobalFilter: { fn: column_getCanGlobalFilter },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getCanGlobalFilter: column_getCanGlobalFilter,
     })
   },
 
@@ -103,19 +101,11 @@ export const globalFilteringFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('globalFilteringFeature', table, {
-      table_getGlobalAutoFilterFn: {
-        fn: () => table_getGlobalAutoFilterFn(),
-      },
-      table_getGlobalFilterFn: {
-        fn: () => table_getGlobalFilterFn(table),
-      },
-      table_setGlobalFilter: {
-        fn: (updater) => table_setGlobalFilter(table, updater),
-      },
-      table_resetGlobalFilter: {
-        fn: (defaultState) => table_resetGlobalFilter(table, defaultState),
-      },
+    bindTableAPIs(table, {
+      getGlobalAutoFilterFn: table_getGlobalAutoFilterFn,
+      getGlobalFilterFn: table_getGlobalFilterFn,
+      setGlobalFilter: table_setGlobalFilter,
+      resetGlobalFilter: table_resetGlobalFilter,
     })
   },
 }

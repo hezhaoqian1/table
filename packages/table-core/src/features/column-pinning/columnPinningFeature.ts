@@ -1,10 +1,10 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { assignTableAPIs, makeStateUpdater } from '../../utils'
 import { getVisibleLeafColumns } from '../../core/featureStubs'
-import { getRowCellCacheEntry } from '../../core/internalCache'
+import {
+  bindProtoAPIs,
+  bindTableAPIs,
+  getRowCellCacheEntry,
+} from '../../core/internalCache'
 import {
   column_getCanPin,
   column_getIsPinned,
@@ -88,55 +88,36 @@ export const columnPinningFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnPinningFeature', prototype, table, {
-      column_pin: { fn: column_pin },
-      column_getCanPin: { fn: column_getCanPin },
-      column_getPinnedIndex: { fn: column_getPinnedIndex },
-      column_getIsPinned: { fn: column_getIsPinned },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      pin: column_pin,
+      getCanPin: column_getCanPin,
+      getPinnedIndex: column_getPinnedIndex,
+      getIsPinned: column_getIsPinned,
     })
   },
 
-  assignRowPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnPinningFeature', prototype, table, {
-      row_getCenterVisibleCells: {
-        fn: (row) => getPinnedCellsCached(row, 2),
-      },
-      row_getStartVisibleCells: {
-        fn: (row) => getPinnedCellsCached(row, 0),
-      },
-      row_getEndVisibleCells: {
-        fn: (row) => getPinnedCellsCached(row, 1),
-      },
+  assignRowPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getCenterVisibleCells: (row: Row<TableFeatures, RowData>) =>
+        getPinnedCellsCached(row, 2),
+      getStartVisibleCells: (row: Row<TableFeatures, RowData>) =>
+        getPinnedCellsCached(row, 0),
+      getEndVisibleCells: (row: Row<TableFeatures, RowData>) =>
+        getPinnedCellsCached(row, 1),
     })
   },
 
   constructTableAPIs: (table) => {
     const t = table as unknown as Record<string, () => unknown>
-    assignTableAPIs('columnPinningFeature', table, {
-      table_setColumnPinning: {
-        fn: (updater) => table_setColumnPinning(table, updater),
-      },
-      table_resetColumnPinning: {
-        fn: (defaultState) => table_resetColumnPinning(table, defaultState),
-      },
-      table_getIsSomeColumnsPinned: {
-        fn: (position) => table_getIsSomeColumnsPinned(table, position),
-      },
-      // Internal: the core headers, row visible cells, and cell selection
-      // order by pinning through this
-      table__orderByColumnPinning: {
-        fn: (items, getColumnId, getItemsByColumnId) =>
-          orderByColumnPinning(table, items, getColumnId, getItemsByColumnId),
-      },
-      table_getPinnedLeafColumns: {
-        fn: (position) => table_getPinnedLeafColumns(table, position),
-        // must not memo here as it's just a shortcut function
-      },
-      table_getPinnedVisibleLeafColumns: {
-        fn: (position) => table_getPinnedVisibleLeafColumns(table, position),
-        // must not memo here as it's just a shortcut function
-      },
+    // `_orderByColumnPinning` is internal; `getPinned*LeafColumns` are shortcuts
+    bindTableAPIs(table, {
+      setColumnPinning: table_setColumnPinning,
+      resetColumnPinning: table_resetColumnPinning,
+      getIsSomeColumnsPinned: table_getIsSomeColumnsPinned,
+      _orderByColumnPinning: orderByColumnPinning,
+      getPinnedLeafColumns: table_getPinnedLeafColumns,
+      getPinnedVisibleLeafColumns: table_getPinnedVisibleLeafColumns,
     })
     for (const pos of ['start', 'center', 'end'] as const) {
       const P = pos[0]!.toUpperCase() + pos.slice(1)

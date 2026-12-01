@@ -1,8 +1,5 @@
-import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeStateUpdater,
-} from '../../utils'
+import { makeStateUpdater } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   column_clearSorting,
   column_getAutoSortDir,
@@ -51,34 +48,28 @@ export const rowSortingFeature: TableFeature = {
     }
   },
 
-  assignColumnPrototype(prototype, table) {
-    assignPrototypeAPIs('rowSortingFeature', prototype, table, {
-      column_getAutoSortFn: { fn: column_getAutoSortFn },
-      column_getAutoSortDir: { fn: column_getAutoSortDir },
-      column_getSortFn: { fn: column_getSortFn },
-      column_toggleSorting: { fn: column_toggleSorting },
-      column_getFirstSortDir: { fn: column_getFirstSortDir },
-      column_getNextSortingOrder: { fn: column_getNextSortingOrder },
-      column_getCanSort: { fn: column_getCanSort },
-      column_getCanMultiSort: { fn: column_getCanMultiSort },
-      column_getIsSorted: { fn: column_getIsSorted },
-      column_getSortIndex: { fn: column_getSortIndex },
-      column_clearSorting: { fn: column_clearSorting },
-      column_getToggleSortingHandler: { fn: column_getToggleSortingHandler },
+  assignColumnPrototype(prototype) {
+    bindProtoAPIs(prototype, {
+      getAutoSortFn: column_getAutoSortFn,
+      getAutoSortDir: column_getAutoSortDir,
+      getSortFn: column_getSortFn,
+      toggleSorting: column_toggleSorting,
+      getFirstSortDir: column_getFirstSortDir,
+      getNextSortingOrder: column_getNextSortingOrder,
+      getCanSort: column_getCanSort,
+      getCanMultiSort: column_getCanMultiSort,
+      getIsSorted: column_getIsSorted,
+      getSortIndex: column_getSortIndex,
+      clearSorting: column_clearSorting,
+      getToggleSortingHandler: column_getToggleSortingHandler,
     })
   },
 
   constructTableAPIs(table) {
-    assignTableAPIs('rowSortingFeature', table, {
-      table_autoResetSorting: {
-        fn: () => table_autoResetSorting(table),
-      },
-      table_setSorting: {
-        fn: (updater) => table_setSorting(table, updater),
-      },
-      table_resetSorting: {
-        fn: (defaultState) => table_resetSorting(table, defaultState),
-      },
+    bindTableAPIs(table, {
+      autoResetSorting: table_autoResetSorting,
+      setSorting: table_setSorting,
+      resetSorting: table_resetSorting,
     })
   },
 }

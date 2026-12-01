@@ -1,10 +1,7 @@
+import { makeObjectMap, makeStateUpdater } from '../../utils'
 import {
-  assignPrototypeAPIs,
-  assignTableAPIs,
-  makeObjectMap,
-  makeStateUpdater,
-} from '../../utils'
-import {
+  bindProtoAPIs,
+  bindTableAPIs,
   defineLazyProp,
   getTableColumnsVersion,
 } from '../../core/internalCache'
@@ -44,27 +41,27 @@ export const columnGroupingFeature: TableFeature = {
     }
   },
 
-  assignCellPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnGroupingFeature', prototype, table, {
-      cell_getIsGrouped: { fn: cell_getIsGrouped },
-      cell_getIsPlaceholder: { fn: cell_getIsPlaceholder },
+  assignCellPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getIsGrouped: cell_getIsGrouped,
+      getIsPlaceholder: cell_getIsPlaceholder,
     })
   },
 
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnGroupingFeature', prototype, table, {
-      column_toggleGrouping: { fn: column_toggleGrouping },
-      column_getCanGroup: { fn: column_getCanGroup },
-      column_getIsGrouped: { fn: column_getIsGrouped },
-      column_getGroupedIndex: { fn: column_getGroupedIndex },
-      column_getToggleGroupingHandler: { fn: column_getToggleGroupingHandler },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      toggleGrouping: column_toggleGrouping,
+      getCanGroup: column_getCanGroup,
+      getIsGrouped: column_getIsGrouped,
+      getGroupedIndex: column_getGroupedIndex,
+      getToggleGroupingHandler: column_getToggleGroupingHandler,
     })
   },
 
   assignRowPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnGroupingFeature', prototype, table, {
-      row_getIsGrouped: { fn: row_getIsGrouped },
-      row_getGroupingValue: { fn: row_getGroupingValue },
+    bindProtoAPIs(prototype, {
+      getIsGrouped: row_getIsGrouped,
+      getGroupingValue: row_getGroupingValue,
     })
     defineLazyProp(
       prototype,
@@ -77,18 +74,11 @@ export const columnGroupingFeature: TableFeature = {
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('columnGroupingFeature', table, {
-      table_setGrouping: {
-        fn: (updater) => table_setGrouping(table, updater),
-      },
-      table_resetGrouping: {
-        fn: (defaultState) => table_resetGrouping(table, defaultState),
-      },
-      // Internal: leaf column ordering falls back to this when the column
-      // ordering feature is not registered
-      table__orderGroupedColumns: {
-        fn: (columns) => orderColumns(table, columns),
-      },
+    // `_orderGroupedColumns` is internal fallback when columnOrderingFeature is absent
+    bindTableAPIs(table, {
+      setGrouping: table_setGrouping,
+      resetGrouping: table_resetGrouping,
+      _orderGroupedColumns: orderColumns,
     })
   },
 }

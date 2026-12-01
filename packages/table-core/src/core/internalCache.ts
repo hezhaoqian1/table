@@ -694,3 +694,36 @@ export function defineLazyRowColumnFilters<
   })
   defineLazyProp(proto, 'columnFiltersMeta', makeObjectMap)
 }
+
+export function bindTableAPIs<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  fns: Record<
+    string,
+    (
+      table: Table_Internal<TFeatures, TData>,
+      a: never,
+      b: never,
+      c: never,
+    ) => unknown
+  >,
+): void {
+  const t = table as unknown as Record<string, unknown>
+  for (const [k, f] of Object.entries(fns)) t[k] = f.bind(null, table)
+}
+
+export function bindProtoAPIs(
+  prototype: Record<string, unknown>,
+  fns: Record<string, (self: never, a: never, b: never, c: never) => unknown>,
+): void {
+  for (const [k, f] of Object.entries(fns)) {
+    prototype[k] = function (this: unknown, ...args: Array<unknown>) {
+      return (f as (self: unknown, ...a: Array<unknown>) => unknown)(
+        this,
+        ...args,
+      )
+    }
+  }
+}
