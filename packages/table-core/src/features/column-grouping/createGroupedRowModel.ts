@@ -5,7 +5,6 @@ import {
   makeObjectMap,
 } from '../../utils'
 import { getRowPrototype } from '../../core/rows/constructRow'
-import { table_getColumn } from '../../core/columns/coreColumnsFeature.utils'
 import {
   checkPlainRows,
   copyLazyRowFilters,
@@ -24,7 +23,12 @@ import {
   setGroupedRowClonedResolver,
   setGroupedRowRawRows,
 } from '../../core/internalCache'
-import { normalizeUniqueAggregationRows } from '../row-aggregation/rowAggregationFeature.utils'
+import {
+  aggPlain,
+  getTableGroupAggSig,
+  isValidAggHost,
+  normalizeUniqueAggregationRows,
+} from '../row-aggregation/rowAggregationFeature.utils'
 import {
   autoResetExpanded,
   autoResetPageIndex,
@@ -52,9 +56,9 @@ export function createGroupedRowModel<
 >(): (table: Table<TFeatures, TData>) => () => RowModel<TFeatures, TData> {
   return (_table) => {
     const table = _table as unknown as Table_Internal<TFeatures, TData>
-    let lastFlatCols: unknown
-    let lastSig: Array<unknown> | undefined
-    let sigGen = 0
+    let nonPlainCv = 0
+    let nonPlainGen = 0
+    let customCols: Array<unknown> | undefined
 
     return createRevisionedRowModelMemo(
       table,
@@ -64,41 +68,27 @@ export function createGroupedRowModel<
         const grouping = table.atoms.grouping?.get()
         const pre = table.getPreGroupedRowModel()
         if (!grouping?.length) return [grouping, pre]
-        const flatCols = table.getAllFlatColumns()
-        const stockGetCol = isStockFn(table.getColumn)
-        if (flatCols !== lastFlatCols || !stockGetCol) {
-          const nextSig: Array<unknown> = []
-          for (let i = 0; i < flatCols.length; i++) {
-            const col = flatCols[i]!
-            const def = col.columnDef as {
-              getGroupingValue?: unknown
-              aggregationFn?: unknown
-              maxAggregationDepth?: unknown
-            }
-            nextSig.push(
-              col.id,
-              getPlainAccessorKey(col) ?? col.accessorFn,
-              def.getGroupingValue,
-              def.aggregationFn,
-              def.maxAggregationDepth,
-            )
-          }
-          const prevSig = lastSig
-          if (
-            !prevSig ||
-            nextSig.length !== prevSig.length ||
-            nextSig.some((v, i) => !Object.is(v, prevSig[i]))
-          ) {
-            sigGen++
-          }
-          lastFlatCols = stockGetCol ? flatCols : undefined
-          lastSig = nextSig
+        const cv = getTableColumnsVersion(table)
+        if (nonPlainCv && nonPlainCv !== cv) {
+          nonPlainCv = 0
+          nonPlainGen++
         }
-        return [grouping, pre, sigGen]
+        const cols = isStockFn(table.getColumn)
+          ? undefined
+          : grouping.map((id) => table.getColumn(id))
+        if (
+          cols !== customCols &&
+          (cols?.length !== customCols?.length ||
+            cols!.some((c, i) => c !== customCols![i]))
+        ) {
+          customCols = cols
+          nonPlainGen++
+        }
+        return [grouping, pre, getTableGroupAggSig(table)[0], nonPlainGen]
       },
       (deps) => deps[1] as RowModel<TFeatures, TData>,
       (deps) => [deps[0]],
-      () => _createGroupedRowModel(table),
+      () => _createGroupedRowModel(table, (cv) => (nonPlainCv = cv)),
       () => {
         autoResetExpanded(table)
         autoResetPageIndex(table)
@@ -128,7 +118,11 @@ type GroupedRowInternal<
 function _createGroupedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData = any,
->(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
+>(
+  table: Table_Internal<TFeatures, TData>,
+  setNonPlainCv: (cv: number) => void,
+): RowModel<TFeatures, TData> {
+  setNonPlainCv(0)
   const rowModel = table.getPreGroupedRowModel()
   const grouping = table.atoms.grouping?.get()
 
@@ -142,9 +136,8 @@ function _createGroupedRowModel<
     Column_Internal<TFeatures, TData, unknown>['columnDef']['getGroupingValue']
   > = []
   const groupingPlainKeys: Array<string | undefined> = []
-  for (let i = 0; i < grouping.length; i++) {
-    const columnId = grouping[i]!
-    const col = table_getColumn(table, columnId) as
+  for (const columnId of grouping) {
+    const col = table.getColumn(columnId) as
       | Column_Internal<TFeatures, TData, unknown>
       | undefined
     if (col) {
@@ -195,12 +188,13 @@ function _createGroupedRowModel<
   }
 
   const [pk0, pk1, pk2] = groupingPlainKeys
-  if (
-    depthCount <= 3 &&
+  const allPlain =
     protoGetValue !== undefined &&
     groupingPlainKeys.every((pk, d) => pk !== undefined && !groupingGetFns[d]) &&
-    checkPlainRows(sourceRows, columnsVersion, protoGetValue, existingGrouping) === 1
-  ) {
+    checkPlainRows(sourceRows, columnsVersion, protoGetValue, existingGrouping) ===
+      1
+  setNonPlainCv(allPlain ? 0 : columnsVersion)
+  if (depthCount <= 3 && allPlain) {
     for (let i = 0; i < sourceLen; i++) {
       const row = sourceRows[i]!
       if (row.subRows.length) isFlatInput = false
@@ -262,8 +256,7 @@ function _createGroupedRowModel<
         )._groupingValuesCache
         if (srcCache) {
           const freshCache = makeObjectMap()
-          for (let d = 0; d < depthCount; d++) {
-            const colId = existingGrouping[d]!
+          for (const colId of existingGrouping) {
             if (hasOwn(srcCache, colId)) freshCache[colId] = srcCache[colId]
           }
           ;(
@@ -287,9 +280,7 @@ function _createGroupedRowModel<
       void node.subRows
       return
     }
-    const children = node.subRows
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i]!
+    for (const child of node.subRows) {
       if ((child as { groupingColumnId?: string }).groupingColumnId) {
         materializeSubtree(child)
       }
@@ -348,36 +339,51 @@ function _createGroupedRowModel<
       return val
     }
 
+    const stockGetCol = isStockFn(table.getColumn)
     const aggHost = this as unknown as {
       _aggregationValuesCache?: Record<string, unknown>
       _agcv?: number
+      _agp?: number
     }
-    if (aggHost._agcv !== undefined && aggHost._agcv !== curColsVer) {
-      aggHost._aggregationValuesCache = undefined
-    }
-    const aggCache = aggHost._aggregationValuesCache
-    if (aggCache && hasOwn(aggCache, colId)) return aggCache[colId]
+    const aggGen = stockGetCol ? getTableGroupAggSig(table)[1] : 0
 
-    const orig = isClone ? (origRow as unknown as typeof aggHost) : undefined
+    if (stockGetCol) {
+      if (!isValidAggHost(aggHost, aggGen, curColsVer)) {
+        aggHost._aggregationValuesCache = undefined
+        aggHost._agp = 0
+      }
+      const aggCache = aggHost._aggregationValuesCache
+      if (aggCache && hasOwn(aggCache, colId)) {
+        aggPlain[0] = aggHost._agcv !== undefined && !aggHost._agp
+        return aggCache[colId]
+      }
+    }
+
+    const orig =
+      stockGetCol && isClone
+        ? (origRow as unknown as typeof aggHost)
+        : undefined
     const origCache = orig?._aggregationValuesCache
     let val: unknown
     if (
       orig &&
       origCache &&
-      (orig._agcv ?? curColsVer) === curColsVer &&
+      isValidAggHost(orig, aggGen, curColsVer) &&
       hasOwn(origCache, colId)
     ) {
       val = origCache[colId]
+      aggPlain[0] = orig._agcv !== undefined && !orig._agp
     } else {
       // rowAggregationFeature provides the executor, so grouping
       // without aggregation never bundles it
       const aggregate = getAggregateColumnValue(table)
-      const column = table_getColumn(table, colId) as
+      const column = table.getColumn(colId) as
         | (Column_Internal<TFeatures, TData, unknown> & {
             getAggregationFns?: unknown
           })
         | undefined
       if (!aggregate || typeof column?.getAggregationFns !== 'function') {
+        aggPlain[0] = false
         return undefined
       }
 
@@ -393,7 +399,17 @@ function _createGroupedRowModel<
         uniqueRows: true,
       })
     }
-    aggHost._agcv = curColsVer
+    if (!stockGetCol) {
+      aggPlain[0] = false
+      return val
+    }
+    if (
+      !aggPlain[0] ||
+      (aggHost._agcv === undefined && aggHost._aggregationValuesCache)
+    ) {
+      aggHost._agp = curColsVer
+    }
+    aggHost._agcv = aggGen
     return ((aggHost._aggregationValuesCache ??= makeObjectMap())[colId] = val)
   }
   markGroupedGetValue(getGroupedValue)
@@ -505,9 +521,7 @@ function _createGroupedRowModel<
         )
       }
 
-      for (let i = 0; i < initFns.length; i++) {
-        initFns[i]!(row)
-      }
+      for (const fn of initFns) fn(row)
 
       groupedResult[index++] = row
     }

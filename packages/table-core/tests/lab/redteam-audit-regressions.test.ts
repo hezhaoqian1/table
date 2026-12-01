@@ -7943,4 +7943,1164 @@ describe('red-team audit regressions', () => {
         .rows.map((r) => [r.id, r.original.score]),
     ).toEqual([['1', 30]])
   })
+
+  it('58. Commit 6 aggregation cache preservation across harmless inline-columns re-renders and strict invalidation on behavioral/non-plain changes', () => {
+    interface AggCacheRow {
+      id: string
+      region: string
+      dept: string
+      status: string
+      team: string
+      salary: number
+      altSalary: number
+      age: number
+      score: number
+      subRows?: Array<AggCacheRow>
+    }
+
+    const aggCacheFeatures = testFeatures({
+      aggregationFns,
+      columnFilteringFeature,
+      columnGroupingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      rowAggregationFeature,
+      rowExpandingFeature,
+      rowSortingFeature,
+      sortFns,
+      sortedRowModel: createSortedRowModel(),
+    })
+
+    // 1) Harmless inline columns reuse = 0 leaf reads (Proxy counter)
+    let leafReads = 0
+    const wrapTracked = (row: AggCacheRow): AggCacheRow =>
+      new Proxy(row, {
+        get(target, prop) {
+          if (typeof prop === 'string') {
+            leafReads++
+            return (target as unknown as Record<string, unknown>)[prop]
+          }
+          return Reflect.get(target, prop)
+        },
+      })
+
+    const rawAggRows: Array<AggCacheRow> = Array.from(
+      { length: 16 },
+      (_, i) => ({
+        id: `r-${i}`,
+        region: i < 8 ? 'NA' : 'EU',
+        dept: i % 8 < 4 ? 'Eng' : 'Ops',
+        status: i % 4 < 2 ? 'Active' : 'Leave',
+        team: `T${i % 3}`,
+        salary: (i + 1) * 100,
+        altSalary: (16 - i) * 50,
+        age: 20 + (i % 4) * 5,
+        score: (i + 1) * 10,
+      }),
+    )
+    const trackedRows = rawAggRows.map(wrapTracked)
+
+    const makeAggCols = (opts?: {
+      headerSuffix?: string
+      salaryKey?: 'salary' | 'altSalary'
+      salaryAccessorFn?: (row: AggCacheRow) => number
+      salaryAgg?: 'sum' | 'max'
+      teamMultiAgg?: ReadonlyArray<'unique' | 'uniqueCount' | 'count'>
+      salaryDescS?: 'sum' | 'max'
+      omitSalary?: boolean
+    }): Array<ColumnDef<typeof aggCacheFeatures, AggCacheRow, unknown>> => {
+      const sfx = opts?.headerSuffix ?? ''
+      const cols: Array<
+        ColumnDef<typeof aggCacheFeatures, AggCacheRow, unknown>
+      > = [
+        {
+          id: 'region',
+          header: `Region${sfx}`,
+          accessorKey: 'region',
+          filterFn: 'equalsString',
+        },
+        { id: 'dept', header: `Dept${sfx}`, accessorKey: 'dept' },
+        { id: 'status', header: `Status${sfx}`, accessorKey: 'status' },
+        {
+          id: 'age',
+          header: `Age${sfx}`,
+          accessorKey: 'age',
+          aggregationFn: 'mean',
+        },
+        {
+          id: 'score',
+          header: `Score${sfx}`,
+          accessorKey: 'score',
+          aggregationFn: 'max',
+        },
+        {
+          id: 'teamCount',
+          header: `TeamCount${sfx}`,
+          accessorKey: 'team',
+          aggregationFn: 'uniqueCount',
+        },
+        {
+          id: 'teamList',
+          header: `TeamList${sfx}`,
+          accessorKey: 'team',
+          aggregationFn: 'unique',
+        },
+        {
+          id: 'teamMulti',
+          header: `TeamMulti${sfx}`,
+          accessorKey: 'team',
+          aggregationFn: opts?.teamMultiAgg
+            ? [...opts.teamMultiAgg]
+            : ['unique', 'uniqueCount'],
+        },
+        {
+          id: 'salaryDescMulti',
+          header: `SalaryDescMulti${sfx}`,
+          accessorKey: 'salary',
+          aggregationFn: [
+            { id: 's', aggregationFn: opts?.salaryDescS ?? 'sum' },
+            { id: 'm', aggregationFn: 'mean' },
+          ],
+        },
+      ]
+      if (!opts?.omitSalary) {
+        if (opts?.salaryAccessorFn) {
+          cols.push({
+            id: 'salary',
+            header: `Salary${sfx}`,
+            accessorFn: opts.salaryAccessorFn,
+            aggregationFn: opts.salaryAgg ?? 'sum',
+            sortFn: 'basic',
+          })
+        } else {
+          cols.push({
+            id: 'salary',
+            header: `Salary${sfx}`,
+            accessorKey: opts?.salaryKey ?? 'salary',
+            aggregationFn: opts?.salaryAgg ?? 'sum',
+            sortFn: 'basic',
+          })
+        }
+      }
+      return cols
+    }
+
+    const aggTable = constructTable({
+      features: aggCacheFeatures,
+      data: trackedRows,
+      getRowId: (row) => row.id,
+      columns: makeAggCols(),
+      initialState: {
+        grouping: ['region', 'dept', 'status'],
+        sorting: [{ id: 'salary', desc: true }],
+        expanded: { 'region:EU': true },
+      },
+    })
+
+    const aggColIds = [
+      'salary',
+      'age',
+      'score',
+      'teamCount',
+      'teamList',
+      'teamMulti',
+      'salaryDescMulti',
+    ] as const
+
+    const readAllAggs = (
+      row: Row<typeof aggCacheFeatures, AggCacheRow>,
+    ): Array<unknown> => aggColIds.map((id) => row.getValue(id))
+
+    const grouped1 = aggTable.getGroupedRowModel()
+    const sorted1 = aggTable.getSortedRowModel()
+    const groupedNA = grouped1.rows[0]!
+    const groupedEU = grouped1.rows[1]!
+    const groupedEUOps = groupedEU.subRows[1]!
+    const sortedEU = sorted1.rows[0]!
+    const sortedEUOps = sortedEU.subRows[0]!
+    expect(groupedEU.id).toBe('region:EU')
+    expect(sortedEU.id).toBe('region:EU')
+    expect(sortedEU).not.toBe(groupedEU)
+    expect(sortedEUOps.id).toBe('region:EU>dept:Ops')
+    expect(sortedEUOps).not.toBe(groupedEUOps)
+
+    const euVals1 = readAllAggs(groupedEU)
+    const euOpsVals1 = readAllAggs(groupedEUOps)
+    const sortedEuVals1 = readAllAggs(sortedEU)
+    const sortedEuOpsVals1 = readAllAggs(sortedEUOps)
+    // Populate NA hierarchical aggPartialCache without touching NA>Eng's _aggregationValuesCache directly
+    expect(groupedNA.getValue('age')).toBe(27.5)
+    expect(groupedNA.getValue('teamCount')).toBe(3)
+
+    const footerSalary1 = aggTable.getColumn('salary')!.getAggregationValue()
+    const footerAge1 = aggTable.getColumn('age')!.getAggregationValue()
+    const footerTeamMulti1 = aggTable
+      .getColumn('teamMulti')!
+      .getAggregationValue()
+    const footerSalaryMulti1 = aggTable
+      .getColumn('salaryDescMulti')!
+      .getAggregationValue()
+
+    expect(euVals1).toEqual([
+      10000,
+      27.5,
+      160,
+      3,
+      ['T2', 'T0', 'T1'],
+      { unique: ['T2', 'T0', 'T1'], uniqueCount: 3 },
+      { s: 10000, m: 1250 },
+    ])
+    expect(euOpsVals1).toEqual([
+      5800,
+      27.5,
+      160,
+      3,
+      ['T0', 'T1', 'T2'],
+      { unique: ['T0', 'T1', 'T2'], uniqueCount: 3 },
+      { s: 5800, m: 1450 },
+    ])
+    expect(sortedEuVals1).toEqual(euVals1)
+    expect(sortedEuOpsVals1).toEqual(euOpsVals1)
+    expect(footerSalary1).toBe(13600)
+    expect(footerAge1).toBe(27.5)
+    expect(footerTeamMulti1).toEqual({
+      unique: ['T0', 'T1', 'T2'],
+      uniqueCount: 3,
+    })
+    expect(footerSalaryMulti1).toEqual({ s: 13600, m: 850 })
+    expect(leafReads).toBeGreaterThan(0)
+
+    // Reset read counter & pass fresh inline columns (changed headers + fresh inline multi-agg arrays/descriptors)
+    leafReads = 0
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ headerSuffix: ' v2' }),
+    }))
+    expect(aggTable.getGroupedRowModel()).toBe(grouped1)
+    expect(aggTable.getSortedRowModel()).toBe(sorted1)
+    expect(readAllAggs(groupedEU)).toEqual(euVals1)
+    expect(readAllAggs(groupedEUOps)).toEqual(euOpsVals1)
+    expect(readAllAggs(sortedEU)).toEqual(sortedEuVals1)
+    expect(readAllAggs(sortedEUOps)).toEqual(sortedEuOpsVals1)
+    // Unvisited child hits preserved aggPartialCache directly with 0 leaf reads
+    expect(groupedNA.subRows[0]!.getValue('age')).toBe(27.5)
+    expect(groupedNA.subRows[0]!.getValue('teamCount')).toBe(3)
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(13600)
+    expect(aggTable.getColumn('age')!.getAggregationValue()).toBe(27.5)
+    expect(aggTable.getColumn('teamMulti')!.getAggregationValue()).toEqual({
+      unique: ['T0', 'T1', 'T2'],
+      uniqueCount: 3,
+    })
+    expect(aggTable.getColumn('salaryDescMulti')!.getAggregationValue()).toEqual(
+      { s: 13600, m: 850 },
+    )
+    expect(leafReads).toBe(0)
+
+    // Explicit { rows: subset } returns subset value without polluting cached full-table footer value
+    const subsetRows = aggTable.getCoreRowModel().rows.slice(0, 2)
+    expect(
+      aggTable.getColumn('salary')!.getAggregationValue({ rows: subsetRows }),
+    ).toBe(300)
+    leafReads = 0
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(13600)
+    expect(leafReads).toBe(0)
+
+    // 2) All behavioral invalidations recompute cleanly
+    // 2a) Stale held Column ref vs fresh table.getColumn(id) (no cache collision)
+    const staleSalaryCol = aggTable.getColumn('salary')!
+    expect(staleSalaryCol.getAggregationValue()).toBe(13600)
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ salaryAgg: 'max' }),
+    }))
+    const freshMaxSalaryCol = aggTable.getColumn('salary')!
+    expect(freshMaxSalaryCol).not.toBe(staleSalaryCol)
+    expect(freshMaxSalaryCol.getAggregationValue()).toBe(1600)
+    // Stale held Column ref computes with its own 'sum' def under its own cache owner without colliding with table cache
+    expect(staleSalaryCol.getAggregationValue()).toBe(13600)
+    expect(freshMaxSalaryCol.getAggregationValue()).toBe(1600)
+
+    // 2b) Swap accessorKey (salary -> altSalary)
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ salaryKey: 'altSalary' }),
+    }))
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(6800)
+    expect(
+      aggTable
+        .getGroupedRowModel()
+        .rows.find((r) => r.id === 'region:EU')!
+        .getValue('salary'),
+    ).toBe(1800)
+
+    // 2c) Switch to accessorFn and then to a different accessorFn
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ salaryAccessorFn: (r) => r.salary * 2 }),
+    }))
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(27200)
+    expect(
+      aggTable
+        .getGroupedRowModel()
+        .rows.find((r) => r.id === 'region:EU')!
+        .getValue('salary'),
+    ).toBe(20000)
+
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ salaryAccessorFn: (r) => r.salary * 3 }),
+    }))
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(40800)
+    expect(
+      aggTable
+        .getGroupedRowModel()
+        .rows.find((r) => r.id === 'region:EU')!
+        .getValue('salary'),
+    ).toBe(30000)
+
+    // 2c) Swap aggregationFn ('sum' -> 'max', multi-agg array & descriptor mutations)
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({
+        salaryAgg: 'max',
+        teamMultiAgg: ['unique', 'count'],
+        salaryDescS: 'max',
+      }),
+    }))
+    const euAfterAggSwap = aggTable
+      .getGroupedRowModel()
+      .rows.find((r) => r.id === 'region:EU')!
+    expect(euAfterAggSwap.getValue('salary')).toBe(1600)
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(1600)
+    expect(euAfterAggSwap.getValue('teamMulti')).toEqual({
+      unique: ['T2', 'T0', 'T1'],
+      count: 8,
+    })
+    expect(aggTable.getColumn('teamMulti')!.getAggregationValue()).toEqual({
+      unique: ['T0', 'T1', 'T2'],
+      count: 16,
+    })
+    expect(euAfterAggSwap.getValue('salaryDescMulti')).toEqual({
+      s: 1600,
+      m: 1250,
+    })
+    expect(aggTable.getColumn('salaryDescMulti')!.getAggregationValue()).toEqual(
+      { s: 1600, m: 850 },
+    )
+
+    // 2d) Remove column and re-add same id with different accessorKey & aggregationFn
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ omitSalary: true }),
+    }))
+    expect(aggTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBeUndefined()
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols({ salaryKey: 'altSalary', salaryAgg: 'max' }),
+    }))
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(800)
+    expect(
+      aggTable
+        .getGroupedRowModel()
+        .rows.find((r) => r.id === 'region:EU')!
+        .getValue('salary'),
+    ).toBe(400)
+
+    // 2e) Swap data and change columnFilters (updates preGroupedRowModel & footer cache)
+    aggTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeAggCols(),
+    }))
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(13600)
+    aggTable.setColumnFilters([{ id: 'region', value: 'NA' }])
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(3600)
+    expect(aggTable.getGroupedRowModel().rows.length).toBe(1)
+    expect(aggTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(3600)
+    aggTable.setColumnFilters([])
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(13600)
+
+    const bumpedRows = rawAggRows.map((r, i) =>
+      i === 0 ? { ...r, salary: r.salary + 1000 } : r,
+    )
+    aggTable.setOptions((prev) => ({ ...prev, data: bumpedRows }))
+    expect(aggTable.getColumn('salary')!.getAggregationValue()).toBe(14600)
+    expect(
+      aggTable
+        .getGroupedRowModel()
+        .rows.find((r) => r.id === 'region:NA')!
+        .getValue('salary'),
+    ).toBe(4600)
+
+    // 2f) Swap maxAggregationDepth (0 -> 1) on tree dataset with nested subRows
+    const depthTreeData: Array<AggCacheRow> = [
+      {
+        id: 'p0',
+        region: 'NA',
+        dept: 'Eng',
+        status: 'Active',
+        team: 'T0',
+        salary: 100,
+        altSalary: 0,
+        age: 30,
+        score: 10,
+        subRows: [
+          {
+            id: 'p0-c0',
+            region: 'NA',
+            dept: 'Eng',
+            status: 'Active',
+            team: 'T0',
+            salary: 10,
+            altSalary: 0,
+            age: 20,
+            score: 1,
+          },
+          {
+            id: 'p0-c1',
+            region: 'NA',
+            dept: 'Eng',
+            status: 'Active',
+            team: 'T0',
+            salary: 20,
+            altSalary: 0,
+            age: 22,
+            score: 2,
+          },
+        ],
+      },
+      {
+        id: 'p1',
+        region: 'NA',
+        dept: 'Eng',
+        status: 'Active',
+        team: 'T1',
+        salary: 200,
+        altSalary: 0,
+        age: 40,
+        score: 20,
+        subRows: [
+          {
+            id: 'p1-c0',
+            region: 'NA',
+            dept: 'Eng',
+            status: 'Active',
+            team: 'T1',
+            salary: 30,
+            altSalary: 0,
+            age: 24,
+            score: 3,
+          },
+          {
+            id: 'p1-c1',
+            region: 'NA',
+            dept: 'Eng',
+            status: 'Active',
+            team: 'T1',
+            salary: 40,
+            altSalary: 0,
+            age: 26,
+            score: 4,
+          },
+        ],
+      },
+    ]
+    const makeDepthCols = (
+      maxAggregationDepth: number,
+    ): Array<ColumnDef<typeof aggCacheFeatures, AggCacheRow, unknown>> => [
+      { id: 'region', accessorKey: 'region' },
+      {
+        id: 'salary',
+        accessorKey: 'salary',
+        aggregationFn: 'sum',
+        maxAggregationDepth,
+      },
+    ]
+    const depthTable = constructTable({
+      features: aggCacheFeatures,
+      data: depthTreeData,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      columns: makeDepthCols(0),
+      initialState: { grouping: ['region'] },
+    })
+    expect(depthTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(
+      300,
+    )
+    expect(depthTable.getColumn('salary')!.getAggregationValue()).toBe(300)
+    depthTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeDepthCols(1),
+    }))
+    expect(depthTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(
+      100,
+    )
+    expect(depthTable.getColumn('salary')!.getAggregationValue()).toBe(100)
+
+    // 2g) Swap defaultColumn (aggregationFn) & swap custom aggregationFns registry
+    const defColTable = constructTable({
+      features: aggCacheFeatures,
+      data: rawAggRows.slice(0, 4),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'salary', accessorKey: 'salary' },
+      ],
+      defaultColumn: { aggregationFn: 'sum' },
+      initialState: { grouping: ['region'] },
+    })
+    expect(defColTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(
+      1000,
+    )
+    expect(defColTable.getColumn('salary')!.getAggregationValue()).toBe(1000)
+    defColTable.setOptions((prev) => ({
+      ...prev,
+      defaultColumn: { aggregationFn: 'max' },
+    }))
+    expect(defColTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(
+      400,
+    )
+    expect(defColTable.getColumn('salary')!.getAggregationValue()).toBe(400)
+
+    const customRegFeatures = testFeatures({
+      aggregationFns: {
+        customAgg: {
+          aggregate: ({ rows, getValue }) =>
+            rows.reduce((acc, r) => acc + Number(getValue(r)), 0),
+        },
+      },
+      columnGroupingFeature,
+      groupedRowModel: createGroupedRowModel(),
+      rowAggregationFeature,
+    })
+    const regTable = constructTable({
+      features: customRegFeatures,
+      data: rawAggRows.slice(0, 4),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'salary', accessorKey: 'salary', aggregationFn: 'customAgg' },
+      ],
+      initialState: { grouping: ['region'] },
+    })
+    expect(regTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(1000)
+    expect(regTable.getColumn('salary')!.getAggregationValue()).toBe(1000)
+    regTable._rowModelFns.aggregationFns = {
+      customAgg: {
+        aggregate: ({ rows, getValue }) =>
+          rows.reduce((acc, r) => Math.max(acc, Number(getValue(r))), 0),
+      },
+    }
+    expect(regTable.getGroupedRowModel().rows[0]!.getValue('salary')).toBe(400)
+    expect(regTable.getColumn('salary')!.getAggregationValue()).toBe(400)
+
+    // 3) Strict non-plain / _valuesCache, custom row.getValue, and custom table.getColumn invalidation
+    // 3a) Seeded coreRow0._valuesCache invalidates cleanly on harmless inline columns update
+    const vcRows: Array<AggCacheRow> = [
+      {
+        id: 'vc-0',
+        region: 'NA',
+        dept: 'Eng',
+        status: 'Active',
+        team: 'T0',
+        salary: 100,
+        altSalary: 500,
+        age: 20,
+        score: 10,
+      },
+      {
+        id: 'vc-1',
+        region: 'NA',
+        dept: 'Eng',
+        status: 'Active',
+        team: 'T1',
+        salary: 200,
+        altSalary: 600,
+        age: 30,
+        score: 20,
+      },
+      {
+        id: 'vc-2',
+        region: 'NA',
+        dept: 'Ops',
+        status: 'Active',
+        team: 'T2',
+        salary: 300,
+        altSalary: 700,
+        age: 40,
+        score: 30,
+      },
+      {
+        id: 'vc-3',
+        region: 'EU',
+        dept: 'Eng',
+        status: 'Active',
+        team: 'T0',
+        salary: 400,
+        altSalary: 800,
+        age: 50,
+        score: 40,
+      },
+    ]
+    const makeVcCols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, AggCacheRow, unknown>> => [
+      { id: 'region', header, accessorKey: 'region' },
+      { id: 'dept', header, accessorKey: 'dept' },
+      {
+        id: 'salary',
+        header,
+        accessorKey: 'salary',
+        aggregationFn: 'sum',
+      },
+      {
+        id: 'age',
+        header,
+        accessorKey: 'age',
+        aggregationFn: 'mean',
+      },
+    ]
+    const vcTable = constructTable({
+      features: aggCacheFeatures,
+      data: vcRows,
+      getRowId: (row) => row.id,
+      columns: makeVcCols('v1'),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const vcCoreRow0 = vcTable.getCoreRowModel().rows[0]!
+    // Establish columnsVersion = 1 on coreRow0 before seeding _valuesCache
+    void vcCoreRow0.getValue('salary')
+    vcCoreRow0._valuesCache.salary = 999999
+    vcCoreRow0._valuesCache.age = 900
+
+    const vcGrouped1 = vcTable.getGroupedRowModel()
+    const vcNA = vcGrouped1.rows[0]!
+    const vcNAEng = vcNA.subRows[0]!
+    expect(vcNA.getValue('salary')).toBe(1000499)
+    expect(vcNAEng.getValue('salary')).toBe(1000199)
+    expect(vcTable.getColumn('salary')!.getAggregationValue()).toBe(1000899)
+    expect(vcNA.getValue('age')).toBe((900 + 30 + 40) / 3)
+    expect(vcTable.getColumn('age')!.getAggregationValue()).toBe(255)
+
+    // Header-only inline columns update bumps columnsVersion -> invalidates _valuesCache & strict agg caches
+    vcTable.setOptions((prev) => ({ ...prev, columns: makeVcCols('v2') }))
+    expect(vcNA.getValue('salary')).toBe(600)
+    expect(vcNAEng.getValue('salary')).toBe(300)
+    expect(vcTable.getColumn('salary')!.getAggregationValue()).toBe(1000)
+    expect(vcNA.getValue('age')).toBe(30)
+    expect(vcTable.getColumn('age')!.getAggregationValue()).toBe(35)
+
+    // 3b) Custom row.getValue override invalidates cleanly on inline columns update
+    const customRowValTable = constructTable({
+      features: aggCacheFeatures,
+      data: vcRows.slice(0, 3),
+      getRowId: (row) => row.id,
+      columns: makeVcCols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    let rowMult = 10
+    const customValRow0 = customRowValTable.getCoreRowModel().rows[0]!
+    const origRowGetVal = customValRow0.getValue
+    customValRow0.getValue = (<TValue>(colId: string) =>
+      (colId === 'salary'
+        ? customValRow0.original.salary * rowMult
+        : origRowGetVal.call(customValRow0, colId)) as TValue)
+    const crvGroup = customRowValTable.getGroupedRowModel().rows[0]!
+    expect(crvGroup.getValue('salary')).toBe(1500)
+    expect(customRowValTable.getColumn('salary')!.getAggregationValue()).toBe(
+      1500,
+    )
+    rowMult = 100
+    customRowValTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeVcCols('v2'),
+    }))
+    expect(crvGroup.getValue('salary')).toBe(10500)
+    expect(customRowValTable.getColumn('salary')!.getAggregationValue()).toBe(
+      10500,
+    )
+
+    // 3c) Custom table.getColumn override does not leak stale grouped or footer cache
+    const makeCustomColCols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, AggCacheRow, unknown>> => [
+      { id: 'region', header, accessorKey: 'region' },
+      { id: 'salary', header, accessorKey: 'salary', aggregationFn: 'sum' },
+      {
+        id: 'altSalary',
+        header,
+        accessorKey: 'altSalary',
+        aggregationFn: 'sum',
+      },
+    ]
+    const customColTable = constructTable({
+      features: aggCacheFeatures,
+      data: vcRows.slice(0, 2),
+      getRowId: (row) => row.id,
+      columns: makeCustomColCols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    let redirectSalaryToAlt = false
+    const origGetCol = customColTable.getColumn
+    customColTable.getColumn = (colId) =>
+      origGetCol.call(
+        customColTable,
+        colId === 'salary' && redirectSalaryToAlt ? 'altSalary' : colId,
+      )
+    const customColGroup = customColTable.getGroupedRowModel().rows[0]!
+    expect(customColGroup.getValue('salary')).toBe(300)
+    expect(customColTable.getColumn('salary')!.getAggregationValue()).toBe(300)
+
+    redirectSalaryToAlt = true
+    expect(customColGroup.getValue('salary')).toBe(1100)
+    expect(customColTable.getColumn('salary')!.getAggregationValue()).toBe(1100)
+
+    redirectSalaryToAlt = false
+    customColTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeCustomColCols('v2'),
+    }))
+    expect(customColGroup.getValue('salary')).toBe(300)
+    expect(customColTable.getColumn('salary')!.getAggregationValue()).toBe(300)
+
+    // 4) [BLOCKER-B1]: Grouping column non-plain invalidation across inline columns updates & custom table.getColumn
+    interface B1Row {
+      id: string
+      region: string
+      dept: string
+    }
+    const b1Data: Array<B1Row> = [
+      { id: '0', region: 'NA', dept: 'Eng' },
+      { id: '1', region: 'NA', dept: 'Ops' },
+    ]
+    const makeB1Cols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, B1Row, unknown>> => [
+      { id: 'region', header, accessorKey: 'region' },
+      { id: 'dept', header, accessorKey: 'dept' },
+    ]
+
+    // 4a) Grouping column _valuesCache override on coreRow0 invalidates on v1 -> v2 header-only inline columns update
+    const b1aTable = constructTable({
+      features: aggCacheFeatures,
+      data: b1Data,
+      getRowId: (row) => row.id,
+      columns: makeB1Cols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    const b1aCore0 = b1aTable.getCoreRowModel().rows[0]!
+    void b1aCore0.getValue('region')
+    b1aCore0._valuesCache.region = 'MARS'
+    const b1aGrouped1 = b1aTable.getGroupedRowModel()
+    expect(b1aGrouped1.rows.map((r) => r.id)).toEqual([
+      'region:MARS',
+      'region:NA',
+    ])
+    b1aTable.setOptions((prev) => ({ ...prev, columns: makeB1Cols('v2') }))
+    const b1aGrouped2 = b1aTable.getGroupedRowModel()
+    expect(b1aGrouped2).not.toBe(b1aGrouped1)
+    expect(b1aGrouped2.rows.map((r) => r.id)).toEqual(['region:NA'])
+    expect(b1aGrouped2.rows[0]!.subRows.length).toBe(2)
+
+    // 4b) Grouping column with getGroupingValue + pre-written coreRow0._groupingValuesCache.region = 'MARS'
+    const stableRegionGrouping = (row: B1Row) => row.region
+    const makeB1bCols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, B1Row, unknown>> => [
+      {
+        id: 'region',
+        header,
+        accessorKey: 'region',
+        getGroupingValue: stableRegionGrouping,
+      },
+      { id: 'dept', header, accessorKey: 'dept' },
+    ]
+    const b1bTable = constructTable({
+      features: aggCacheFeatures,
+      data: b1Data,
+      getRowId: (row) => row.id,
+      columns: makeB1bCols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    const b1bCore0 = b1bTable.getCoreRowModel().rows[0]!
+    void b1bCore0.getGroupingValue('region')
+    b1bCore0._groupingValuesCache.region = 'MARS'
+    const b1bGrouped1 = b1bTable.getGroupedRowModel()
+    expect(b1bGrouped1.rows.map((r) => r.id)).toEqual([
+      'region:MARS',
+      'region:NA',
+    ])
+    b1bTable.setOptions((prev) => ({ ...prev, columns: makeB1bCols('v2') }))
+    const b1bGrouped2 = b1bTable.getGroupedRowModel()
+    expect(b1bGrouped2).not.toBe(b1bGrouped1)
+    expect(b1bGrouped2.rows.map((r) => r.id)).toEqual(['region:NA'])
+    expect(b1bGrouped2.rows[0]!.subRows.length).toBe(2)
+
+    // 4c) Grouping column custom coreRow0.getValue (v1 -> 'MARS', v2 -> 'NA')
+    const b1cTable = constructTable({
+      features: aggCacheFeatures,
+      data: b1Data,
+      getRowId: (row) => row.id,
+      columns: makeB1Cols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    let b1cRegionVal = 'MARS'
+    const b1cCore0 = b1cTable.getCoreRowModel().rows[0]!
+    const origB1cGetVal = b1cCore0.getValue
+    b1cCore0.getValue = (<TValue>(colId: string) =>
+      (colId === 'region'
+        ? b1cRegionVal
+        : origB1cGetVal.call(b1cCore0, colId)) as TValue)
+    const b1cGrouped1 = b1cTable.getGroupedRowModel()
+    expect(b1cGrouped1.rows.map((r) => r.id)).toEqual([
+      'region:MARS',
+      'region:NA',
+    ])
+    b1cRegionVal = 'NA'
+    b1cTable.setOptions((prev) => ({ ...prev, columns: makeB1Cols('v2') }))
+    const b1cGrouped2 = b1cTable.getGroupedRowModel()
+    expect(b1cGrouped2).not.toBe(b1cGrouped1)
+    expect(b1cGrouped2.rows.map((r) => r.id)).toEqual(['region:NA'])
+    expect(b1cGrouped2.rows[0]!.subRows.length).toBe(2)
+
+    // 4d) Custom table.getColumn dynamically redirecting grouping column 'region' -> 'dept'
+    const b1dTable = constructTable({
+      features: aggCacheFeatures,
+      data: b1Data,
+      getRowId: (row) => row.id,
+      columns: makeB1Cols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    let redirectRegionToDept = false
+    const origB1dGetCol = b1dTable.getColumn
+    b1dTable.getColumn = (colId) =>
+      origB1dGetCol.call(
+        b1dTable,
+        colId === 'region' && redirectRegionToDept ? 'dept' : colId,
+      )
+    const b1dGrouped1 = b1dTable.getGroupedRowModel()
+    expect(b1dGrouped1.rows.map((r) => r.id)).toEqual(['region:NA'])
+    // Stable ref when redirect target has not changed
+    expect(b1dTable.getGroupedRowModel()).toBe(b1dGrouped1)
+
+    // Flipping redirect WITHOUT updating columns must invalidate immediately & group by 'dept'
+    redirectRegionToDept = true
+    const b1dGrouped2 = b1dTable.getGroupedRowModel()
+    expect(b1dGrouped2).not.toBe(b1dGrouped1)
+    expect(b1dGrouped2.rows.map((r) => r.id)).toEqual([
+      'region:Eng',
+      'region:Ops',
+    ])
+    expect(b1dTable.getGroupedRowModel()).toBe(b1dGrouped2)
+
+    // Flipping back with inline columns update must also invalidate cleanly
+    redirectRegionToDept = false
+    b1dTable.setOptions((prev) => ({ ...prev, columns: makeB1Cols('v2') }))
+    const b1dGrouped3 = b1dTable.getGroupedRowModel()
+    expect(b1dGrouped3).not.toBe(b1dGrouped2)
+    expect(b1dGrouped3.rows.map((r) => r.id)).toEqual(['region:NA'])
+
+    // 5) [BLOCKER-B2]: Default/explicit 'auto' aggregationFn + coreRow0 non-plain invalidation
+    interface AutoAggRow {
+      id: string
+      region: string
+      val: number
+    }
+    // 5a) Unfiltered single row, default aggregationFn (undefined -> 'auto')
+    const makeB2aCols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, AutoAggRow, unknown>> => [
+      { id: 'region', header, accessorKey: 'region' },
+      { id: 'val', header, accessorKey: 'val' },
+    ]
+    const b2aTable = constructTable({
+      features: aggCacheFeatures,
+      data: [{ id: '0', region: 'NA', val: 100 }],
+      getRowId: (row) => row.id,
+      columns: makeB2aCols('v1'),
+      initialState: { grouping: ['region'] },
+    })
+    const b2aCore0 = b2aTable.getCoreRowModel().rows[0]!
+    void b2aCore0.getValue('val')
+    b2aCore0._valuesCache.val = 'oops'
+    const b2aGroupNA = b2aTable.getGroupedRowModel().rows[0]!
+    expect(b2aGroupNA.getValue('val')).toBeUndefined()
+    expect(b2aTable.getColumn('val')!.getAggregationValue()).toBeUndefined()
+
+    b2aTable.setOptions((prev) => ({ ...prev, columns: makeB2aCols('v2') }))
+    expect(b2aGroupNA.getValue('val')).toBe(100)
+    expect(b2aTable.getColumn('val')!.getAggregationValue()).toBe(100)
+
+    // 5b) coreRow0 filtered out by columnFilters + explicit 'auto' & descriptor [{ id: 'a', aggregationFn: 'auto' }]
+    const makeB2bCols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, AutoAggRow, unknown>> => [
+      {
+        id: 'region',
+        header,
+        accessorKey: 'region',
+        filterFn: 'equalsString',
+      },
+      { id: 'val', header, accessorKey: 'val', aggregationFn: 'auto' },
+      {
+        id: 'valDesc',
+        header,
+        accessorKey: 'val',
+        aggregationFn: [{ id: 'a', aggregationFn: 'auto' }],
+      },
+    ]
+    const b2bTable = constructTable({
+      features: aggCacheFeatures,
+      data: [
+        { id: '0', region: 'EU', val: 100 },
+        { id: '1', region: 'NA', val: 200 },
+      ],
+      getRowId: (row) => row.id,
+      columns: makeB2bCols('v1'),
+      initialState: {
+        grouping: ['region'],
+        columnFilters: [{ id: 'region', value: 'NA' }],
+      },
+    })
+    const b2bCore0 = b2bTable.getCoreRowModel().rows[0]!
+    void b2bCore0.getValue('val')
+    b2bCore0._valuesCache.val = new Date('2025-01-01')
+    b2bCore0._valuesCache.valDesc = new Date('2025-01-01')
+    const b2bGroupNA = b2bTable.getGroupedRowModel().rows[0]!
+    expect(b2bGroupNA.id).toBe('region:NA')
+    expect(b2bGroupNA.getValue('val')).toEqual([200, 200])
+    expect(b2bTable.getColumn('val')!.getAggregationValue()).toEqual([200, 200])
+    expect(b2bGroupNA.getValue('valDesc')).toEqual({ a: [200, 200] })
+    expect(b2bTable.getColumn('valDesc')!.getAggregationValue()).toEqual({
+      a: [200, 200],
+    })
+
+    b2bTable.setOptions((prev) => ({ ...prev, columns: makeB2bCols('v2') }))
+    expect(b2bGroupNA.getValue('val')).toBe(200)
+    expect(b2bTable.getColumn('val')!.getAggregationValue()).toBe(200)
+    expect(b2bGroupNA.getValue('valDesc')).toEqual({ a: 200 })
+    expect(b2bTable.getColumn('valDesc')!.getAggregationValue()).toEqual({
+      a: 200,
+    })
+
+    // 6) [BLOCKER-B3]: Custom table.getColumn dynamic switching in 2-level grouping with mean / unique / uniqueCount
+    interface B3Row {
+      id: string
+      region: string
+      dept: string
+      salary: number
+      altSalary: number
+      team: string
+      altTeam: string
+    }
+    const b3Data: Array<B3Row> = [
+      {
+        id: '0',
+        region: 'NA',
+        dept: 'Eng',
+        salary: 100,
+        altSalary: 1000,
+        team: 'A',
+        altTeam: 'X',
+      },
+      {
+        id: '1',
+        region: 'NA',
+        dept: 'Eng',
+        salary: 300,
+        altSalary: 3000,
+        team: 'A',
+        altTeam: 'Y',
+      },
+      {
+        id: '2',
+        region: 'NA',
+        dept: 'Ops',
+        salary: 500,
+        altSalary: 5000,
+        team: 'B',
+        altTeam: 'Y',
+      },
+      {
+        id: '3',
+        region: 'NA',
+        dept: 'Ops',
+        salary: 700,
+        altSalary: 7000,
+        team: 'B',
+        altTeam: 'Z',
+      },
+    ]
+    const makeB3Cols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, B3Row, unknown>> => [
+      { id: 'region', header, accessorKey: 'region' },
+      { id: 'dept', header, accessorKey: 'dept' },
+      {
+        id: 'salaryMean',
+        header,
+        accessorKey: 'salary',
+        aggregationFn: 'mean',
+      },
+      {
+        id: 'altSalaryMean',
+        header,
+        accessorKey: 'altSalary',
+        aggregationFn: 'mean',
+      },
+      {
+        id: 'teamUnique',
+        header,
+        accessorKey: 'team',
+        aggregationFn: 'unique',
+      },
+      {
+        id: 'altTeamUnique',
+        header,
+        accessorKey: 'altTeam',
+        aggregationFn: 'unique',
+      },
+      {
+        id: 'teamCount',
+        header,
+        accessorKey: 'team',
+        aggregationFn: 'uniqueCount',
+      },
+      {
+        id: 'altTeamCount',
+        header,
+        accessorKey: 'altTeam',
+        aggregationFn: 'uniqueCount',
+      },
+    ]
+    const b3Table = constructTable({
+      features: aggCacheFeatures,
+      data: b3Data,
+      getRowId: (row) => row.id,
+      columns: makeB3Cols('v1'),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    let b3UseAlt = false
+    const origB3GetCol = b3Table.getColumn
+    b3Table.getColumn = (colId) => {
+      const target =
+        b3UseAlt && colId === 'salaryMean'
+          ? 'altSalaryMean'
+          : b3UseAlt && colId === 'teamUnique'
+            ? 'altTeamUnique'
+            : b3UseAlt && colId === 'teamCount'
+              ? 'altTeamCount'
+              : colId
+      return origB3GetCol.call(b3Table, target)
+    }
+    const assertB3State = (alt: boolean) => {
+      const gNA = b3Table.getGroupedRowModel().rows[0]!
+      const gEng = gNA.subRows[0]!
+      const gOps = gNA.subRows[1]!
+      expect(gEng.getValue('salaryMean')).toBe(alt ? 2000 : 200)
+      expect(gOps.getValue('salaryMean')).toBe(alt ? 6000 : 600)
+      expect(gNA.getValue('salaryMean')).toBe(alt ? 4000 : 400)
+      expect(b3Table.getColumn('salaryMean')!.getAggregationValue()).toBe(
+        alt ? 4000 : 400,
+      )
+      expect(gEng.getValue('teamUnique')).toEqual(alt ? ['X', 'Y'] : ['A'])
+      expect(gOps.getValue('teamUnique')).toEqual(alt ? ['Y', 'Z'] : ['B'])
+      expect(gNA.getValue('teamUnique')).toEqual(
+        alt ? ['X', 'Y', 'Z'] : ['A', 'B'],
+      )
+      expect(b3Table.getColumn('teamUnique')!.getAggregationValue()).toEqual(
+        alt ? ['X', 'Y', 'Z'] : ['A', 'B'],
+      )
+      expect(gEng.getValue('teamCount')).toBe(alt ? 2 : 1)
+      expect(gOps.getValue('teamCount')).toBe(alt ? 2 : 1)
+      expect(gNA.getValue('teamCount')).toBe(alt ? 3 : 2)
+      expect(b3Table.getColumn('teamCount')!.getAggregationValue()).toBe(
+        alt ? 3 : 2,
+      )
+    }
+
+    assertB3State(false)
+    b3UseAlt = true
+    assertB3State(true)
+    b3Table.setOptions((prev) => ({ ...prev, columns: makeB3Cols('v2') }))
+    assertB3State(true)
+    b3UseAlt = false
+    assertB3State(false)
+    b3UseAlt = true
+    b3Table.setOptions((prev) => ({ ...prev, columns: makeB3Cols('v3') }))
+    assertB3State(true)
+
+    // 7) [MAJOR-B4] child subGroup.getValue override + [MAJOR-A1] display column getCanGlobalFilter short-circuit
+    interface B4Row {
+      id: string
+      region: string
+      dept: string
+      age: number
+      team: string
+    }
+    const b4Data: Array<B4Row> = [
+      { id: '0', region: 'NA', dept: 'Eng', age: 10, team: 'A' },
+      { id: '1', region: 'NA', dept: 'Eng', age: 30, team: 'A' },
+      { id: '2', region: 'NA', dept: 'Ops', age: 50, team: 'B' },
+      { id: '3', region: 'NA', dept: 'Ops', age: 70, team: 'B' },
+    ]
+    const makeB4Cols = (
+      header: string,
+    ): Array<ColumnDef<typeof aggCacheFeatures, B4Row, unknown>> => [
+      { id: 'region', header, accessorKey: 'region' },
+      { id: 'dept', header, accessorKey: 'dept' },
+      { id: 'age', header, accessorKey: 'age', aggregationFn: 'mean' },
+      { id: 'team', header, accessorKey: 'team', aggregationFn: 'uniqueCount' },
+    ]
+    const b4Table = constructTable({
+      features: aggCacheFeatures,
+      data: b4Data,
+      getRowId: (row) => row.id,
+      columns: makeB4Cols('v1'),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const b4NA = b4Table.getGroupedRowModel().rows[0]!
+    const b4Eng = b4NA.subRows[0]!
+    let subOverrideCalls = 0
+    const origB4SubGetVal = b4Eng.getValue
+    b4Eng.getValue = (<TValue>(colId: string) => {
+      if (colId === 'age' || colId === 'team') subOverrideCalls++
+      return origB4SubGetVal.call(b4Eng, colId) as TValue
+    })
+    expect(b4NA.getValue('age')).toBe(40)
+    expect(b4NA.getValue('team')).toBe(2)
+    expect(subOverrideCalls).toBe(2)
+
+    // Parent MUST NOT have been marked plain; header-only inline columns update must recompute fresh values
+    b4Data[0]!.age = 170
+    b4Data[0]!.team = 'C'
+    b4Table.setOptions((prev) => ({ ...prev, columns: makeB4Cols('v2') }))
+    expect(b4NA.getValue('age')).toBe(80)
+    expect(b4NA.getValue('team')).toBe(3)
+    expect(subOverrideCalls).toBe(4)
+
+    // [MAJOR-A1]: Display column (no accessorKey/accessorFn) MUST short-circuit before options.getColumnCanGlobalFilter
+    const a1Features = testFeatures({
+      columnFilteringFeature,
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      globalFilteringFeature,
+    })
+    let canGlobalFilterCalls = 0
+    const a1Table = constructTable({
+      features: a1Features,
+      data: [{ name: 'Alice' }],
+      columns: [
+        { id: 'actions', header: 'Actions' },
+        { id: 'name', accessorKey: 'name' },
+      ],
+      getColumnCanGlobalFilter: (col) => {
+        canGlobalFilterCalls++
+        return col.id === 'name'
+      },
+    })
+    expect(a1Table.getColumn('actions')!.getCanGlobalFilter()).toBe(false)
+    expect(canGlobalFilterCalls).toBe(0)
+    expect(a1Table.getColumn('name')!.getCanGlobalFilter()).toBe(true)
+    expect(canGlobalFilterCalls).toBe(1)
+  })
 })
