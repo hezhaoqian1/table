@@ -47,8 +47,7 @@ interface GroupTrieNode<
   TData extends RowData,
 > {
   readonly rows: Array<Row<TFeatures, TData>>
-  c?: Map<string, GroupTrieNode<TFeatures, TData>>
-  g: number
+  c: Map<string, GroupTrieNode<TFeatures, TData>> | number
 }
 
 type GroupedRowInternal<
@@ -146,10 +145,10 @@ export function createGroupedRowModel<
         const protoGetValue = getRowProtoGetValue(table)
 
         // Single-pass N-level Trie grouping preserving exact JS Map insertion order
+        const rootMap = new Map<string, GroupTrieNode<TFeatures, TData>>()
         const root: GroupTrieNode<TFeatures, TData> = {
           rows: [],
-          c: new Map(),
-          g: -1,
+          c: rootMap,
         }
         const sourceRows = rowModel.rows
         const sourceLen = sourceRows.length
@@ -158,31 +157,29 @@ export function createGroupedRowModel<
         let dgiCount = 0
 
         let cur = root
-        let rowIdx = 0
         const step = (
           rawVal: unknown,
           row: Row<TFeatures, TData>,
           hasChild: boolean,
+          idx: number,
         ) => {
           const key = typeof rawVal === 'string' ? rawVal : String(rawVal)
-          const map = cur.c!
+          const map = cur.c as Map<string, GroupTrieNode<TFeatures, TData>>
           let node = map.get(key)
           if (!node) {
-            map.set(
-              key,
-              (node = {
-                rows: [row],
-                c: hasChild ? new Map() : undefined,
-                g: -1,
-              }),
-            )
+            let c: Map<string, GroupTrieNode<TFeatures, TData>> | number =
+              hasChild ? new Map() : -1
+            if (!hasChild && rowDgi) {
+              if (!isFlatInput || dgiCount >= 4096) rowDgi = undefined
+              else rowDgi[idx] = c = dgiCount++
+            }
+            map.set(key, (node = { rows: [row], c }))
           } else {
             node.rows.push(row)
-          }
-          if (!hasChild && rowDgi) {
-            if (!isFlatInput || (node.g < 0 && dgiCount >= 4096))
-              rowDgi = undefined
-            else rowDgi[rowIdx] = node.g < 0 ? (node.g = dgiCount++) : node.g
+            if (!hasChild && rowDgi) {
+              if (!isFlatInput) rowDgi = undefined
+              else rowDgi[idx] = node.c as number
+            }
           }
           cur = node
         }
@@ -201,19 +198,19 @@ export function createGroupedRowModel<
           ) === 1
         nonPlainCv = allPlain ? 0 : columnsVersion
         if (depthCount <= 3 && allPlain) {
-          for (rowIdx = 0; rowIdx < sourceLen; rowIdx++) {
-            const row = sourceRows[rowIdx]!
+          for (let i = 0; i < sourceLen; i++) {
+            const row = sourceRows[i]!
             if (row.subRows.length) isFlatInput = false
             const orig = row.original as
               Record<string, unknown> | null | undefined
             cur = root
-            step(orig?.[pk0!], row, depthCount > 1)
-            if (depthCount > 1) step(orig?.[pk1!], row, depthCount > 2)
-            if (depthCount > 2) step(orig?.[pk2!], row, false)
+            step(orig?.[pk0!], row, depthCount > 1, i)
+            if (depthCount > 1) step(orig?.[pk1!], row, depthCount > 2, i)
+            if (depthCount > 2) step(orig?.[pk2!], row, false, i)
           }
         } else {
-          for (rowIdx = 0; rowIdx < sourceLen; rowIdx++) {
-            const row = sourceRows[rowIdx]!
+          for (let i = 0; i < sourceLen; i++) {
+            const row = sourceRows[i]!
             if (row.subRows.length) isFlatInput = false
             cur = root
             for (let d = 0; d < depthCount; d++) {
@@ -236,6 +233,7 @@ export function createGroupedRowModel<
                     ),
                 row,
                 d + 1 < depthCount,
+                i,
               )
             }
           }
@@ -559,9 +557,13 @@ export function createGroupedRowModel<
 
             if (isDeepestGroup) {
               setGroupedRowRawRows(row, groupedRows)
-              if (deepestGroups) deepestGroups[node.g] = row
+              if (deepestGroups) deepestGroups[node.c as number] = row
             } else {
-              row.subRows = buildGroupRows(node.c!, depth + 1, id)
+              row.subRows = buildGroupRows(
+                node.c as Map<string, GroupTrieNode<TFeatures, TData>>,
+                depth + 1,
+                id,
+              )
               setGroupedRowClonedResolver(row, () =>
                 resolveClonedRows(row, groupedRows),
               )
@@ -576,14 +578,14 @@ export function createGroupedRowModel<
         }
 
         const out = {
-          rows: buildGroupRows(root.c!, 0),
+          rows: buildGroupRows(rootMap, 0),
         } as RowModel<TFeatures, TData>
         if (deepestGroups) {
           linearPlan = [
             sourceRows,
             rowDgi!,
             deepestGroups,
-            root.c!.size,
+            rootMap.size,
             new Set(),
           ]
         }
