@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createAtom } from '@tanstack/store'
 import {
   aggregationFns,
@@ -34,7 +34,7 @@ import { cellSelectionFeature } from '../../src/spreadsheet'
 import { getRowModelRevision } from '../../src/core/internalCache'
 import { aggregateColumnValue } from '../../src/static-functions'
 import { testFeatures } from '../fixtures/features'
-import type { ColumnDef } from '../../src'
+import type { ColumnDef, RowModel } from '../../src'
 
 function isLazyProtoProp(obj: object, key: string): boolean {
   if (Object.hasOwn(obj, key)) return false
@@ -5242,5 +5242,1422 @@ describe('red-team audit regressions', () => {
     expect(bigCustom.getSelectedRowModel().rows).toHaveLength(bigN - 4492)
     bigCustom.toggleAllRowsSelected(false)
     expect(bigCustom.getIsSomeRowsSelected()).toBe(false)
+  })
+
+  it('54. column-faceting preserves inline-columns stability, fused multi-column parity, special-value/high-card safety, and _valuesCache/custom overrides', () => {
+    const facetFeatures = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      globalFilteringFeature,
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      facetedRowModel: createFacetedRowModel(),
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+
+    // 54a & 54b: >= 1024-row table — inline columns stability, invalidation on behavioral change,
+    // fused multi-column pass on filter & live data swap, and Clear Filters core cache hit
+    const makeFacetCols = (
+      opts: {
+        headerSuffix?: string
+        scoreKey?: 'score' | 'altScore'
+        filterFn?: 'equalsString' | 'includesString'
+        enableGlobalOnTag?: boolean
+      } = {},
+    ): Array<
+      ColumnDef<
+        typeof facetFeatures,
+        AuditRow & { altScore: number },
+        unknown
+      >
+    > => [
+      {
+        id: 'groupA',
+        accessorKey: 'groupA',
+        header: `GA${opts.headerSuffix ?? ''}`,
+        filterFn: opts.filterFn ?? 'equalsString',
+      },
+      {
+        id: 'groupB',
+        accessorKey: 'groupB',
+        header: `GB${opts.headerSuffix ?? ''}`,
+        filterFn: 'equalsString',
+      },
+      {
+        id: 'tag',
+        accessorKey: 'tag',
+        header: `Tag${opts.headerSuffix ?? ''}`,
+        filterFn: opts.filterFn ?? 'equalsString',
+        enableGlobalFilter: opts.enableGlobalOnTag ?? true,
+      },
+      {
+        id: 'score',
+        accessorKey: opts.scoreKey ?? 'score',
+        header: `Score${opts.headerSuffix ?? ''}`,
+        filterFn: 'inNumberRange',
+      },
+      {
+        id: 'altScore',
+        accessorKey: 'altScore',
+        header: `Alt${opts.headerSuffix ?? ''}`,
+        filterFn: 'inNumberRange',
+      },
+    ]
+
+    const rows2k = makeAuditRows(2048).map((r, i) => ({
+      ...r,
+      altScore: (i % 100) + 1,
+    }))
+    const table = constructTable({
+      features: facetFeatures,
+      data: rows2k,
+      columns: makeFacetCols(),
+    })
+    const core = table.getCoreRowModel()
+    const isLazy = (obj: object, prop: string) =>
+      typeof Object.getOwnPropertyDescriptor(obj, prop)?.get === 'function'
+
+    const uGA0 = table.getColumn('groupA')!.getFacetedUniqueValues()
+    const uGB0 = table.getColumn('groupB')!.getFacetedUniqueValues()
+    const uTag0 = table.getColumn('tag')!.getFacetedUniqueValues()
+    const mmScore0 = table.getColumn('score')!.getFacetedMinMaxValues()
+    const mmAlt0 = table.getColumn('altScore')!.getFacetedMinMaxValues()
+    const globU0 = table.getGlobalFacetedUniqueValues()
+    const globMM0 = table.getGlobalFacetedMinMaxValues()
+
+    expect(uGA0).toEqual(
+      new Map([
+        ['X', 1024],
+        ['Y', 1024],
+      ]),
+    )
+    expect(uGB0.get('P')).toBe(683)
+    expect(uGB0.get('Q')).toBe(1365)
+    expect(uTag0.size).toBe(4)
+    expect(mmScore0).toEqual([10, 20480])
+    expect(mmAlt0).toEqual([1, 100])
+    expect(globMM0).toEqual([1, 20480])
+    expect(globU0.has(20480)).toBe(true)
+    expect(isLazy(core, 'flatRows')).toBe(true)
+
+    // Inline columns re-render (non-behavioral header change only) MUST reuse exact refs
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ headerSuffix: '-v2' }),
+    }))
+    expect(table.getColumn('groupA')!.getFacetedUniqueValues()).toBe(uGA0)
+    expect(table.getColumn('groupB')!.getFacetedUniqueValues()).toBe(uGB0)
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toBe(mmScore0)
+    expect(table.getGlobalFacetedUniqueValues()).toBe(globU0)
+    expect(table.getGlobalFacetedMinMaxValues()).toBe(globMM0)
+    expect(isLazy(core, 'flatRows')).toBe(true)
+
+    // Behavioral change: score accessorKey swapped -> invalidates score & global, keeps groupA
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ scoreKey: 'altScore' }),
+    }))
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toEqual([1, 100])
+    expect(table.getGlobalFacetedMinMaxValues()).toEqual([1, 100])
+    expect(table.getGlobalFacetedUniqueValues().has(20480)).toBe(false)
+    expect(table.getColumn('groupA')!.getFacetedUniqueValues()).toBe(uGA0)
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ scoreKey: 'score' }),
+    }))
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toEqual([
+      10, 20480,
+    ])
+    expect(table.getGlobalFacetedMinMaxValues()).toEqual([1, 20480])
+    expect(table.getGlobalFacetedUniqueValues().has(20480)).toBe(true)
+
+    // Filter 1 col -> fused 1-pass populates all unfiltered active cols accurately
+    table.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    const uGB1 = table.getColumn('groupB')!.getFacetedUniqueValues()
+    const uTag1 = table.getColumn('tag')!.getFacetedUniqueValues()
+    const mmScore1 = table.getColumn('score')!.getFacetedMinMaxValues()
+    const mmAlt1 = table.getColumn('altScore')!.getFacetedMinMaxValues()
+    expect(table.getColumn('groupA')!.getFacetedUniqueValues()).toBe(uGA0)
+    expect(uGB1.get('P')! + uGB1.get('Q')!).toBe(1024)
+    expect(uTag1).toEqual(
+      new Map([
+        ['tag-0', 512],
+        ['tag-2', 512],
+      ]),
+    )
+    expect(mmScore1).toEqual([10, 20470])
+    expect(mmAlt1).toEqual([1, 99])
+
+    // Inline columns re-render WHILE FILTERED preserves exact refs
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ headerSuffix: '-v3' }),
+    }))
+    expect(table.getColumn('groupB')!.getFacetedUniqueValues()).toBe(uGB1)
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toBe(mmScore1)
+
+    // Changing enableGlobalFilter on tag invalidates global unique values
+    const globWhileFiltered = table.getGlobalFacetedUniqueValues()
+    expect(globWhileFiltered.has('tag-0')).toBe(true)
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ enableGlobalOnTag: false }),
+    }))
+    expect(table.getGlobalFacetedUniqueValues().has('tag-0')).toBe(false)
+
+    // Behavioral change while filtered: swapping filterFn ('equalsString' -> 'includesString')
+    // invalidates both hasOwnFilter (groupA) and !hasOwnFilter (groupB, score) faceted models & facets
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ filterFn: 'equalsString' }),
+    }))
+    table.setColumnFilters([
+      { id: 'tag', value: 'tag' },
+      { id: 'groupA', value: 'X' },
+    ])
+    expect(table.getColumn('groupA')!.getFacetedRowModel().rows.length).toBe(0)
+    expect(table.getColumn('groupA')!.getFacetedUniqueValues().size).toBe(0)
+    expect(table.getColumn('groupB')!.getFacetedRowModel().rows.length).toBe(0)
+    expect(table.getColumn('groupB')!.getFacetedUniqueValues().size).toBe(0)
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toBeUndefined()
+
+    table.setOptions((prev) => ({
+      ...prev,
+      columns: makeFacetCols({ filterFn: 'includesString' }),
+    }))
+    expect(table.getColumn('groupA')!.getFacetedRowModel().rows.length).toBe(
+      2048,
+    )
+    expect(table.getColumn('groupA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['X', 1024],
+        ['Y', 1024],
+      ]),
+    )
+    expect(table.getColumn('groupB')!.getFacetedRowModel().rows.length).toBe(
+      1024,
+    )
+    const uGBAfterFilterFn = table
+      .getColumn('groupB')!
+      .getFacetedUniqueValues()
+    expect(
+      (uGBAfterFilterFn.get('P') ?? 0) + (uGBAfterFilterFn.get('Q') ?? 0),
+    ).toBe(1024)
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toEqual([
+      10, 20470,
+    ])
+
+    // Clear filters -> restores core facets from flatRowsFacetCache with exact parity
+    table.setColumnFilters([])
+    expect(table.getColumn('groupB')!.getFacetedUniqueValues()).toBe(uGB0)
+    expect(table.getColumn('tag')!.getFacetedUniqueValues()).toBe(uTag0)
+    expect(table.getColumn('altScore')!.getFacetedMinMaxValues()).toBe(mmAlt0)
+
+    // Live data swap -> fused 1-pass computes fresh values (never stale)
+    const rows2kNext = rows2k.map((r) => ({ ...r, score: r.score + 1000 }))
+    table.setOptions((prev) => ({ ...prev, data: rows2kNext }))
+    expect(table.getColumn('score')!.getFacetedMinMaxValues()).toEqual([
+      1010, 21480,
+    ])
+    expect(table.getColumn('groupA')!.getFacetedUniqueValues().get('X')).toBe(
+      1024,
+    )
+
+    // 54c: Special values, prototype keys, NaN, -0/+0, null/undefined, Infinity/-Infinity, Symbol, insertion order
+    const sym = Symbol('s')
+    const specialRows = [
+      { k: '__proto__', v: Number.NaN },
+      { k: 'constructor', v: '42' as unknown as number },
+      { k: 'toString', v: null as unknown as number },
+      { k: 'hasOwnProperty', v: undefined as unknown as number },
+      { k: 30 as unknown as string, v: sym as unknown as number },
+      { k: '30', v: -0 },
+      { k: Number.NaN as unknown as string, v: 0 },
+      { k: Number.NaN as unknown as string, v: 15 },
+      { k: '__proto__', v: 5 },
+    ]
+    const specTable = constructTable({
+      features: facetFeatures,
+      data: specialRows,
+      columns: [
+        { id: 'k', accessorKey: 'k' },
+        { id: 'v', accessorKey: 'v' },
+      ],
+    })
+    const specU = specTable.getColumn('k')!.getFacetedUniqueValues()
+    expect([...specU.entries()]).toEqual([
+      ['__proto__', 2],
+      ['constructor', 1],
+      ['toString', 1],
+      ['hasOwnProperty', 1],
+      [30, 1],
+      ['30', 1],
+      [Number.NaN, 2],
+    ])
+    expect(specTable.getColumn('v')!.getFacetedMinMaxValues()).toEqual([0, 42])
+
+    const infTable = constructTable({
+      features: facetFeatures,
+      data: [{ v: Infinity }],
+      columns: [{ id: 'v', accessorKey: 'v' }],
+    })
+    expect(infTable.getColumn('v')!.getFacetedMinMaxValues()).toEqual([
+      Infinity,
+      Infinity,
+    ])
+    const negInfTable = constructTable({
+      features: facetFeatures,
+      data: [{ v: -Infinity }],
+      columns: [{ id: 'v', accessorKey: 'v' }],
+    })
+    expect(negInfTable.getColumn('v')!.getFacetedMinMaxValues()).toEqual([
+      -Infinity,
+      -Infinity,
+    ])
+
+    // 54d: High-cardinality spill (> 4096 unique keys) — exact counts & active-set eviction
+    const hiData = Array.from({ length: 6000 }, (_, i) => ({
+      hi: `U-${i % 5500}`,
+      lo: i % 3 === 0 ? 'A' : 'B',
+      num: i,
+    }))
+    const hiTable = constructTable({
+      features: facetFeatures,
+      data: hiData,
+      columns: [
+        { id: 'hi', accessorKey: 'hi' },
+        { id: 'lo', accessorKey: 'lo', filterFn: 'equalsString' },
+        { id: 'num', accessorKey: 'num' },
+      ],
+    })
+    const hiU = hiTable.getColumn('hi')!.getFacetedUniqueValues()
+    expect(hiU.size).toBe(5500)
+    expect(hiU.get('U-0')).toBe(2)
+    expect(hiU.get('U-499')).toBe(2)
+    expect(hiU.get('U-500')).toBe(1)
+    expect(hiTable.getColumn('lo')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['A', 2000],
+        ['B', 4000],
+      ]),
+    )
+    expect(hiTable.getColumn('num')!.getFacetedMinMaxValues()).toEqual([
+      0, 5999,
+    ])
+
+    // 54d (fused > 4096 spill): single getter evaluation (ZERO double scan) + eviction from activeU
+    interface SpillRow {
+      lo: string
+      grp: string
+      grp2: string
+      hi: string
+    }
+    let hiGetterCalls = 0
+    const makeSpillRows = (prefix: string): Array<SpillRow> => {
+      const rows = new Array<SpillRow>(5500)
+      for (let i = 0; i < 5500; i++) {
+        const obj = {
+          lo: i < 500 ? 'A' : 'B',
+          grp: i % 2 === 0 ? 'G0' : 'G1',
+          grp2: i % 5 === 0 ? 'K0' : 'K1',
+        } as SpillRow
+        const hiVal = `${prefix}-${i}`
+        Object.defineProperty(obj, 'hi', {
+          enumerable: true,
+          get() {
+            hiGetterCalls++
+            return hiVal
+          },
+        })
+        rows[i] = obj
+      }
+      return rows
+    }
+    const spillTable = constructTable({
+      features: facetFeatures,
+      data: makeSpillRows('H'),
+      columns: [
+        { id: 'lo', accessorKey: 'lo', filterFn: 'equalsString' },
+        { id: 'grp', accessorKey: 'grp' },
+        { id: 'grp2', accessorKey: 'grp2' },
+        { id: 'hi', accessorKey: 'hi' },
+      ],
+    })
+    // First filter lo='A' (500 rows <= 4096) so hi enters activeU cleanly alongside grp & grp2
+    spillTable.setColumnFilters([{ id: 'lo', value: 'A' }])
+    expect(spillTable.getColumn('grp')!.getFacetedUniqueValues().size).toBe(2)
+    expect(spillTable.getColumn('grp2')!.getFacetedUniqueValues().size).toBe(2)
+    expect(spillTable.getColumn('hi')!.getFacetedUniqueValues().size).toBe(500)
+
+    // Clear filters -> 5,500 rows with 5,500 unique hi values -> fused pass spills hi > 4096
+    spillTable.setColumnFilters([])
+    hiGetterCalls = 0
+    expect(spillTable.getColumn('grp')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['G0', 2750],
+        ['G1', 2750],
+      ]),
+    )
+    const spillHiU = spillTable.getColumn('hi')!.getFacetedUniqueValues()
+    expect(spillHiU.size).toBe(5500)
+    expect(spillHiU.get('H-0')).toBe(1)
+    expect(spillHiU.get('H-512')).toBe(1)
+    expect(spillHiU.get('H-4096')).toBe(1)
+    expect(spillHiU.get('H-5499')).toBe(1)
+    expect(hiGetterCalls).toBe(5500)
+    // Consume grp2 so grp & grp2 stay active together on the next swap
+    expect(spillTable.getColumn('grp2')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['K0', 1100],
+        ['K1', 4400],
+      ]),
+    )
+
+    // Next data swap: calling ONLY grp invokes hi's getter 0 times (evicted from activeU)
+    spillTable.setOptions((prev) => ({ ...prev, data: makeSpillRows('H2') }))
+    hiGetterCalls = 0
+    expect(spillTable.getColumn('grp')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['G0', 2750],
+        ['G1', 2750],
+      ]),
+    )
+    expect(hiGetterCalls).toBe(0)
+
+    // 54e: _valuesCache & row.getValue overrides respected inside fused pass, on Clear Filters, & custom facetedRowModel bypass
+    const ovData = makeAuditRows(1500)
+    const ovTable = constructTable({
+      features: facetFeatures,
+      data: ovData,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'groupB', accessorKey: 'groupB', filterFn: 'equalsString' },
+        { id: 'score', accessorKey: 'score' },
+      ],
+    })
+    // Register active facets first
+    ovTable.getColumn('groupB')!.getFacetedUniqueValues()
+    ovTable.getColumn('score')!.getFacetedMinMaxValues()
+    // Override _valuesCache on row 0 and getValue on row 2, then filter groupA='X' to trigger fused pass
+    const ovCore = ovTable.getCoreRowModel()
+    ovCore.rows[0]!._valuesCache.groupB = 'CACHED_B'
+    ovCore.rows[2]!.getValue = (<TValue>(colId: string) =>
+      (colId === 'score'
+        ? 999_999
+        : ovCore.rows[2]!.original[colId as keyof AuditRow]) as TValue)
+    ovTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    expect(
+      ovTable.getColumn('groupB')!.getFacetedUniqueValues().get('CACHED_B'),
+    ).toBe(1)
+    expect(ovTable.getColumn('score')!.getFacetedMinMaxValues()?.[1]).toBe(
+      999_999,
+    )
+    // Clear Filters back to ovCore.rows MUST still observe row overrides (never stale core cache)
+    ovTable.setColumnFilters([])
+    expect(
+      ovTable.getColumn('groupB')!.getFacetedUniqueValues().get('CACHED_B'),
+    ).toBe(1)
+    expect(ovTable.getColumn('score')!.getFacetedMinMaxValues()?.[1]).toBe(
+      999_999,
+    )
+
+    // Overridden row filtered OUT while groupA='X' is active MUST still be seen on Clear Filters
+    const ovTableHidden = constructTable({
+      features: facetFeatures,
+      data: makeAuditRows(2500),
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'groupB', accessorKey: 'groupB', filterFn: 'equalsString' },
+        { id: 'score', accessorKey: 'score' },
+      ],
+    })
+    // Cache clean core facets on ovHiddenCore.rows first
+    ovTableHidden.getColumn('groupB')!.getFacetedUniqueValues()
+    ovTableHidden.getColumn('score')!.getFacetedMinMaxValues()
+    const ovHiddenCore = ovTableHidden.getCoreRowModel()
+    // Filter groupA='X' (1,250 rows >= 1024); rows[1] and rows[3] have groupA==='Y' (filtered OUT)
+    ovTableHidden.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    ovHiddenCore.rows[1]!._valuesCache.groupB = 'CACHED_B_HIDDEN'
+    ovHiddenCore.rows[3]!.getValue = (<TValue>(colId: string) =>
+      (colId === 'score'
+        ? 1_234_567
+        : ovHiddenCore.rows[3]!.original[colId as keyof AuditRow]) as TValue)
+    expect(
+      ovTableHidden
+        .getColumn('groupB')!
+        .getFacetedUniqueValues()
+        .has('CACHED_B_HIDDEN'),
+    ).toBe(false)
+    expect(
+      ovTableHidden.getColumn('score')!.getFacetedMinMaxValues()?.[1],
+    ).toBe(24990)
+    // Clear Filters returns to ovHiddenCore.rows -> MUST see row 1 & row 3 overrides
+    ovTableHidden.setColumnFilters([])
+    expect(
+      ovTableHidden
+        .getColumn('groupB')!
+        .getFacetedUniqueValues()
+        .get('CACHED_B_HIDDEN'),
+    ).toBe(1)
+    expect(
+      ovTableHidden.getColumn('score')!.getFacetedMinMaxValues()?.[1],
+    ).toBe(1_234_567)
+
+    // Custom facetedRowModel factory must not cross-fuse columns with different custom row sets
+    const customFacetFeatures = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      facetedRowModel: (t, colId) => () => {
+        const base = t.getCoreRowModel()
+        const slice =
+          colId === 'groupA' ? base.rows.slice(0, 1100) : base.rows.slice(0, 1200)
+        return { rows: slice, flatRows: slice, rowsById: base.rowsById }
+      },
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+    const customFTable = constructTable({
+      features: customFacetFeatures,
+      data: makeAuditRows(1500),
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+      ],
+    })
+    const cfA = customFTable.getColumn('groupA')!.getFacetedUniqueValues()
+    const cfB = customFTable.getColumn('groupB')!.getFacetedUniqueValues()
+    expect((cfA.get('X') ?? 0) + (cfA.get('Y') ?? 0)).toBe(1100)
+    expect((cfB.get('P') ?? 0) + (cfB.get('Q') ?? 0)).toBe(1200)
+  })
+
+  it('55. column-faceting red-team regressions: cache scoping/versioning, custom/row-level getUniqueValues & duplicate IDs, fused-pass safety/eviction/special values, and facetedRowModel invalidation', () => {
+    const facetFeatures = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      globalFilteringFeature,
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      facetedRowModel: createFacetedRowModel(),
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+
+    // 55a (Blocking Issue #1):
+    // 1) Stable accessorFn + columnsVersion bump + filter + Clear Filters MUST NOT return stale cache
+    let mult = 1
+    const getScaled = (r: { v: number; g: string }) => r.v * mult
+    const scaledTable = constructTable({
+      features: facetFeatures,
+      data: [
+        { v: 10, g: 'A' },
+        { v: 20, g: 'B' },
+      ],
+      columns: [
+        { id: 'scaled', accessorFn: getScaled },
+        { id: 'g', accessorKey: 'g', filterFn: 'equalsString' },
+      ],
+    })
+    expect(scaledTable.getColumn('scaled')!.getFacetedMinMaxValues()).toEqual([
+      10, 20,
+    ])
+    expect(scaledTable.getColumn('scaled')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        [10, 1],
+        [20, 1],
+      ]),
+    )
+    mult = 10
+    scaledTable.setOptions((prev) => ({ ...prev, columns: [...prev.columns] }))
+    scaledTable.setColumnFilters([{ id: 'g', value: 'A' }])
+    expect(scaledTable.getColumn('scaled')!.getFacetedMinMaxValues()).toEqual([
+      100, 100,
+    ])
+    expect(scaledTable.getColumn('scaled')!.getFacetedUniqueValues()).toEqual(
+      new Map([[100, 1]]),
+    )
+    scaledTable.setColumnFilters([])
+    expect(scaledTable.getColumn('scaled')!.getFacetedMinMaxValues()).toEqual([
+      100, 200,
+    ])
+    expect(scaledTable.getColumn('scaled')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        [100, 1],
+        [200, 1],
+      ]),
+    )
+
+    // 2) Stable getUniqueValues + columnsVersion bump + filter + Clear Filters MUST NOT return stale cache
+    let tagVer = 1
+    const getTags = () => ['t' + tagVer]
+    const tagsVerTable = constructTable({
+      features: facetFeatures,
+      data: [
+        { a: 1, g: 'A' },
+        { a: 2, g: 'B' },
+      ],
+      columns: [
+        { id: 'tags', accessorKey: 'a', getUniqueValues: getTags },
+        { id: 'g', accessorKey: 'g', filterFn: 'equalsString' },
+      ],
+    })
+    expect(tagsVerTable.getColumn('tags')!.getFacetedUniqueValues()).toEqual(
+      new Map([['t1', 2]]),
+    )
+    tagVer = 2
+    tagsVerTable.setOptions((prev) => ({ ...prev, columns: [...prev.columns] }))
+    tagsVerTable.setColumnFilters([{ id: 'g', value: 'A' }])
+    expect(tagsVerTable.getColumn('tags')!.getFacetedUniqueValues()).toEqual(
+      new Map([['t2', 1]]),
+    )
+    tagsVerTable.setColumnFilters([])
+    expect(tagsVerTable.getColumn('tags')!.getFacetedUniqueValues()).toEqual(
+      new Map([['t2', 2]]),
+    )
+
+    // 3) Cross-table shared flatRows collision: Table 1's cached facet MUST NOT leak into Table 2
+    const sharedCoreTable1 = constructTable({
+      features: facetFeatures,
+      data: [
+        { a: 10, b: 99 },
+        { a: 20, b: 88 },
+      ],
+      columns: [{ id: 'x', accessorKey: 'a' }],
+    })
+    const sharedModel = sharedCoreTable1.getCoreRowModel()
+    expect(sharedCoreTable1.getColumn('x')!.getFacetedMinMaxValues()).toEqual([
+      10, 20,
+    ])
+    expect(sharedCoreTable1.getColumn('x')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        [10, 1],
+        [20, 1],
+      ]),
+    )
+    // Switch Table 1's column 'x' to accessorKey 'b' so sharedModel rows resolve row.getValue('x') -> 99, 88
+    sharedCoreTable1.setOptions((prev) => ({
+      ...prev,
+      columns: [{ id: 'x', accessorKey: 'b' }],
+    }))
+    const sharedModel2 = {
+      rows: sharedModel.rows,
+      flatRows: sharedModel.rows,
+      rowsById: sharedModel.rowsById,
+    }
+    const sharedCoreFeatures2 = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      filterFns,
+      coreRowModel: (() => () => sharedModel2) as never,
+      filteredRowModel: createFilteredRowModel(),
+      facetedRowModel: createFacetedRowModel(),
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+    const sharedCoreTable2 = constructTable({
+      features: sharedCoreFeatures2,
+      data: [
+        { a: 10, b: 99 },
+        { a: 20, b: 88 },
+      ],
+      columns: [{ id: 'x', accessorKey: 'a' }],
+    })
+    expect(sharedCoreTable2.getCoreRowModel().flatRows).toBe(sharedModel.rows)
+    expect(sharedCoreTable2.getColumn('x')!.getFacetedMinMaxValues()).toEqual([
+      88, 99,
+    ])
+    expect(sharedCoreTable2.getColumn('x')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        [99, 1],
+        [88, 1],
+      ]),
+    )
+
+    // 55b (Blocking Issue #2):
+    // 1) Custom coreRowModel (protoGetValue === undefined) with row.getUniqueValues on display & accessor cols
+    const synthCore =
+      () => (t: { options: { data: ReadonlyArray<unknown> } }) => {
+        let cached:
+          | {
+              rows: Array<Record<string, unknown>>
+              flatRows: Array<Record<string, unknown>>
+              rowsById: Record<string, Record<string, unknown>>
+            }
+          | undefined
+        return () => {
+          if (cached) return cached
+          const rows = t.options.data.map((original, i) => ({
+            id: String(i),
+            index: i,
+            depth: 0,
+            original,
+            subRows: [],
+            table: t,
+            getValue: () => ['a', 'b'],
+            getUniqueValues: () => ['a', 'b'],
+          }))
+          return (cached = {
+            rows,
+            flatRows: rows,
+            rowsById: Object.fromEntries(rows.map((r) => [r.id, r])),
+          })
+        }
+      }
+    const synthFeatures = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      filterFns,
+      coreRowModel: synthCore() as never,
+      filteredRowModel: createFilteredRowModel(),
+      facetedRowModel: createFacetedRowModel(),
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+    const synthTable = constructTable({
+      features: synthFeatures,
+      data: [
+        { tags: ['a', 'b'] },
+        { tags: ['a', 'b'] },
+        { tags: ['a', 'b'] },
+      ],
+      columns: [{ id: 'tags' }, { id: 'tags2', accessorKey: 'tags' }],
+    })
+    expect(synthTable.getColumn('tags')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['a', 3],
+        ['b', 3],
+      ]),
+    )
+    expect(synthTable.getColumn('tags2')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['a', 3],
+        ['b', 3],
+      ]),
+    )
+
+    // 2) Stock row with own _uniqueValuesCache & overridden row.getUniqueValues:
+    //    single-col (computeSinglePlainUnique), fused pass (>= 1024 rows), and Clear Filters
+    const uvSingleTable = constructTable({
+      features: facetFeatures,
+      data: makeAuditRows(4),
+      columns: [{ id: 'groupB', accessorKey: 'groupB' }],
+    })
+    const uvSingleCore = uvSingleTable.getCoreRowModel()
+    uvSingleCore.rows[0]!._uniqueValuesCache.groupB = ['U_CACHE_1', 'U_CACHE_2']
+    const origSingleGetUnique = uvSingleCore.rows[1]!.getUniqueValues
+    uvSingleCore.rows[1]!.getUniqueValues = (<TValue>(colId: string) =>
+      (colId === 'groupB'
+        ? ['U_FN_1', 'U_FN_2']
+        : origSingleGetUnique.call(
+            uvSingleCore.rows[1]!,
+            colId,
+          )) as Array<TValue>)
+    expect(uvSingleTable.getColumn('groupB')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['U_CACHE_1', 1],
+        ['U_CACHE_2', 1],
+        ['U_FN_1', 1],
+        ['U_FN_2', 1],
+        ['Q', 1],
+        ['P', 1],
+      ]),
+    )
+
+    const uvFusedTable = constructTable({
+      features: facetFeatures,
+      data: makeAuditRows(2500),
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        { id: 'score', accessorKey: 'score' },
+      ],
+    })
+    // Register active facets & warm core cache first
+    uvFusedTable.getColumn('groupB')!.getFacetedUniqueValues()
+    uvFusedTable.getColumn('tag')!.getFacetedUniqueValues()
+    uvFusedTable.getColumn('score')!.getFacetedMinMaxValues()
+    const uvFusedCore = uvFusedTable.getCoreRowModel()
+    uvFusedCore.rows[0]!._uniqueValuesCache.groupB = [
+      'FUSED_UC_0A',
+      'FUSED_UC_0B',
+    ]
+    const origFusedGetUnique2 = uvFusedCore.rows[2]!.getUniqueValues
+    uvFusedCore.rows[2]!.getUniqueValues = (<TValue>(colId: string) =>
+      (colId === 'groupB'
+        ? ['FUSED_UF_2A', 'FUSED_UF_2B']
+        : origFusedGetUnique2.call(
+            uvFusedCore.rows[2]!,
+            colId,
+          )) as Array<TValue>)
+    // Filtered-out rows (groupA === 'Y') also get _uniqueValuesCache & getUniqueValues overrides
+    uvFusedCore.rows[1]!._uniqueValuesCache.groupB = ['HIDDEN_UC_1']
+    const origFusedGetUnique3 = uvFusedCore.rows[3]!.getUniqueValues
+    uvFusedCore.rows[3]!.getUniqueValues = (<TValue>(colId: string) =>
+      (colId === 'groupB'
+        ? ['HIDDEN_UF_3']
+        : origFusedGetUnique3.call(
+            uvFusedCore.rows[3]!,
+            colId,
+          )) as Array<TValue>)
+
+    // Filter groupA='X' -> 1,250 rows (>= 1024) triggers tryFusedFacetPass across groupB, tag, score
+    uvFusedTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    expect(uvFusedTable.getColumn('tag')!.getFacetedUniqueValues().size).toBe(2)
+    const uvFusedFilteredB = uvFusedTable
+      .getColumn('groupB')!
+      .getFacetedUniqueValues()
+    expect(uvFusedFilteredB.get('FUSED_UC_0A')).toBe(1)
+    expect(uvFusedFilteredB.get('FUSED_UC_0B')).toBe(1)
+    expect(uvFusedFilteredB.get('FUSED_UF_2A')).toBe(1)
+    expect(uvFusedFilteredB.get('FUSED_UF_2B')).toBe(1)
+    expect(uvFusedFilteredB.has('HIDDEN_UC_1')).toBe(false)
+    expect(uvFusedFilteredB.has('HIDDEN_UF_3')).toBe(false)
+
+    // Clear Filters -> 2,500 rows (>= 1024) MUST observe BOTH visible & previously filtered-out overrides
+    uvFusedTable.setColumnFilters([])
+    expect(uvFusedTable.getColumn('tag')!.getFacetedUniqueValues().size).toBe(4)
+    const uvFusedClearedB = uvFusedTable
+      .getColumn('groupB')!
+      .getFacetedUniqueValues()
+    expect(uvFusedClearedB.get('FUSED_UC_0A')).toBe(1)
+    expect(uvFusedClearedB.get('FUSED_UC_0B')).toBe(1)
+    expect(uvFusedClearedB.get('FUSED_UF_2A')).toBe(1)
+    expect(uvFusedClearedB.get('FUSED_UF_2B')).toBe(1)
+    expect(uvFusedClearedB.get('HIDDEN_UC_1')).toBe(1)
+    expect(uvFusedClearedB.get('HIDDEN_UF_3')).toBe(1)
+
+    // 3) Duplicate column IDs in getGlobalFacetedUniqueValues MUST match row.getUniqueValues('dup')
+    const dupTable = constructTable({
+      features: facetFeatures,
+      data: [
+        { a: 'A1', b: 'B_RAW_1' },
+        { a: 'A2', b: 'B_RAW_2' },
+      ],
+      columns: [
+        { id: 'dup', accessorKey: 'a' },
+        { id: 'dup', accessorKey: 'b', getUniqueValues: () => ['B1', 'B2'] },
+      ],
+    })
+    const globDup = dupTable.getGlobalFacetedUniqueValues()
+    expect(globDup.has('A1')).toBe(false)
+    expect(globDup.has('A2')).toBe(false)
+    expect(globDup.has('B_RAW_1')).toBe(false)
+    expect(globDup.has('B_RAW_2')).toBe(false)
+    expect(globDup).toEqual(
+      new Map([
+        ['B1', 4],
+        ['B2', 4],
+      ]),
+    )
+
+    // 55c (Blocking Issue #3):
+    // 1) Removed column produces ZERO console.warn spam in development mode during fused pass
+    const warnTable = constructTable({
+      features: facetFeatures,
+      data: makeAuditRows(4400),
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag', filterFn: 'equalsString' },
+      ],
+    })
+    warnTable.getColumn('groupA')!.getFacetedUniqueValues()
+    warnTable.getColumn('groupB')!.getFacetedUniqueValues()
+    warnTable.getColumn('tag')!.getFacetedUniqueValues()
+    warnTable.setOptions((prev) => ({
+      ...prev,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'tag', accessorKey: 'tag', filterFn: 'equalsString' },
+      ],
+    }))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      vi.stubEnv('NODE_ENV', 'development')
+      warnTable.setOptions((prev) => ({ ...prev, data: makeAuditRows(4400) }))
+      expect(warnTable.getColumn('groupA')!.getFacetedUniqueValues()).toEqual(
+        new Map([
+          ['X', 2200],
+          ['Y', 2200],
+        ]),
+      )
+      warnTable.setColumnFilters([{ id: 'tag', value: 'tag-0' }])
+      expect(warnTable.getColumn('groupA')!.getFacetedUniqueValues()).toEqual(
+        new Map([['X', 1100]]),
+      )
+      expect(warnSpy).toHaveBeenCalledTimes(0)
+    } finally {
+      vi.unstubAllEnvs()
+      warnSpy.mockRestore()
+    }
+
+    // 2) Per-column column.getFacetedRowModel override MUST NOT be cross-fused across forbidden rows
+    let tailBGetterCalls = 0
+    interface OverrideFacetModelRow {
+      a: string
+      b: string
+    }
+    const makeOverrideFacetModelRows = (
+      count: number,
+    ): Array<OverrideFacetModelRow> => {
+      const rows = new Array<OverrideFacetModelRow>(count)
+      for (let i = 0; i < count; i++) {
+        const obj = { a: i % 2 === 0 ? 'X' : 'Y' } as OverrideFacetModelRow
+        const bVal = i % 3 === 0 ? 'P' : 'Q'
+        const idx = i
+        Object.defineProperty(obj, 'b', {
+          enumerable: true,
+          get() {
+            if (idx >= 100) tailBGetterCalls++
+            return bVal
+          },
+        })
+        rows[i] = obj
+      }
+      return rows
+    }
+    const perColCols: Array<
+      ColumnDef<typeof facetFeatures, OverrideFacetModelRow, unknown>
+    > = [
+      { id: 'a', accessorKey: 'a' },
+      { id: 'b', accessorKey: 'b' },
+    ]
+    const perColTable = constructTable({
+      features: facetFeatures,
+      data: makeOverrideFacetModelRows(1500),
+      columns: perColCols,
+    })
+    const colBOverride = perColTable.getColumn('b')!
+    colBOverride.getFacetedRowModel = () => {
+      const base = perColTable.getCoreRowModel()
+      const slice = base.rows.slice(0, 100)
+      return { rows: slice, flatRows: slice, rowsById: base.rowsById }
+    }
+    const perColB0 = colBOverride.getFacetedUniqueValues()
+    expect((perColB0.get('P') ?? 0) + (perColB0.get('Q') ?? 0)).toBe(100)
+    const perColA0 = perColTable.getColumn('a')!.getFacetedUniqueValues()
+    expect((perColA0.get('X') ?? 0) + (perColA0.get('Y') ?? 0)).toBe(1500)
+    expect(tailBGetterCalls).toBe(0)
+
+    // Data swap keeps perColCols ref & colBOverride.getFacetedRowModel; reading colA first MUST NOT touch rows >= 100 of b
+    perColTable.setOptions((prev) => ({
+      ...prev,
+      data: makeOverrideFacetModelRows(1500),
+    }))
+    const perColA1 = perColTable.getColumn('a')!.getFacetedUniqueValues()
+    expect((perColA1.get('X') ?? 0) + (perColA1.get('Y') ?? 0)).toBe(1500)
+    const perColB1 = colBOverride.getFacetedUniqueValues()
+    expect((perColB1.get('P') ?? 0) + (perColB1.get('Q') ?? 0)).toBe(100)
+    expect(tailBGetterCalls).toBe(0)
+
+    // 3) Unmounted column eviction: unconsumed prefetched column is evicted before next filter/data swap
+    let colBGetterCalls = 0
+    interface EvictRow {
+      f1: string
+      f2: string
+      colA: string
+      colB: string
+    }
+    const makeEvictRows = (count: number): Array<EvictRow> => {
+      const rows = new Array<EvictRow>(count)
+      for (let i = 0; i < count; i++) {
+        const obj = {
+          f1: i < count / 2 ? 'F1_A' : 'F1_B',
+          f2: i % 2 === 0 ? 'F2_A' : 'F2_B',
+          colA: i % 4 < 2 ? 'A0' : 'A1',
+        } as EvictRow
+        const bVal = i % 3 === 0 ? 'B0' : 'B1'
+        Object.defineProperty(obj, 'colB', {
+          enumerable: true,
+          get() {
+            colBGetterCalls++
+            return bVal
+          },
+        })
+        rows[i] = obj
+      }
+      return rows
+    }
+    const evictTable = constructTable({
+      features: facetFeatures,
+      data: makeEvictRows(3000),
+      columns: [
+        { id: 'f1', accessorKey: 'f1', filterFn: 'equalsString' },
+        { id: 'f2', accessorKey: 'f2', filterFn: 'equalsString' },
+        { id: 'colA', accessorKey: 'colA' },
+        { id: 'colB', accessorKey: 'colB' },
+      ],
+    })
+    // Register both colA and colB on mount
+    expect(evictTable.getColumn('colA')!.getFacetedUniqueValues().size).toBe(2)
+    expect(evictTable.getColumn('colB')!.getFacetedUniqueValues().size).toBe(2)
+    // Filter #1 (1,500 rows >= 1024): read ONLY colA (speculatively prefetches colB once, colB left unconsumed)
+    evictTable.setColumnFilters([{ id: 'f1', value: 'F1_A' }])
+    colBGetterCalls = 0
+    expect(evictTable.getColumn('colA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['A0', 750],
+        ['A1', 750],
+      ]),
+    )
+    // Filter #2 (1,500 rows >= 1024): read ONLY colA -> colB was evicted, getter called 0 times
+    evictTable.setColumnFilters([{ id: 'f2', value: 'F2_A' }])
+    colBGetterCalls = 0
+    expect(evictTable.getColumn('colA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['A0', 750],
+        ['A1', 750],
+      ]),
+    )
+    expect(colBGetterCalls).toBe(0)
+    // Data swap: read ONLY colA -> colB getter STILL called 0 times
+    evictTable.setOptions((prev) => ({ ...prev, data: makeEvictRows(3000) }))
+    colBGetterCalls = 0
+    expect(evictTable.getColumn('colA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['A0', 750],
+        ['A1', 750],
+      ]),
+    )
+    expect(colBGetterCalls).toBe(0)
+    // Re-reading colB explicitly still produces exact counts under active filter f2='F2_A'
+    expect(evictTable.getColumn('colB')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['B0', 500],
+        ['B1', 1000],
+      ]),
+    )
+
+    // 4) Special values INSIDE tryFusedFacetPass (>= 1024 rows) triggered via data swap
+    const symFused = Symbol('s')
+    interface FusedSpecialRow {
+      uCol: unknown
+      mCol: unknown
+      mColFin: unknown
+      nanCol: unknown
+    }
+    const makeFusedSpecialRows = (): Array<FusedSpecialRow> => {
+      const prefix: Array<FusedSpecialRow> = [
+        {
+          uCol: '__proto__',
+          mCol: Number.NaN,
+          mColFin: Number.NaN,
+          nanCol: Number.NaN,
+        },
+        {
+          uCol: 'constructor',
+          mCol: undefined,
+          mColFin: undefined,
+          nanCol: undefined,
+        },
+        { uCol: 'toString', mCol: null, mColFin: null, nanCol: Number.NaN },
+        {
+          uCol: 'hasOwnProperty',
+          mCol: '42',
+          mColFin: '42',
+          nanCol: undefined,
+        },
+        { uCol: 30, mCol: symFused, mColFin: symFused, nanCol: Number.NaN },
+        { uCol: '30', mCol: -0, mColFin: -0, nanCol: undefined },
+        { uCol: Number.NaN, mCol: Infinity, mColFin: 5, nanCol: Number.NaN },
+        { uCol: Number.NaN, mCol: -Infinity, mColFin: 15, nanCol: undefined },
+        { uCol: -0, mCol: 10, mColFin: 10, nanCol: Number.NaN },
+        { uCol: +0, mCol: 10, mColFin: 10, nanCol: undefined },
+        { uCol: symFused, mCol: 10, mColFin: 10, nanCol: Number.NaN },
+        { uCol: null, mCol: 10, mColFin: 10, nanCol: undefined },
+        { uCol: undefined, mCol: 10, mColFin: 10, nanCol: Number.NaN },
+        { uCol: '__proto__', mCol: 10, mColFin: 10, nanCol: undefined },
+        { uCol: symFused, mCol: 10, mColFin: 10, nanCol: Number.NaN },
+        { uCol: null, mCol: 10, mColFin: 10, nanCol: undefined },
+      ]
+      const rows = new Array<FusedSpecialRow>(1100)
+      for (let i = 0; i < prefix.length; i++) rows[i] = prefix[i]!
+      for (let i = prefix.length; i < 1100; i++) {
+        rows[i] = {
+          uCol: 'tail',
+          mCol: 10,
+          mColFin: 10,
+          nanCol: i % 2 === 0 ? Number.NaN : undefined,
+        }
+      }
+      return rows
+    }
+    const fusedSpecTable = constructTable({
+      features: facetFeatures,
+      data: makeFusedSpecialRows(),
+      columns: [
+        { id: 'uCol', accessorKey: 'uCol' },
+        { id: 'mCol', accessorKey: 'mCol' },
+        { id: 'mColFin', accessorKey: 'mColFin' },
+        { id: 'nanCol', accessorKey: 'nanCol' },
+      ],
+    })
+    // Register all 4 active facets
+    fusedSpecTable.getColumn('uCol')!.getFacetedUniqueValues()
+    fusedSpecTable.getColumn('mCol')!.getFacetedMinMaxValues()
+    fusedSpecTable.getColumn('mColFin')!.getFacetedMinMaxValues()
+    fusedSpecTable.getColumn('nanCol')!.getFacetedMinMaxValues()
+    // Swap data to trigger tryFusedFacetPass over all 4 columns in one pass
+    fusedSpecTable.setOptions((prev) => ({
+      ...prev,
+      data: makeFusedSpecialRows(),
+    }))
+    const fusedSpecU = fusedSpecTable
+      .getColumn('uCol')!
+      .getFacetedUniqueValues()
+    expect([...fusedSpecU.entries()]).toEqual([
+      ['__proto__', 2],
+      ['constructor', 1],
+      ['toString', 1],
+      ['hasOwnProperty', 1],
+      [30, 1],
+      ['30', 1],
+      [Number.NaN, 2],
+      [0, 2],
+      [symFused, 2],
+      [null, 2],
+      [undefined, 1],
+      ['tail', 1084],
+    ])
+    expect(Object.is([...fusedSpecU.keys()][7], 0)).toBe(true)
+    expect(fusedSpecTable.getColumn('mCol')!.getFacetedMinMaxValues()).toEqual([
+      -Infinity,
+      Infinity,
+    ])
+    expect(
+      fusedSpecTable.getColumn('mColFin')!.getFacetedMinMaxValues(),
+    ).toEqual([0, 42])
+    expect(
+      fusedSpecTable.getColumn('nanCol')!.getFacetedMinMaxValues(),
+    ).toBeUndefined()
+
+    // 55d (Blocking Issue #4):
+    // 1) Custom filteredRowModel whose returned RowModel changes via external state while columnFilters stay identical
+    let keepEven = true
+    const customFilteredFeatures = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      filterFns,
+      filteredRowModel: (t: {
+        getCoreRowModel: () => RowModel<typeof facetFeatures, AuditRow>
+      }) => {
+        let cachedBase: RowModel<typeof facetFeatures, AuditRow> | undefined
+        let evenModel: RowModel<typeof facetFeatures, AuditRow> | undefined
+        let oddModel: RowModel<typeof facetFeatures, AuditRow> | undefined
+        return () => {
+          const base = t.getCoreRowModel()
+          if (base !== cachedBase) {
+            cachedBase = base
+            const evenRows = base.rows.filter((_, idx) => idx % 2 === 0)
+            const oddRows = base.rows.filter((_, idx) => idx % 2 === 1)
+            evenModel = {
+              rows: evenRows,
+              flatRows: evenRows,
+              rowsById: base.rowsById,
+            }
+            oddModel = {
+              rows: oddRows,
+              flatRows: oddRows,
+              rowsById: base.rowsById,
+            }
+          }
+          return keepEven ? evenModel! : oddModel!
+        }
+      },
+      facetedRowModel: createFacetedRowModel(),
+      facetedUniqueValues: createFacetedUniqueValues(),
+      facetedMinMaxValues: createFacetedMinMaxValues(),
+    })
+    const extFilterTable = constructTable({
+      features: customFilteredFeatures,
+      data: makeAuditRows(6),
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'groupB', accessorKey: 'groupB' },
+      ],
+    })
+    extFilterTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    const extFM1 = extFilterTable.getColumn('groupB')!.getFacetedRowModel()
+    expect(extFM1.rows.map((r) => r.index)).toEqual([0, 2, 4])
+    expect(extFilterTable.getColumn('groupB')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['P', 1],
+        ['Q', 2],
+      ]),
+    )
+    keepEven = false
+    const extFM2 = extFilterTable.getColumn('groupB')!.getFacetedRowModel()
+    expect(extFM2).not.toBe(extFM1)
+    expect(extFM2.rows.map((r) => r.index)).toEqual([1, 3, 5])
+    expect(extFilterTable.getColumn('groupB')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['Q', 2],
+        ['P', 1],
+      ]),
+    )
+
+    // Repro 2 (extFilterTable): false -> true -> false own-filter toggle while keepEven flips
+    extFilterTable.setColumnFilters([
+      { id: 'groupA', value: 'X' },
+      { id: 'groupB', value: 'P' },
+    ])
+    extFilterTable.getColumn('groupB')!.getFacetedRowModel()
+    keepEven = true
+    extFilterTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    expect(
+      extFilterTable
+        .getColumn('groupB')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.index),
+    ).toEqual([0, 2, 4])
+    expect(
+      extFilterTable
+        .getColumn('groupB')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.index),
+    ).toEqual([0, 2, 4])
+
+    // Repro 1: custom filteredRowModel starting with own filter via initialState
+    keepEven = true
+    const initOwnExtTable = constructTable({
+      features: customFilteredFeatures,
+      data: makeAuditRows(6),
+      initialState: {
+        columnFilters: [
+          { id: 'groupA', value: 'X' },
+          { id: 'groupB', value: 'P' },
+        ],
+      },
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        { id: 'groupB', accessorKey: 'groupB' },
+      ],
+    })
+    const initOwnColB = initOwnExtTable.getColumn('groupB')!
+    expect(initOwnColB.getFacetedRowModel().rows.map((r) => r.index)).toEqual([
+      0, 1, 2, 3, 4, 5,
+    ])
+    initOwnExtTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    expect(initOwnColB.getFacetedRowModel().rows.map((r) => r.index)).toEqual([
+      0, 2, 4,
+    ])
+    expect(initOwnColB.getFacetedRowModel().rows.map((r) => r.index)).toEqual([
+      0, 2, 4,
+    ])
+
+    // 2) Stateful filterFn re-triggered via new controlled columnFilters array reference (same values)
+    let threshold = 30
+    const statefulFilterTable = constructTable({
+      features: facetFeatures,
+      data: makeAuditRows(6),
+      state: {
+        columnFilters: [{ id: 'score', value: true }],
+      },
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          filterFn: (row, columnId) => Number(row.getValue(columnId)) >= threshold,
+        },
+      ],
+    })
+    expect(
+      statefulFilterTable
+        .getFilteredRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([30, 40, 50, 60])
+    expect(
+      statefulFilterTable
+        .getColumn('groupA')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([30, 40, 50, 60])
+    expect(
+      statefulFilterTable.getColumn('groupA')!.getFacetedUniqueValues(),
+    ).toEqual(
+      new Map([
+        ['X', 2],
+        ['Y', 2],
+      ]),
+    )
+    threshold = 50
+    statefulFilterTable.setOptions((prev) => ({
+      ...prev,
+      state: { ...prev.state, columnFilters: [{ id: 'score', value: true }] },
+    }))
+    expect(
+      statefulFilterTable
+        .getFilteredRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([50, 60])
+    expect(
+      statefulFilterTable
+        .getColumn('groupA')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([50, 60])
+    expect(
+      statefulFilterTable.getColumn('groupA')!.getFacetedUniqueValues(),
+    ).toEqual(
+      new Map([
+        ['X', 1],
+        ['Y', 1],
+      ]),
+    )
+
+    // Repro 2 (statefulFilterTable): false -> true -> false own-filter toggle while threshold flips
+    statefulFilterTable.setOptions((prev) => ({
+      ...prev,
+      state: {
+        ...prev.state,
+        columnFilters: [
+          { id: 'score', value: true },
+          { id: 'groupA', value: 'X' },
+        ],
+      },
+    }))
+    expect(
+      statefulFilterTable
+        .getColumn('groupA')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([50, 60])
+    threshold = 60
+    statefulFilterTable.setOptions((prev) => ({
+      ...prev,
+      state: { ...prev.state, columnFilters: [{ id: 'score', value: true }] },
+    }))
+    expect(
+      statefulFilterTable
+        .getColumn('groupA')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([60])
+    expect(
+      statefulFilterTable
+        .getColumn('groupA')!
+        .getFacetedRowModel()
+        .rows.map((r) => r.original.score),
+    ).toEqual([60])
+
+    // 3) Missing-column deps collision:
+    //    [{ id: 'x', value: 'v' }, { id: 'y', value: 'equalsString' }] (missing cols)
+    //    vs column { id: 'x', accessorKey: 'y', filterFn: 'equalsString' } + [{ id: 'x', value: 'v' }]
+    const missingColTable = constructTable({
+      features: facetFeatures,
+      data: [
+        { selfCol: 'S1', y: 'v' },
+        { selfCol: 'S1', y: 'other' },
+        { selfCol: 'S2', y: 'v' },
+        { selfCol: 'S2', y: 'other' },
+      ],
+      columns: [
+        { id: 'selfCol', accessorKey: 'selfCol', filterFn: 'equalsString' },
+      ],
+    })
+    missingColTable.setColumnFilters([
+      { id: 'selfCol', value: 'S1' },
+      { id: 'x', value: 'v' },
+      { id: 'y', value: 'equalsString' },
+    ])
+    expect(
+      missingColTable.getColumn('selfCol')!.getFacetedRowModel().rows.length,
+    ).toBe(4)
+    expect(
+      missingColTable.getColumn('selfCol')!.getFacetedUniqueValues(),
+    ).toEqual(
+      new Map([
+        ['S1', 2],
+        ['S2', 2],
+      ]),
+    )
+    missingColTable.setOptions((prev) => ({
+      ...prev,
+      columns: [
+        { id: 'selfCol', accessorKey: 'selfCol', filterFn: 'equalsString' },
+        { id: 'x', accessorKey: 'y', filterFn: 'equalsString' },
+      ],
+    }))
+    missingColTable.setColumnFilters([
+      { id: 'selfCol', value: 'S1' },
+      { id: 'x', value: 'v' },
+    ])
+    expect(
+      missingColTable.getColumn('selfCol')!.getFacetedRowModel().rows.length,
+    ).toBe(2)
+    expect(
+      missingColTable.getColumn('selfCol')!.getFacetedUniqueValues(),
+    ).toEqual(
+      new Map([
+        ['S1', 1],
+        ['S2', 1],
+      ]),
+    )
+
+    // 4) Large filter array (> 32 items): replacing 40-item array with same-length array differing only at index 39
+    const largeArrTable = constructTable({
+      features: facetFeatures,
+      data: makeAuditRows(50),
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA', filterFn: 'equalsString' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          filterFn: (row, columnId, filterValue) =>
+            Array.isArray(filterValue) &&
+            filterValue.includes(row.getValue(columnId)),
+        },
+      ],
+    })
+    const arr40 = Array.from({ length: 40 }, (_, i) => (i + 1) * 10)
+    const arr40b = arr40.slice()
+    arr40b[39] = 490
+    const arr40c = arr40.slice()
+    arr40c[39] = 9999
+
+    largeArrTable.setColumnFilters([
+      { id: 'score', value: arr40 },
+      { id: 'groupA', value: 'X' },
+    ])
+    const laFM1 = largeArrTable.getColumn('groupA')!.getFacetedRowModel()
+    expect(laFM1.rows.length).toBe(40)
+    expect(laFM1.rows[39]!.original.score).toBe(400)
+    expect(largeArrTable.getColumn('groupA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['X', 20],
+        ['Y', 20],
+      ]),
+    )
+
+    largeArrTable.setColumnFilters([
+      { id: 'score', value: arr40b },
+      { id: 'groupA', value: 'X' },
+    ])
+    const laFM2 = largeArrTable.getColumn('groupA')!.getFacetedRowModel()
+    expect(laFM2.rows.length).toBe(40)
+    expect(laFM2.rows[39]!.original.score).toBe(490)
+    expect(largeArrTable.getColumn('groupA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['X', 21],
+        ['Y', 19],
+      ]),
+    )
+
+    largeArrTable.setColumnFilters([
+      { id: 'score', value: arr40c },
+      { id: 'groupA', value: 'X' },
+    ])
+    const laFM3 = largeArrTable.getColumn('groupA')!.getFacetedRowModel()
+    expect(laFM3.rows.length).toBe(39)
+    expect(largeArrTable.getColumn('groupA')!.getFacetedUniqueValues()).toEqual(
+      new Map([
+        ['X', 20],
+        ['Y', 19],
+      ]),
+    )
   })
 })

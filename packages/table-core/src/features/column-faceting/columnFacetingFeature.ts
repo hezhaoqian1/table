@@ -1,4 +1,5 @@
 import { assignPrototypeAPIs, assignTableAPIs } from '../../utils'
+import { markStockFn } from '../../core/internalCache'
 import {
   column_getFacetedMinMaxValues,
   column_getFacetedRowModel,
@@ -29,6 +30,7 @@ export const columnFacetingFeature: TableFeature = {
         fn: (column) => column_getFacetedUniqueValues(column, column.table),
       },
     })
+    markStockFn(prototype.getFacetedRowModel as object)
   },
 
   constructTableAPIs: (table) => {
