@@ -1,20 +1,23 @@
 # 会话状态与常驻注册表（2026-12-01 更新）
 
-- **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；GitHub 登录未恢复前**暂不推送**）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、**绝对不动 `stash@{1}`**（旧实验暂存 `wip: specialized 1-2 col filter loop`）。
+- **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；GitHub 登录未恢复前**暂不推送**）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、**绝对不动 `stash@{0}`**（旧实验暂存 `wip: specialized 1-2 col filter loop`）。
 - **常驻子代理（`Model: inherit`，长期复用，按 `D:\oss-labs\SUBAGENT_POLICY.md`）**：
   - `reviewer-agent`（只读黑脸审查官）：`3056ed85-4f5a-4178-aae7-b5c3d6c54563`
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
-  - `table-core-agent`（仅改 `packages/table-core/src/`）：原会话 `6287b2da-cff9-40b1-8678-6c9fabb29603` 运行 4h+ 上下文膨胀已按策略退役，**将启新会话并直接读取下方交接**。
+  - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`（已于 2026-12-01 接手并完成 `4ab48842`、`b8996409`、`05c19d66` 三连首轮红队 `APPROVE`）。
 - **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-581`）。
 
-## 一、已完成并提交的工作（最新 `HEAD = f24eb869`）
+## 一、已完成并提交的工作（最新 `HEAD = 05c19d66`）
 
-全仓 **73/73 Vitest `1,631/1,631` 全部通过（0 失败，0 `any` / `@ts-ignore` / `eslint-disable`）**，`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,869 B / 30,000 B`**，`131 B` 余量；`constructTable` = **`5,997 B / 6,000 B`**，`3 B` 余量；tree-shaking `222 / 244 / 217 B <= 300 B`）。
+全仓 **73/73 Vitest `1,633/1,633` 全部通过（0 失败，0 `any` / `@ts-ignore` / `eslint-disable`）**，`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,992 B / 30,000 B`**；`constructTable` = **`5,990 B / 6,000 B`**，`10 B` 余量；tree-shaking `222 / 244 / 217 B <= 300 B`）。
 
-最近落地提交：
-1. `66b3bd1b` + `0c982aba`：100 万行 `column-faceting` 优化、Tests 54–55 与真 Chrome 基准（已做独立 clean worktree 抽查：改动前 Tests 54–55 `2 failed`，改动后 `2 passed`）。
-2. `b7d63b45`：`test(lab): add 1M grouped React Chromium benchmark and record 30kB decisions`（新增 `benchmarks/lab/react-e2e/src/Group1mBench.tsx`、`App.tsx` 与 `DECISIONS.md`）。
-3. `f24eb869`：`perf(table-core): prune low-ROI fast paths to restore 30 kB bundle hard line`（**30 kB 硬线回收**，18 文件 `+410/-1,670`，`33,494 B → 29,869 B`；含 `[C1-4]` `rowSelectionFeature.utils.ts` 单选模式守卫、3 轮红队 `APPROVE` 及 `grouping-aggregation-equivalence.test.ts` 深层同列 `unique` 回归测试；36 场景 `vs-main` 交替基准 `36/36 parity OK, 0 slower`，7/7 200k 精简路径 `4.99×–37.94×` 快于 `main`）。
+最近 6 笔单主题落地提交（原先 25 文件全部拆提清空，自建临时 stash 已清理，工作区 0 脏文件）：
+1. `b7d63b45`：`test(lab): add 1M grouped React Chromium benchmark and record 30kB decisions`（`Group1mBench.tsx`、`App.tsx`、`DECISIONS.md`）。
+2. `f24eb869`：`perf(table-core): prune low-ROI fast paths to restore 30 kB bundle hard line`（18 文件 `+410/-1,670`，`33,494 B → 29,869 B`，含 `[C1-4]`、3 轮红队 `APPROVE` 与深层同列 `unique` 回归测试）。
+3. `f2ac02cd`：`docs(lab): record 30kB recovery, audit results, and table-core-agent handover`。
+4. `4ab48842`：`fix(table-core): fix audit regressions C1-1/C1-2, lazy _groupingValuesCache C4-1, and grouping memoDeps C4-4`（7 文件，含 Test 56；`constructTable` 反而由 `5,997 B → 5,990 B`，`everything = 29,974 B`，红队首轮 `APPROVE`）。
+5. `b8996409`：`refactor(table-core): deduplicate non-memoized feature API bindings via bindTableAPIs/bindProtoAPIs`（15 文件 `+279/-438`，纯非核心无损压缩，+0 B `constructTable`，71 个绑定函数逐一核对签名，红队首轮 `APPROVE`）。
+6. `05c19d66`：`perf(table-core): defer deepest-group leaf sorting in createSortedRowModel with throw-safe cleanup`（2 文件，含 `[C1-3]` 抛错安全与 Test 57 Sections 1–9，**`everything = 29,992 B / 30,000 B`**，红队首轮 `APPROVE`）。
 
 ## 二、`table-core-agent` 轮换交接（仅此一次，供新 `table-core-agent` 首轮必读）
 

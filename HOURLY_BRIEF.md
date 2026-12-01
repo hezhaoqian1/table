@@ -1,17 +1,20 @@
-# Milestone Brief — 30 kB Hard-Line Recovery (`33,494 → 29,869 B`, 5/5 PASS), Read-Only Audit & `66b3bd1b` Spot-Check (`2026-12-01 23:14 +08:00`)
+# Milestone Brief — 30 kB Hard-Line Recovery (`33,494 → 29,992 B`, 5/5 PASS), Audit Fixes & Lazy Deepest-Group Sort (`2026-12-01 23:59 +08:00`)
 
-> **30 kB 打包硬线全量回归 + 独立只读审计 + 最大提交抽查（`b7d63b45`、`f24eb869`）**：
-> - **打包硬线全部回归绿灯（`f24eb869`，18 文件 `+410/-1,670`，红队 3 轮严审 `APPROVE`）**：
->   - `@tanstack/table-core (everything)`：**`33,494 B → 29,869 B / 30,000 B`**（`PASS`，`-3,625 B`，留出 `131 B` 余量，未改 `size-limit` 配置）；
->   - `constructTable (core features only)`：**`5,997 B / 6,000 B`**（`PASS`，`+0 B`）；
->   - Tree-shaking：`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）；
->   - 全仓 **73/73 Vitest `1,631/1,631`（0 失败）**、`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm` 全绿；含 `[C1-4]` 单选模式守卫及红队第 2 轮审出的 `evalChild` 深层同列 `unique` 回归测试。
-> - **最大近期提交抽查（`66b3bd1b`，Tests 54–55）**：独立干净 `git worktree` 实证——`src @ f68a3ef3` + `tests @ 66b3bd1b` 时 **`2 failed | 53 skipped` (`BEFORE_EXIT_CODE=1`)**（Test 54 `:5349` 内联列引用稳定失败、Test 55 `:5927` 合成行 `getUniqueValues` 返回空 `Map`），合入 `src @ 66b3bd1b` 后 **`2 passed | 53 skipped` (`AFTER_EXIT_CODE=0`)**。
-> - **独立只读审计 & `vs-main @ 6d48b56f` 回归实测**：
->   - 36 场景交替基准（含 7/7 20k 非 ASCII / Unicode `İstanbul`/`K`/`ſ`/`Straße`/`Σ/σ/ς`/`café`/CJK/emoji）：**`36/36 parity OK，0 slower`**（Unicode `1.95×–4.89×`、小表 `1.0–3.79×`、50k 高基数 `4.58×–11.76×`、50k 混合 `5.25×–15.81×`）；
->   - 7 场景 200k 精简路径 vs `main`：**7/7 `parity OK`，`4.99×–37.94×` 快于 `main`**；
->   - 审出 0 处排序不稳定或非 ASCII 分叉，实锤 4 处缓存/状态缺陷（`[C1-1]`..`[C1-4]`，其中 `[C1-4]` 已合入 `f24eb869`）、2 处 `/* @__PURE__ */`（已合入 `f24eb869`）与 `[C4-1]`/`[C4-4]` 热点。
-> - **已拆主题清理工作区**：`b7d63b45`（1M 分组真 Chrome 基准 `Group1mBench.tsx` + 30 kB `DECISIONS.md`）与 `f24eb869`（30 kB 精简回收）均已独立提交；剩余审计修复（`[C1-1]`/`[C1-2]`/`[C4-1]`/`[C4-4]` + Test 57）与 Commit A（最深分组懒排序 + `[C1-3]` + Test 56）干净暂存于 `stash@{0}`，旧 4h `table-core-agent` 已退役并在 `MEMORY.md` 完成交接，即将拉起新 `table-core-agent` 逐主题落地。
+> **全部 25 文件按 6 个单主题拆提落地完毕（`b7d63b45`..`05c19d66`，工作区 0 脏文件，红队全员 `APPROVE`）**：
+> - **打包硬线全绿（`05c19d66`，全仓 73/73 Vitest `1,633/1,633`、`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` 5/5 全过）**：
+>   - `@tanstack/table-core (everything)`：**`33,494 B → 29,992 B / 30,000 B`**（`PASS`，未改 `size-limit` 配置）；
+>   - `constructTable (core features only)`：**`5,997 B → 5,990 B / 6,000 B`**（`PASS`，反而多出 `7 B` 余量）；
+>   - Tree-shaking：`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
+> - **6 笔单主题提交明细**：
+>   1. `b7d63b45` — `test(lab)`: 1M 分组真 Chrome 基准 `Group1mBench.tsx` + `App.tsx` + `DECISIONS.md`；
+>   2. `f24eb869` — `perf(table-core)`: Option-C 30 kB 硬线回收（18 文件 `+410/-1,670`，`33,494 → 29,869 B`，含 `[C1-4]` 与红队第 2 轮审出的深层同列 `unique` 回归测试，3 轮红队 `APPROVE`）；
+>   3. `f2ac02cd` — `docs(lab)`: 30 kB 回收、审计结论与 `table-core-agent` 轮换交接；
+>   4. `4ab48842` — `fix(table-core)`: 审计实锤缺陷修复（`[C1-1]` `getRowsInDisplayOrder` `getIsRowExpanded`、`[C1-2]` `markStockFn(prototype.getUniqueValues)` + `isStockFn`、`[C4-1]` 懒 `_groupingValuesCache` 省 ~75 MB/1M、`[C4-4]` 分组 O(1) `memoDeps`、无损精简 `coreRowsFeature.utils.ts` 使 `constructTable 5,997 → 5,990 B` + Test 56，红队首轮 `APPROVE`）；
+>   5. `b8996409` — `refactor(table-core)`: 非核心 `bindTableAPIs`/`bindProtoAPIs` + `flattenBy` 去重（15 文件 `-159` 净行，71 个绑定函数逐一核对签名，+0 B `constructTable`，红队首轮 `APPROVE`）；
+>   6. `05c19d66` — `perf(table-core)`: 最深分组懒排序 `cloneDeferred` + `[C1-3]` 抛错安全 + Test 57 Sections 1–9（2 文件，`29,992 B / 30,000 B`，红队首轮 `APPROVE`）。
+> - **最大近期提交抽查（`66b3bd1b`，Tests 54–55）**：独立干净 `git worktree` 实证——`src @ f68a3ef3` + `tests @ 66b3bd1b` 时 **`2 failed | 53 skipped` (`BEFORE_EXIT_CODE=1`)**，合入 `src @ 66b3bd1b` 后 **`2 passed | 53 skipped` (`AFTER_EXIT_CODE=0`)**。
+> - **独立只读审计 & `vs-main @ 6d48b56f` 回归实测**：36 场景交替基准 **`36/36 parity OK，0 slower`**（7/7 Unicode `1.95×–4.89×`），7 场景 200k 精简路径 **`7/7 parity OK，4.99×–37.94×` 快于 `main`**；0 处排序不稳定或非 ASCII 分叉；自建拆提临时 stash 已清理，原 `stash@{0}`（`wip: specialized 1-2 col filter loop`）完好保留。
+> - **下一推荐赛道**：等用户确认后，即刻跑真 Chrome `?mode=group1m`（1M 行 3 级分组 + 聚合 + 排序/展开/筛选联动）A/B 基准并按最痛的 3 层延迟热点推进。
 
 ## Previous Milestone — 1M-Row Column Faceting Overhaul (`Inline Cols 144.3→2.1 ms 68.7×`, `Clear 171.1→20.1 ms 8.5×`, `Filter 1 Col 82→45.7 ms`, `Swap 226→158.9 ms`) (`2026-12-01 18:58 +08:00`)
 
