@@ -1,15 +1,6 @@
 import { hasOwn, tableMemo } from '../../utils'
-import {
-  checkPlainRows,
-  getRowProtoGetValue,
-  getTableColumnsVersion,
-  readRowPlainOrCachedValue,
-} from '../../core/internalCache'
-import {
-  getFacetedColumns,
-  getFacetedMemoDeps,
-  getRowProtoGetUniqueValues,
-} from './facetedMemoDeps'
+import { readRowPlainOrCachedValue } from '../../core/internalCache'
+import { getFacetedMemoDeps, prepareFacetScan } from './facetedMemoDeps'
 import type { Row } from '../../types/Row'
 import type { Table, Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -53,29 +44,13 @@ function _createFacetedUniqueValues<
   flatRows: Array<Row<TFeatures, TData>>,
 ): Map<any, number> {
   const rowCount = flatRows.length
-  if (!rowCount) return new Map()
+  const scan = rowCount
+    ? prepareFacetScan(table, columnId, flatRows, true)
+    : undefined
+  if (!scan) return new Map()
 
-  const protoGetValue = getRowProtoGetValue(table)
-  const cols = getFacetedColumns(table, columnId, protoGetValue !== undefined)
+  const [cols, columnsVersion, protoGetValue, allPlainVC, protoGetUnique] = scan
   const colCount = cols.length
-  if (!colCount) return new Map()
-
-  const columnsVersion = getTableColumnsVersion(table)
-  const protoGetUnique = getRowProtoGetUniqueValues(table)
-  const plainIds: Array<string> = []
-  for (let c = 0; c < colCount; c++) {
-    const col = cols[c]!
-    if (!col[2] && col[1] !== undefined) plainIds.push(col[0])
-  }
-  const allPlainVC =
-    protoGetValue !== undefined &&
-    plainIds.length > 0 &&
-    checkPlainRows(
-      flatRows,
-      columnsVersion,
-      protoGetValue,
-      plainIds.length === 1 ? plainIds[0]! : plainIds,
-    ) === 1
 
   const out = new Map<unknown, number>()
   for (let i = 0; i < rowCount; i++) {

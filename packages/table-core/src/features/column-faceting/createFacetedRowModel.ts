@@ -1,11 +1,10 @@
 import { tableMemo } from '../../utils'
-import { getCanGlobalFilter } from '../../core/featureStubs'
 import { getPlainAccessorKey } from '../../core/internalCache'
 import {
   filterRowsByFlags,
   sameArray,
 } from '../column-filtering/filterRowsUtils'
-import { getFlatColMap } from './facetedMemoDeps'
+import { forEachGlobalFacetCol, getFlatColMap } from './facetedMemoDeps'
 import type { Table, Table_Internal } from '../../types/Table'
 import type { ColumnFiltersState } from '../column-filtering/columnFilteringFeature.types'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -125,21 +124,14 @@ export function createFacetedRowModel<
             o.globalFilterFn,
             o.getColumnCanGlobalFilter,
           )
-          const leafColumns = table.getAllLeafColumns()
-          for (let i = 0; i < leafColumns.length; i++) {
-            const col = leafColumns[i]!
-            if (getCanGlobalFilter(col)) {
-              const resolved = flatById
-                ? flatById[col.id]
-                : table.getColumn(col.id)
-              deps.push(
-                col.id,
-                resolved
-                  ? (getPlainAccessorKey(resolved) ?? resolved.accessorFn)
-                  : undefined,
-              )
-            }
-          }
+          forEachGlobalFacetCol(table, flatById, (id, resolved) => {
+            deps.push(
+              id,
+              resolved
+                ? (getPlainAccessorKey(resolved) ?? resolved.accessorFn)
+                : undefined,
+            )
+          })
         }
         return deps
       },

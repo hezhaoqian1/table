@@ -1,8 +1,10 @@
 import { callMemoOrStaticFn } from '../../utils'
 import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
+  checkPlainRows,
   getPlainAccessorKey,
   getRowProtoGetValue,
+  getTableColumnsVersion,
   isStockFlatRowModel,
   isStockFn,
 } from '../../core/internalCache'
@@ -11,6 +13,7 @@ import {
   column_getFacetedRowModel,
   globalFacetCol,
 } from './columnFacetingFeature.utils'
+import type { Column_Internal } from '../../types/Column'
 import type { Row } from '../../types/Row'
 import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -25,15 +28,61 @@ export function getFlatColMap<
   return isStockFn(table.getColumn) ? table.getAllFlatColumnsById() : undefined
 }
 
-export function getRowProtoGetUniqueValues<
+export function forEachGlobalFacetCol<
   TFeatures extends TableFeatures,
   TData extends RowData,
->(table: Table_Internal<TFeatures, TData>): unknown {
-  const fn = (table._rowPrototype as { getUniqueValues?: unknown } | undefined)
-    ?.getUniqueValues
-  return getRowProtoGetValue(table) !== undefined && isStockFn(fn)
-    ? fn
-    : undefined
+>(
+  table: Table_Internal<TFeatures, TData>,
+  flatById: Record<string, Column_Internal<TFeatures, TData, unknown>> | undefined,
+  visit: (
+    colId: string,
+    resolved: Column_Internal<TFeatures, TData, unknown> | undefined,
+  ) => void,
+): void {
+  for (const col of table.getAllLeafColumns()) {
+    if (getCanGlobalFilter(col)) {
+      visit(col.id, flatById ? flatById[col.id] : table.getColumn(col.id))
+    }
+  }
+}
+
+export function prepareFacetScan<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  columnId: string,
+  flatRows: Array<Row<TFeatures, TData>>,
+  forUnique?: boolean,
+):
+  | readonly [Array<FacetedColumnSpec>, number, unknown, boolean, unknown]
+  | undefined {
+  const protoGetValue = getRowProtoGetValue(table)
+  const rawUnique = (
+    table._rowPrototype as { getUniqueValues?: unknown } | undefined
+  )?.getUniqueValues
+  const protoGetUnique =
+    forUnique && protoGetValue !== undefined && isStockFn(rawUnique)
+      ? rawUnique
+      : undefined
+  const stockProto = forUnique ? protoGetUnique : protoGetValue
+  const cols = getFacetedColumns(table, columnId, stockProto !== undefined)
+  if (!cols.length) return undefined
+  const columnsVersion = getTableColumnsVersion(table)
+  const plainIds: Array<string> = []
+  for (const col of cols) {
+    if ((!forUnique || !col[2]) && col[1] !== undefined) plainIds.push(col[0])
+  }
+  const allPlainVC =
+    stockProto !== undefined &&
+    plainIds.length > 0 &&
+    checkPlainRows(
+      flatRows,
+      columnsVersion,
+      protoGetValue,
+      plainIds.length === 1 ? plainIds[0]! : plainIds,
+    ) === 1
+  return [cols, columnsVersion, protoGetValue, allPlainVC, protoGetUnique]
 }
 
 export function toFacetNumber(raw: unknown): number {
@@ -55,31 +104,22 @@ export function getFacetedColumns<
   requireAccessor: boolean,
 ): Array<FacetedColumnSpec> {
   const cols: Array<FacetedColumnSpec> = []
-  if (columnId !== '__global__') {
-    const col = table.getColumn(columnId)
+  const push = (
+    id: string,
+    col: Column_Internal<TFeatures, TData, unknown> | undefined,
+  ) => {
     if (!requireAccessor || col?.accessorFn) {
       cols.push([
-        columnId,
+        id,
         col ? getPlainAccessorKey(col) : undefined,
         Boolean(col?.columnDef.getUniqueValues),
       ])
     }
+  }
+  if (columnId !== '__global__') {
+    push(columnId, table.getColumn(columnId))
   } else {
-    const leafColumns = table.getAllLeafColumns()
-    const flatById = getFlatColMap(table)
-    for (let c = 0; c < leafColumns.length; c++) {
-      const col = leafColumns[c]!
-      if (getCanGlobalFilter(col)) {
-        const resolved = flatById ? flatById[col.id] : table.getColumn(col.id)
-        if (!requireAccessor || resolved?.accessorFn) {
-          cols.push([
-            col.id,
-            resolved ? getPlainAccessorKey(resolved) : undefined,
-            Boolean(resolved?.columnDef.getUniqueValues),
-          ])
-        }
-      }
-    }
+    forEachGlobalFacetCol(table, getFlatColMap(table), push)
   }
   return cols
 }
@@ -126,20 +166,14 @@ export function getFacetedMemoDeps<
     o.enableFilters,
     o.getColumnCanGlobalFilter,
   ]
-  const leafColumns = table.getAllLeafColumns()
-  const flatById = getFlatColMap(table)
-  for (let c = 0; c < leafColumns.length; c++) {
-    const col = leafColumns[c]!
-    if (getCanGlobalFilter(col)) {
-      const resolved = flatById ? flatById[col.id] : table.getColumn(col.id)
-      deps.push(
-        col.id,
-        resolved
-          ? (getPlainAccessorKey(resolved) ?? resolved.accessorFn)
-          : undefined,
-        resolved?.columnDef.getUniqueValues,
-      )
-    }
-  }
+  forEachGlobalFacetCol(table, getFlatColMap(table), (id, resolved) => {
+    deps.push(
+      id,
+      resolved
+        ? (getPlainAccessorKey(resolved) ?? resolved.accessorFn)
+        : undefined,
+      resolved?.columnDef.getUniqueValues,
+    )
+  })
   return deps
 }

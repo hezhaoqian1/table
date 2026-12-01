@@ -1,13 +1,8 @@
 import { tableMemo } from '../../utils'
+import { readRowPlainOrCachedValue } from '../../core/internalCache'
 import {
-  checkPlainRows,
-  getRowProtoGetValue,
-  getTableColumnsVersion,
-  readRowPlainOrCachedValue,
-} from '../../core/internalCache'
-import {
-  getFacetedColumns,
   getFacetedMemoDeps,
+  prepareFacetScan,
   toFacetNumber,
 } from './facetedMemoDeps'
 import type { Row } from '../../types/Row'
@@ -48,28 +43,11 @@ function _createFacetedMinMaxValues<
   flatRows: Array<Row<TFeatures, TData>>,
 ): undefined | [number, number] {
   const rowCount = flatRows.length
-  if (!rowCount) return undefined
+  const scan = rowCount ? prepareFacetScan(table, columnId, flatRows) : undefined
+  if (!scan) return undefined
 
-  const protoGetValue = getRowProtoGetValue(table)
-  const cols = getFacetedColumns(table, columnId, protoGetValue !== undefined)
+  const [cols, columnsVersion, protoGetValue, allPlainVC] = scan
   const colCount = cols.length
-  if (!colCount) return undefined
-
-  const columnsVersion = getTableColumnsVersion(table)
-  const plainIds: Array<string> = []
-  for (let c = 0; c < colCount; c++) {
-    const col = cols[c]!
-    if (col[1] !== undefined) plainIds.push(col[0])
-  }
-  const allPlainVC =
-    protoGetValue !== undefined &&
-    plainIds.length > 0 &&
-    checkPlainRows(
-      flatRows,
-      columnsVersion,
-      protoGetValue,
-      plainIds.length === 1 ? plainIds[0]! : plainIds,
-    ) === 1
 
   let facetedMinValue = Infinity
   let facetedMaxValue = -Infinity
