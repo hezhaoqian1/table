@@ -41,6 +41,7 @@ import {
 } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { generateEmployeeDataset, generateScroll1mDataset } from './dataset'
+import { Resize100cBench } from './Resize100cBench'
 import type { EmployeeRow, Scroll1mRow } from './dataset'
 
 export interface BenchPerfMarks {
@@ -184,7 +185,14 @@ function getPaintChannel(): MessageChannel {
 }
 
 function parseQueryConfig(): {
-  mode: 'default' | 'scroll1m' | 'pin1m' | 'select1m' | 'sort1m' | 'filter1m'
+  mode:
+    | 'default'
+    | 'scroll1m'
+    | 'pin1m'
+    | 'select1m'
+    | 'sort1m'
+    | 'filter1m'
+    | 'resize100c'
   rowCount: number
   seed: number
   deferMount: boolean
@@ -202,10 +210,13 @@ function parseQueryConfig(): {
             ? 'sort1m'
             : rawMode === 'filter1m'
               ? 'filter1m'
-              : 'default'
+              : rawMode === 'resize100c'
+                ? 'resize100c'
+                : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
-  const defaultRows = mode === 'default' ? 100_000 : 1_000_000
+  const defaultRows =
+    mode === 'resize100c' ? 10_000 : mode === 'default' ? 100_000 : 1_000_000
   const defaultSeed =
     mode === 'pin1m' ||
     mode === 'select1m' ||
@@ -2085,6 +2096,10 @@ export function App() {
         enableFilteringControls={mode === 'filter1m'}
       />
     )
+  }
+
+  if (mode === 'resize100c') {
+    return <Resize100cBench rowCount={rowCount} />
   }
 
   return <DefaultBenchApp rowCount={rowCount} seed={seed} />

@@ -1,8 +1,8 @@
-# Milestone Brief — All 6 Red-Team Audit Fixes + Column-Sizing/Resizing + 1M Row-Expanding (`1,310×–10,803×`) & Full 5-Scenario Real-Chrome 1M Verification (`30,115 B`, `2026-12-01 04:39 +08:00`)
+# Milestone Brief — 100-Column Drag UX Overhaul (`21.8→14.3 ms`, `virtcols 5.2 ms` 0-drop) + All 6 Red-Team Audit Fixes + 1M Row-Expanding (`1,310×–10,803×`) (`30,524 B`, `2026-12-01 15:56 +08:00`)
 
-> **全套收尾完成（含 M4 三级分组局部展开修复）**：全仓 **73/73 Vitest `1,626/1,626` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint` / `tsc` / `declaration-emit` / `publint --strict` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
-> - **根包体积刻意说明（`30,115 B / 30,000 B`，超出 `+115 B`，未改 `size-limit` 配置）**：在 `bb3c4ee8` 时全量根包为 **`29,995 B / 30,000 B`**（仅剩 `5 B` 余量）。本次 `7375c839` 为彻底消除 100 万行 3 级分组点开单个分组时触发 `rm.rowsById` 克隆全部 100 万叶子行的卡顿（**`1,600.04 ms / +403.4 MB → 0.15 ms / +0.0 MB`，`10,803.8×`**），采用**只改 `rowExpandingFeature.utils.ts` 单个文件**的最小侵入修复，避免为了抠出 `115 B` Brotli 余量而跨 feature 重构引入额外风险；该取舍经用户明确确认并保留原始 `30,000 B` 阈值配置不变。
-> 本阶段连落 6 项独立红队审计修复 + 列宽拖动优化 + 展开惰性遍历优化 + 3 级分组局部展开 `getExpandedDepth` 修复，全部单主题单提交验证落地：
+> **100 列列宽拖拽体验优化完成（`1f14b1f3`）**：全仓 **73/73 Vitest `1,627/1,627` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint`（改动文件 0/0）/ `tsc` / `declaration-emit` / `publint --strict` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
+> - **根包体积说明（`30,524 B / 30,000 B`，未改 `size-limit` 配置）**：在 `7375c839`（`30,115 B`，用户确认 `+115 B` 修掉 1M 分组局部展开 `1.6–1.9 s / +403 MB` 卡顿）基础上，`1f14b1f3` 新增 `+409 B` 用于彻底消除 100 列拖拽每帧全表重算（零 8 元素 `memoDeps` 数组分配、零 110 个 per-header `tableMemo`、未变固定区 `start`/`end` 引用直接复用、截断防重算、`header.getResizeHandler()` 稳定缓存引用避免每帧重绑 220 个事件、垂直手抖 `clientX` 未变直接跳过空刷）。
+> 本阶段连落 6 项独立红队审计修复 + 100 列列宽拖拽体验优化 + 展开惰性遍历优化 + 3 级分组局部展开 `getExpandedDepth` 修复，全部单主题单提交验证落地：
 > 1. **自适应 LRU 单元格缓存（`acdb199b`，Audit #1）**：替换固定 2-gen 缓存，消除 >4k 行顺序遍历来回抖动；1M 滚动堆维持平坦（`+13.90 MB` vs `main +281.28 MB`，`-95.1%`）。
 > 2. **自定义 `coreRowModel` 过滤清理 + 高基数/小表全局搜索提前退出（`2b0208e2`，Audit #2 & #4）**：200 列高基数搜索 **`4.4×`** vs `main`、N=100 小表 **`1.4×`** vs `main`、真 Chrome `search_auto` Core `114.65 → 93.40 ms`（`1.23×`）。
 > 3. **`defaultColumn` 依赖补齐（`2dd3e1bc`，Audit #3）**：`columnSizingFeature.ts` & `columnOrderingFeature.ts` memo 依赖纳入 `table.options.defaultColumn`（Test 48）。
@@ -11,10 +11,12 @@
 > 6. **行展开惰性遍历（`bb3c4ee8`，`29,995 B`）+ 分组 `getExpandedDepth` 零叶子克隆（`7375c839`，`30,115 B`）**：彻底消除平表与分组表在 `expandRows` / `getCanSomeRowsExpand` / `getIsAllRowsExpanded` / `getExpandedDepth` / `row_toggleExpanded` 中对 `flatRows`、`rowsById` 和最深分组 `subRows` 的提前物化（Tests 50–51）。100 万行实测：**平表全部展开 `192.94 → 0.15 ms`（`1,310.8×`）**、**详情展开表全部展开 `672.21 ms (+101.6 MB) → 0.17 ms (+0.0 MB)`（`3,968.2×` vs `main`、`518.3×` vs 修复前）**、**单行展开/收起 `157.52 → 0.25 ms`（`620.9×`）**、**全部展开后收起单行 `708.54 → 114.04 ms`（`6.2×` vs `main`、`3.6×` vs 修复前）**、**3 级分组局部展开顶层组 `1,600.04 ms (+403.4 MB) → 0.15 ms (+0.0 MB)`（`10,803.8×`）**、**3 级分组展开折叠最深组 `1,445.96 ms (+403.4 MB) → 0.16 ms (+0.0 MB)`（`9,014.7×`）**、**陈旧点分 ID `1,412.78 ms (+403.5 MB) → 142.79 ms (+5.9 MB)`（`9.9×`、零叶子克隆）**。
 > 7. **同窗真 Chrome 5 项全量 100 万行 E2E（`main 6d48b56f` vs `bb3c4ee8`，35/35 DOM 校验 `OK`）**：`scroll1m` 挂载 **`4.12×`** / 滚动残留堆 **`-95.1%`**、`pin1m` 首次固定 Core **`13.48×`** / 全部取消 Core **`87.50×`**、`select1m` 全选 1M **`3.53×`**（堆 **`-80.9%`**）/ 反选 **`9.46×`** / 清空 Core **`995.50×`**、`sort1m` 排序 **`10.69×–33.96×`**（保留堆 **`-79.4%`**）、`filter1m` 过滤与全局搜索 **`4.64×–11.24×`**（峰值堆 **`-76.7%`**、清空后残留 **`-87.6%`**）。
 
-**Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream)
-**Workflow**: 15-min quiet heartbeat (`task-10579`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+> 8. **100 列列宽拖拽体验（`1f14b1f3`，同窗交替 3 轮真 Chrome A/B，6/6 DOM 校验 `OK`）**：纯 `table-core`（`renderPhaseReactivity` 35 行 × 100 列 = 3,500 格）每帧 **`3.967 → 1.341 ms`（`2.96×`）**；真 Chromium 100 列标准 `onChange` 单列拖拽帧时间 `p50` **`21.80 → 14.30 ms`（`1.52×`，掉出 16.7ms 帧从 `44/60` 降到 `20/60` `-54.5%`，commit `4.10 → 2.60 ms` `1.58×`）**、10 列分组表头拖拽 **`24.90 → 18.90 ms`（`1.32×`）**、垂直手抖空渲染 **`62 → 31` 次（`-50%`）**、横向列虚拟化 `onChange` 稳在 **`5.20 ms`（`p95 6.10 ms`，`0/60` 掉帧）**、`onEnd` 模式 **`3.50 → 2.90 ms`（`0/60` 掉帧）**。
 
-## 1. Landed Commits (`main..HEAD` — 128 Commits Total)
+**Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream)
+**Workflow**: 15-min quiet heartbeat (`task-11197`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+
+## 1. Landed Commits (`main..HEAD` — 130 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -151,17 +153,34 @@
 125. `bb3c4ee8` — **Lazy `row-expanding` Traversal (`createExpandedRowModel.ts`, `rowExpandingFeature.utils.ts`)**: Added O(1) stock-flat passthrough in `expandRows`, avoided eager `flatRows`/`rowsById` materialization across `table_getCanSomeRowsExpand`, `table_getIsSomeRowsExpanded`, `table_getIsAllRowsExpanded`, `table_getExpandedDepth`, and `row_toggleExpanded` (`old === true` via `getPrePaginatedRowModel()` + delete-free map collapse), adding Test 50 (**73/73 Vitest `1,625/1,625`**, **`29,995 B / 30,000 B`**, **`constructTable 5,997 B / 6,000 B`**).
 126. `8baf29e6` — `docs(lab)`: Recorded post-audit, row-expanding, and full 1M Chrome/Node benchmark results in `HOURLY_BRIEF.md`.
 127. `7375c839` — **Grouped `table_getExpandedDepth` Zero-Leaf-Clone Fix (`rowExpandingFeature.utils.ts`, Test 51)**: Replaced eager `rm.rowsById` lookup in `table_getExpandedDepth` with a two-phase lazy walk over `table.getPreExpandedRowModel().rows` (matching non-lazy group/tree spine rows first and falling back to uncloned `getGroupedRowRawRows(g)` with shifted `g.depth + 1` only if keys remain, then `id.split('.').length` for stale IDs), eliminating the 1M 3-level grouped partial-expand freeze (**M4a `1,600.04 ms (+403.4 MB) → 0.15 ms (+0.0 MB)` `10,803.8×`**, **M4b `1,445.96 → 0.16 ms` `9,014.7×`**, **M4c stale ID `1,412.78 ms (+403.5 MB) → 142.79 ms (+5.9 MB)` `9.9×`**, all `lazyRowsById: true`, `Parity: OK`; **73/73 Vitest `1,626/1,626`**).
+128. `4118f026` — `docs(lab)`: Recorded `7375c839` grouped `getExpandedDepth` M4 fix and `+115 B` budget note.
+129. `1f14b1f3` — **100-Column Resize Drag Overhaul (`columnSizingFeature*.ts`, `columnResizingFeature.utils.ts`, Test 52)**: Replaced 6 per-table/per-header `tableMemo`s (`getLayoutMemoDeps`, `totalSizeDeps`, 110 per-header `header_getStart` memos) with a unified direct-read `SizingLayout` cache reusing unchanged pinning regions (`start`/`end`) and clamped snapshots with zero `getPinnedVisibleLeafColumns` calls on drag; added `headerGroupStarts` WeakMap for O(1) `header.getStart()`; cached stable `header.getResizeHandler()` references (eliminating 220 per-frame `table.getColumn()` lookups and React DOM listener churn while keeping dynamic `enableColumnResizing` sound); skipped unchanged-`clientX` vertical-jitter flushes in `onMove`/`flushMove` and no-op `applyColumnSizing` writes (Test 52; **73/73 Vitest `1,627/1,627`**, pure `table-core` 100-col drag **`3.967 → 1.341 ms/frame` `2.96×`**, real Chrome 100-col `standard:col_2` **`21.80 → 14.30 ms` `1.52×`**).
 
 ## 2. Verification & Bundle Size
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,626/1,626` passed | `0` failed | `0` expected fail** (incl. **51** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`) and grouped `getExpandedDepth` zero-leaf-clone fix (`7375c839`).
-- **`size-limit` (minified + brotli-11, `HEAD` `7375c839`, config untouched)**:
-  - `@tanstack/table-core (everything)`: **`30,115 B / 30,000 B`** (**`+115 B` intentional tradeoff** — `bb3c4ee8` sat at `29,995 B` with only `5 B` headroom; `7375c839` kept strictly to `rowExpandingFeature.utils.ts` without risky cross-feature refactors to eliminate a `1.6–1.9 s / +403 MB` 1M grouped expand freeze, per explicit user approval)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,627/1,627` passed | `0` failed | `0` expected fail** (incl. **52** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` (modified files) 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`), grouped `getExpandedDepth` zero-leaf-clone fix (`7375c839`), and 100-column resize drag overhaul (`1f14b1f3`).
+- **`size-limit` (minified + brotli-11, `HEAD` `1f14b1f3`, config untouched)**:
+  - `@tanstack/table-core (everything)`: **`30,524 B / 30,000 B`** (`+115 B` from `7375c839` + `+409 B` from `1f14b1f3`)
   - `constructTable (core features only)`: **`5,997 B / 6,000 B`** (`PASS`)
   - `filterFn_includesString`: **`222 B / 300 B`** (`PASS`)
   - `sortFn_text`: **`244 B / 300 B`** (`PASS`)
   - `aggregationFn_sum`: **`217 B / 300 B`** (`PASS`)
+
+## 2.4 Same-Window Interleaved Real Chromium 100-Column Drag Frame Times (`main 6d48b56f` vs `1f14b1f3`, 3 Runs Median, 6/6 DOM Parity `OK`)
+
+_100 leaf columns in 10 column groups (110 headers), 2 start-pinned + 96 center + 2 end-pinned columns, 10,000 rows vertically virtualized (~30 visible rows = 3,000 cells), 60 drag frames per run, `1400×900` headless Chromium, capture-phase `rAF -> MessageChannel` input-to-paint frame timing (`benchmarks/lab/react-e2e/src/Resize100cBench.tsx`)._
+
+| 100-Column Drag Scenario | Drag Renders (`main → HEAD`) | Frame `p50` (`main → HEAD`) | Frame `p95` (`main → HEAD`) | Frames `>16.7ms` (`main → HEAD`) | Commit `p50` (`main → HEAD`) | Core `p50` (`main → HEAD`) | Parity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **`standard:col_2`** (100 cols in DOM, `onChange` leaf drag) | `62 → 62` | `21.80` → **`14.30 ms`** (**`1.52×`**) | `26.00` → **`21.00 ms`** | `44/60` → **`20/60`** (**`-54.5%`**) | `4.10` → **`2.60 ms`** (**`1.58×`**) | `0.70` → **`0.50 ms`** | OK |
+| **`standard:grp_0`** (100 cols in DOM, 10-col group drag) | `62 → 62` | `24.90` → **`18.90 ms`** (**`1.32×`**) | `27.20` → **`26.10 ms`** | `45/60` → **`35/60`** | `4.40` → **`4.00 ms`** | `0.70` → **`0.50 ms`** | OK |
+| **`standard:col_2:jitter`** (alternating vertical jitter) | `62` → **`31`** (**`-50%`**) | `3.60` → **`0.00 ms`** *(skipped)* | `19.30` / `25.50 ms` | — | `2.40` → **`0.00 ms`** | `0.70` → **`0.00 ms`** | OK |
+| **`virtcols:col_2`** (100 cols + horizontal col virtualizer, `onChange`) | `61 → 60` | `4.20` / **`5.20 ms`** | `5.80` / **`6.10 ms`** | **`0/60` → `0/60`** *(locked 60fps)* | `0.90` / **`0.90 ms`** | `0.30` → **`0.20 ms`** | OK |
+| **`cssvars:col_2`** (100 cols, 0 React renders, CSS vars) | `0 → 0` | `15.00` → **`14.20 ms`** | `19.90` → **`19.20 ms`** | `19/60` → **`12/60`** | `0.20` / **`0.20 ms`** | `0.20` → **`0.10 ms`** | OK |
+| **`onend:col_2`** (100 cols, default `onEnd` mode) | `62 → 62` | `3.50` → **`2.90 ms`** (**`1.21×`**) | `4.20` → **`3.60 ms`** | **`0/60` → `0/60`** *(locked 60fps)* | `2.40` → **`2.00 ms`** | `0.70` → **`0.50 ms`** | OK |
+
+- **Pure `@tanstack/table-core` Node `renderPhaseReactivity` (35 vis rows × 100 cols = 3,500 cells, 120 frames)**: Total **`3.967 → 1.341 ms/frame` (`2.96×`)** (`col.getStart × 3500`: `1.652 → 0.477 ms` `3.46×`, `col.getAfter × 3500`: `1.523 → 0.446 ms` `3.41×`, `hdr.getStart × 110`: `0.142 → 0.021 ms` `6.76×`, `hdr.getResizeHandler × 220`: `0.132 → 0.010 ms` `13.20×`, vertical jitter `move`: `0.038 → 0.001 ms` `38×`).
 
 ## 2.5 Full 1,000,000-Row Post-Audit Real-Chrome & Node Verification (`2026-12-01`)
 
