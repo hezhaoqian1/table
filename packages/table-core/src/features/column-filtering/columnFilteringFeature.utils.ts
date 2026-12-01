@@ -61,8 +61,8 @@ export function column_getAutoFilterFn<
 
   // Nullable columns should be inferred from their first available value,
   // rather than changing filter behavior based on which row happens to lead.
-  for (let i = 0; i < rows.length; i++) {
-    const rowValue = rows[i]!.getValue(column.id)
+  for (const row of rows) {
+    const rowValue = row.getValue(column.id)
     if (rowValue != null) {
       value = rowValue
       break

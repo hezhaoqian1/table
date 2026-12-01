@@ -1005,115 +1005,94 @@ export function row_getToggleSelectedHandler<
     const table = row.table
     const checked = (e as { target: { checked: boolean } }).target.checked
     const anchorId = table._lastSelectedRowId
+    let ranged = false
     if (
-      table.options.enableRowRangeSelection === false ||
-      anchorId == null ||
-      !row_getCanMultiSelect(row) ||
-      !table.options.isRowRangeSelectionEvent?.(e) ||
-      !selectRowRange(row, anchorId, checked, opts)
+      table.options.enableRowRangeSelection !== false &&
+      anchorId != null &&
+      row_getCanMultiSelect(row) &&
+      table.options.isRowRangeSelectionEvent?.(e)
     ) {
-      row_toggleSelected(row, checked, opts)
+      const includeChildren = opts?.selectChildren ?? true
+      const rows = table.getRowsInDisplayOrder()
+      const prePaginated = table.getPrePaginatedRowModel()
+      const rowIndex =
+        rows[row._displayIndexCache] === row ? row._displayIndexCache : -1
+      if (rowIndex !== -1) {
+        const cachedAnchor = lastSelectedRowMap.get(table)
+        let anchorIndex = -1
+        if (
+          cachedAnchor &&
+          cachedAnchor.id === anchorId &&
+          (rows[cachedAnchor._displayIndexCache] as
+            | CachedAnchorRow
+            | undefined) === cachedAnchor
+        ) {
+          anchorIndex = cachedAnchor._displayIndexCache
+        } else if (
+          rows === prePaginated.rows &&
+          isStockFlatRowModel(prePaginated, true)
+        ) {
+          const n = +anchorId
+          if (n >= 0 && rows[n]?.id === anchorId) anchorIndex = n
+        } else {
+          for (let i = rows.length - 1; i >= 0; i--) {
+            if (rows[i]!.id === anchorId) {
+              anchorIndex = i
+              break
+            }
+          }
+        }
+        if (anchorIndex !== -1 && row_getCanMultiSelect(rows[anchorIndex]!)) {
+          const start = Math.min(anchorIndex, rowIndex)
+          const end = Math.max(anchorIndex, rowIndex)
+          table_setRowSelection(table, (old) => {
+            const noPredicates =
+              isAlwaysTrue(table.options.enableRowSelection) &&
+              isAlwaysTrue(table.options.enableMultiRowSelection)
+
+            if (
+              noPredicates &&
+              rows === prePaginated.rows &&
+              isStockFlatRowModel(prePaginated)
+            ) {
+              return applyFlatRange(old, prePaginated, start, end, checked)
+            }
+
+            const rowSelection = cloneMap(old)
+
+            for (let index = start; index <= end; index++) {
+              const rangeRow = rows[index]!
+              if (
+                !noPredicates &&
+                (!row_getCanSelect(rangeRow) ||
+                  !row_getCanMultiSelect(rangeRow))
+              ) {
+                continue
+              }
+              mutateRowIsSelected(
+                rowSelection,
+                rangeRow,
+                checked,
+                includeChildren,
+              )
+              if (!checked && opts?.deselectParents) {
+                pruneAncestorRowIds(rowSelection, rangeRow)
+              }
+            }
+
+            return rowSelection
+          })
+          ranged = true
+        }
+      }
     }
+    if (!ranged) row_toggleSelected(row, checked, opts)
 
     table._lastSelectedRowId = row.id
     lastSelectedRowMap.set(table, row)
   }
   if (!opts) rowToggleHandlerCache.set(row, handler)
   return handler
-}
-
-/**
- * Resolves and mutates an inclusive interval in the table's latest logical
- * display order.
- *
- * The anchor is resolved directly from the display-order row array without
- * materializing `rowsById`. Both endpoint display indexes must still identify
- * those rows in the current order and both endpoints must support
- * multi-selection. Eligible interval rows are applied through one row
- * selection updater; non-selectable and non-multi-selectable rows are skipped.
- * Returns `false` when the interaction should fall back to an ordinary toggle.
- */
-function selectRowRange<TFeatures extends TableFeatures, TData extends RowData>(
-  row: Row<TFeatures, TData>,
-  anchorId: string,
-  value: boolean,
-  opts?: ToggleSelectedOptions,
-): boolean {
-  const includeChildren = opts?.selectChildren ?? true
-  const table = row.table
-  const rows = table.getRowsInDisplayOrder()
-  const prePaginated = table.getPrePaginatedRowModel()
-
-  const rowIndex =
-    rows[row._displayIndexCache] === row ? row._displayIndexCache : -1
-  if (rowIndex === -1) {
-    return false
-  }
-
-  const cachedAnchor = lastSelectedRowMap.get(table)
-  let anchorIndex = -1
-  if (
-    cachedAnchor &&
-    cachedAnchor.id === anchorId &&
-    (rows[cachedAnchor._displayIndexCache] as CachedAnchorRow | undefined) ===
-      cachedAnchor
-  ) {
-    anchorIndex = cachedAnchor._displayIndexCache
-  } else if (
-    rows === prePaginated.rows &&
-    isStockFlatRowModel(prePaginated, true)
-  ) {
-    const n = +anchorId
-    if (n >= 0 && rows[n]?.id === anchorId) anchorIndex = n
-  } else {
-    for (let i = rows.length - 1; i >= 0; i--) {
-      if (rows[i]!.id === anchorId) {
-        anchorIndex = i
-        break
-      }
-    }
-  }
-
-  if (anchorIndex === -1 || !row_getCanMultiSelect(rows[anchorIndex]!)) {
-    return false
-  }
-
-  const start = Math.min(anchorIndex, rowIndex)
-  const end = Math.max(anchorIndex, rowIndex)
-
-  table_setRowSelection(table, (old) => {
-    const noPredicates =
-      isAlwaysTrue(table.options.enableRowSelection) &&
-      isAlwaysTrue(table.options.enableMultiRowSelection)
-
-    if (
-      noPredicates &&
-      rows === prePaginated.rows &&
-      isStockFlatRowModel(prePaginated)
-    ) {
-      return applyFlatRange(old, prePaginated, start, end, value)
-    }
-
-    const rowSelection = cloneMap(old)
-
-    for (let index = start; index <= end; index++) {
-      const rangeRow = rows[index]!
-      if (
-        !noPredicates &&
-        (!row_getCanSelect(rangeRow) || !row_getCanMultiSelect(rangeRow))
-      ) {
-        continue
-      }
-      mutateRowIsSelected(rowSelection, rangeRow, value, includeChildren)
-      if (!value && opts?.deselectParents) {
-        pruneAncestorRowIds(rowSelection, rangeRow)
-      }
-    }
-
-    return rowSelection
-  })
-
-  return true
 }
 
 function mutateRowIsSelected<

@@ -23,25 +23,6 @@ export function sameArray(
   return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
-function cloneRowWithSubRows<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  row: Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>,
-  subRows: Array<Row<TFeatures, TData>>,
-  table: Table_Internal<TFeatures, TData>,
-): Row<TFeatures, TData> {
-  const newRow = Object.create(
-    Object.getPrototypeOf(row),
-  ) as Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>
-  copyInstancePropertiesWithoutMemos(newRow, row)
-  newRow._displayIndexCache = -1
-  newRow.subRows = subRows
-  for (const fn of table._rowInstanceInitFns) fn(newRow)
-  if (!hasOwn(row, 'columnFilters')) copyLazyRowFilters(newRow, row)
-  return newRow
-}
-
 const flatFilteredRowModels = /* @__PURE__ */ new WeakSet<object>()
 
 export function isFlatFilteredRowModel(rowModel: object): boolean {
@@ -137,11 +118,20 @@ export function filterRows<
         const subRows = recurse(row.subRows, depth + 1)
         if (!fromLeafs || subRows.length || filterRowImpl(row)) {
           if (depth === 0 && subRows.length) hasSubRows = true
-          out.push(
-            sameArray(row.subRows, subRows)
-              ? row
-              : cloneRowWithSubRows(row, subRows, table),
-          )
+          if (sameArray(row.subRows, subRows)) {
+            out.push(row)
+          } else {
+            const newRow = Object.create(
+              Object.getPrototypeOf(row),
+            ) as Row<TFeatures, TData> &
+              Partial<Row_ColumnFiltering<TFeatures, TData>>
+            copyInstancePropertiesWithoutMemos(newRow, row)
+            newRow._displayIndexCache = -1
+            newRow.subRows = subRows
+            for (const fn of table._rowInstanceInitFns) fn(newRow)
+            if (!hasOwn(row, 'columnFilters')) copyLazyRowFilters(newRow, row)
+            out.push(newRow)
+          }
         }
       } else if (!fromLeafs || filterRowImpl(row)) {
         if (depth === 0 && row.subRows.length) hasSubRows = true

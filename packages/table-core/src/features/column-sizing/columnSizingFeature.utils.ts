@@ -24,13 +24,7 @@ type RegionData<TFeatures extends TableFeatures, TData extends RowData> = [
 ]
 
 type SizingLayout<TFeatures extends TableFeatures, TData extends RowData> = [
-  unknown,
-  unknown,
-  unknown,
-  unknown,
-  unknown,
-  unknown,
-  unknown,
+  Array<unknown>,
   ColumnSizingState | undefined,
   RegionData<TFeatures, TData>,
   RegionData<TFeatures, TData>,
@@ -86,7 +80,7 @@ function resolveHeaderSize<
   const sub = header.subHeaders
   if (!sub.length) return resolveColSize(header.column, sizing)
   let sum = 0
-  for (let i = 0; i < sub.length; i++) sum += resolveHeaderSize(sub[i]!, sizing)
+  for (const h of sub) sum += resolveHeaderSize(h, sizing)
   return sum
 }
 
@@ -131,40 +125,34 @@ function getSizingLayout<
   const o = table.options
   const s = getStateSource(table)
   const z = s.columnSizing?.get()
-  const d0 = o.columns
-  const d1 = o.defaultColumn
-  const d2 = s.columnOrder?.get()
-  const d3 = s.columnPinning?.get()
-  const d4 = s.columnVisibility?.get()
-  const d5 = s.grouping?.get()
-  const d6 = o.groupedColumnMode
+  const deps: Array<unknown> = [
+    o.columns,
+    o.defaultColumn,
+    s.columnOrder?.get(),
+    s.columnPinning?.get(),
+    s.columnVisibility?.get(),
+    s.grouping?.get(),
+    o.groupedColumnMode,
+  ]
 
   const t = table as unknown as { _sz?: SizingLayout<TFeatures, TData> }
   const p = t._sz
-  const same =
-    p &&
-    p[0] === d0 &&
-    p[1] === d1 &&
-    p[2] === d2 &&
-    p[3] === d3 &&
-    p[4] === d4 &&
-    p[5] === d5 &&
-    p[6] === d6
-  if (same && p[7] === z) return p
+  const same = !!p && deps.every((d, i) => d === p[0][i])
+  if (same && p[1] === z) return p
 
-  const st = buildRegion(table, 'start', z, same ? p[10] : undefined)
-  const en = buildRegion(table, 'end', z, same ? p[11] : undefined)
-  const all = buildRegion(table, undefined, z, same ? p[8] : undefined)
+  const st = buildRegion(table, 'start', z, same ? p[4] : undefined)
+  const en = buildRegion(table, 'end', z, same ? p[5] : undefined)
+  const all = buildRegion(table, undefined, z, same ? p[2] : undefined)
   const ct =
     st[0].length || en[0].length
-      ? buildRegion(table, 'center', z, same ? p[9] : undefined)
+      ? buildRegion(table, 'center', z, same ? p[3] : undefined)
       : all
   const off =
-    same && all === p[8] && ct === p[9] && st === p[10] && en === p[11]
-      ? p[12]
+    same && all === p[2] && ct === p[3] && st === p[4] && en === p[5]
+      ? p[6]
       : { all: all[2], center: ct[2], start: st[2], end: en[2] }
 
-  return (t._sz = [d0, d1, d2, d3, d4, d5, d6, z, all, ct, st, en, off])
+  return (t._sz = [deps, z, all, ct, st, en, off])
 }
 
 /**
@@ -238,7 +226,7 @@ export function table_getColumnOffsets<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): ColumnOffsetsByPosition {
-  return getSizingLayout(table)[12]
+  return getSizingLayout(table)[6]
 }
 
 function getColumnOffset<
@@ -250,7 +238,7 @@ function getColumnOffset<
   position: ColumnPinningPosition | 'center' | undefined,
   side: 'starts' | 'afters',
 ): number {
-  return getSizingLayout(column.table)[12][position || 'all'][side][column.id] ?? 0
+  return getSizingLayout(column.table)[6][position || 'all'][side][column.id] ?? 0
 }
 
 export function column_getStart<
@@ -414,12 +402,10 @@ export function table_resetColumnSizing<
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
   table_setColumnSizing(
     table,
-    defaultState
-      ? makeObjectMap()
-      : Object.assign(
-          makeObjectMap<number>(),
-          cloneState(table.initialState.columnSizing ?? {}),
-        ),
+    Object.assign(
+      makeObjectMap<number>(),
+      defaultState ? undefined : cloneState(table.initialState.columnSizing),
+    ),
   )
 }
 
@@ -437,7 +423,7 @@ export function table_getTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getSizingLayout(table)[8][3]
+  return getSizingLayout(table)[2][3]
 }
 
 /**
@@ -455,7 +441,7 @@ export function table_getStartTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getSizingLayout(table)[10][3]
+  return getSizingLayout(table)[4][3]
 }
 
 /**
@@ -472,7 +458,7 @@ export function table_getCenterTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getSizingLayout(table)[9][3]
+  return getSizingLayout(table)[3][3]
 }
 
 /**
@@ -489,5 +475,5 @@ export function table_getEndTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return getSizingLayout(table)[11][3]
+  return getSizingLayout(table)[5][3]
 }

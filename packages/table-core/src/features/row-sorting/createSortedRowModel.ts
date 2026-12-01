@@ -203,7 +203,12 @@ function tryFastFlatSort<
       const order = new Array<number>(k)
       for (let i = 0; i < k; i++) order[i] = i
       const cmpAsc = (a: number, b: number) =>
-        comparePreparedValues(col, unique[a], unique[b], rows, 0, 0) * dir
+        unique[a] === unique[b]
+          ? 0
+          : (col[8] as (x: unknown, y: unknown) => number)(
+              unique[a],
+              unique[b],
+            )
       order.sort(cmpAsc)
       const rank = new Uint32Array(k)
       let r = 0
@@ -259,27 +264,6 @@ function tryFastFlatSort<
   const out = new Array<Row<TFeatures, TData>>(len)
   for (let i = 0; i < len; i++) out[i] = rows[src[i]!]!
   return out
-}
-
-function comparePreparedValues<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  entry: ResolvedSortEntry<TFeatures, TData>,
-  va: unknown,
-  vb: unknown,
-  rows: Array<Row<TFeatures, TData>>,
-  ia: number,
-  ib: number,
-): number {
-  const r = entry[8]
-    ? entry[6]
-      ? va === vb
-        ? 0
-        : (entry[8] as (a: unknown, b: unknown) => number)(va, vb)
-      : entry[8](va, vb, rows[ia]!, rows[ib]!, entry[0])
-    : entry[5](rows[ia]!, rows[ib]!, entry[0])
-  return r !== 0 ? r * entry[3] : 0
 }
 
 /**
@@ -621,8 +605,14 @@ function _createSortedRowModel<
           return va === UNDEFINED_KEY ? undefOrder : -undefOrder
         }
 
-        const r = comparePreparedValues(entry, va, vb, rows, ia, ib)
-        if (r !== 0) return r
+        const r = entry[8]
+          ? entry[6]
+            ? va === vb
+              ? 0
+              : (entry[8] as (a: unknown, b: unknown) => number)(va, vb)
+            : entry[8](va, vb, rows[ia]!, rows[ib]!, entry[0])
+          : entry[5](rows[ia]!, rows[ib]!, entry[0])
+        if (r !== 0) return r * entry[3]
       }
       return strictlyIncreasingIndex
         ? ia - ib

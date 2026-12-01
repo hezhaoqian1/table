@@ -125,12 +125,9 @@ export function column_getAutoSortFn<
   const sortFns: Record<string, SortFn<TFeatures, TData>> | undefined =
     column.table._rowModelFns.sortFns
 
-  const firstRows = getAutoSampleRows(column)
-
   let sortFnName: string | undefined
-
-  for (let i = 0; i < firstRows.length && i < 10; i++) {
-    const value = firstRows[i]!.getValue(column.id)
+  for (const row of getAutoSampleRows(column).slice(0, 10)) {
+    const value = row.getValue(column.id)
 
     if (Object.prototype.toString.call(value) === '[object Date]') {
       sortFnName = 'datetime'
@@ -182,10 +179,8 @@ export function column_getAutoSortDir<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  const firstRows = getAutoSampleRows(column)
-
-  for (let i = 0; i < firstRows.length && i < 10; i++) {
-    const value = firstRows[i]!.getValue(column.id)
+  for (const row of getAutoSampleRows(column).slice(0, 10)) {
+    const value = row.getValue(column.id)
     if (value != null) return typeof value === 'string' ? 'asc' : 'desc'
   }
 

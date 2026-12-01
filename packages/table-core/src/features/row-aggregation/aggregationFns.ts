@@ -62,43 +62,6 @@ function reduceRange(
   let max: RangeValue | undefined
   let minNumber = 0
   let maxNumber = 0
-  if (key !== undefined && rows.length) {
-    const v0 = (
-      rows[0]!.original as Record<string, unknown> | null | undefined
-    )?.[key]
-    if (typeof v0 === 'number') {
-      let lo = v0
-      let hi = v0
-      if (mode > 0) {
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && v < lo) lo = v
-        }
-        return lo
-      }
-      if (mode < 0) {
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && v > hi) hi = v
-        }
-        return hi
-      }
-      for (let i = 1; i < rows.length; i++) {
-        const v = (
-          rows[i]!.original as Record<string, unknown> | null | undefined
-        )?.[key]
-        if (typeof v === 'number') {
-          if (v < lo) lo = v
-          if (v > hi) hi = v
-        }
-      }
-      return [lo, hi]
-    }
-  }
   // 0=none, 1=number, 2=date
   let kind: 0 | 1 | 2 = 0
   for (let i = 0; i < rows.length; i++) {
@@ -145,8 +108,7 @@ function mergeRange(
   let lo: RangeValue | undefined
   let hi: RangeValue | undefined
   let kind: 0 | 1 | 2 = 0
-  for (let i = 0; i < subRowResults.length; i++) {
-    const item = subRowResults[i]
+  for (const item of subRowResults) {
     let a: unknown = item
     let b: unknown = item
     if (mode === 0) {
@@ -191,8 +153,7 @@ function makeRangeAggFn<TResult>(
 
 function mergeSum(subRowResults: ReadonlyArray<unknown>): number {
   let sum = 0
-  for (let i = 0; i < subRowResults.length; i++) {
-    const value = subRowResults[i]
+  for (const value of subRowResults) {
     if (typeof value === 'number') sum += value
   }
   return sum
@@ -201,11 +162,8 @@ function mergeSum(subRowResults: ReadonlyArray<unknown>): number {
 function collectUnique(
   context: AggregationContext<any, any, unknown>,
 ): Set<unknown> {
-  const rows = context.rows
   const values = new Set<unknown>()
-  for (let i = 0; i < rows.length; i++) {
-    values.add(context.getValue(rows[i]!))
-  }
+  for (const row of context.rows) values.add(context.getValue(row))
   return values
 }
 
@@ -273,11 +231,10 @@ export const aggregationFn_mean = /* @__PURE__ */ tagAggFn<
 >(
   {
     aggregate: (context) => {
-      const rows = context.rows
       let count = 0
       let sum = 0
-      for (let i = 0; i < rows.length; i++) {
-        const numberValue = toMeanNumber(context.getValue(rows[i]!))
+      for (const row of context.rows) {
+        const numberValue = toMeanNumber(context.getValue(row))
         if (!Number.isNaN(numberValue)) {
           count++
           sum += numberValue
@@ -288,37 +245,6 @@ export const aggregationFn_mean = /* @__PURE__ */ tagAggFn<
   },
   1,
 )
-
-function quickselect(arr: Float64Array, right: number, k: number): void {
-  let lo = 0
-  let hi = right
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1
-    const a = arr[lo]!
-    const b = arr[mid]!
-    const c = arr[hi]!
-    const pivot =
-      a < b ? (b < c ? b : a < c ? c : a) : a < c ? a : b < c ? c : b
-    let lt = lo
-    let i = lo
-    let gt = hi
-    while (i <= gt) {
-      const v = arr[i]!
-      if (v < pivot) {
-        arr[i++] = arr[lt]!
-        arr[lt++] = v
-      } else if (v > pivot) {
-        arr[i] = arr[gt]!
-        arr[gt--] = v
-      } else {
-        i++
-      }
-    }
-    if (k < lt) hi = lt - 1
-    else if (k > gt) lo = gt + 1
-    else return
-  }
-}
 
 /**
  * Computes the median of the numeric row values. Non-numeric values are
@@ -350,15 +276,9 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn<
         }
       }
       if (!count) return undefined
+      values.subarray(0, count).sort()
       const mid = count >> 1
-      quickselect(values, count - 1, mid)
-      if (count & 1) return values[mid]
-      let maxLeft = values[0]!
-      for (let i = 1; i < mid; i++) {
-        const v = values[i]!
-        if (v > maxLeft) maxLeft = v
-      }
-      return (maxLeft + values[mid]!) / 2
+      return count & 1 ? values[mid] : (values[mid - 1]! + values[mid]!) / 2
     },
   },
   0,
@@ -413,10 +333,10 @@ export const aggregationFn_last = /* @__PURE__ */ tagAggFn<
 >(
   {
     aggregate: (context) => {
-      const row = context.rows[context.rows.length - 1]
+      const row = context.rows.at(-1)
       return row ? context.getValue(row) : undefined
     },
-    merge: ({ subRowResults }) => subRowResults[subRowResults.length - 1],
+    merge: ({ subRowResults }) => subRowResults.at(-1),
   },
   3,
 )
