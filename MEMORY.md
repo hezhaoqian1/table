@@ -1,66 +1,66 @@
-# 会话状态与常驻注册表（2026-12-01）
+# 会话状态与常驻注册表（2026-12-01 更新）
 
-- **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；本地领先 `github` 约 132 个提交，GitHub 登录未恢复前暂不推送）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、不动 `stash@{0}`（旧实验暂存）。
+- **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；GitHub 登录未恢复前**暂不推送**）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、**绝对不动 `stash@{1}`**（旧实验暂存 `wip: specialized 1-2 col filter loop`）。
 - **常驻子代理（`Model: inherit`，长期复用，按 `D:\oss-labs\SUBAGENT_POLICY.md`）**：
   - `reviewer-agent`（只读黑脸审查官）：`3056ed85-4f5a-4178-aae7-b5c3d6c54563`
-  - `table-core-agent`（仅改 `packages/table-core/src/`）：`6287b2da-cff9-40b1-8678-6c9fabb29603`
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-86`）。
+  - `table-core-agent`（仅改 `packages/table-core/src/`）：原会话 `6287b2da-cff9-40b1-8678-6c9fabb29603` 运行 4h+ 上下文膨胀已按策略退役，**将启新会话并直接读取下方交接**。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-581`）。
 
-## 一、已完成并提交的工作（全量 73/73 Vitest `1,630/1,630`、ESLint 0/0、tsc、declaration-emit、publint 均过）
+## 一、已完成并提交的工作（最新 `HEAD = f24eb869`）
 
-完整历史见 `HOURLY_BRIEF.md`，最近四个里程碑：
-1. **1M 行展开 & 3 级分组局部展开零叶子克隆**（`bb3c4ee8`、`7375c839`、`4118f026`）：3 级分组展开顶层组 **`1,600.04 ms (+403.4 MB) → 0.15 ms (+0 MB)`（`10,803.8×`）**，平表全展开 **`1,310.8×`**。
-2. **100 列列宽拖拽体验 + 真 Chrome 6 场景基准**（`1f14b1f3`、`56d19605`，`Resize100cBench.tsx` `?mode=resize100c`）：纯 `table-core` **`3.97 → 1.34 ms/帧`（`2.96×`）**；真 Chrome `p50` **`21.80 → 14.30 ms`**（掉帧 `44/60 → 20/60`），垂直手抖 **`-50%`**。
-3. **100 万行行选择全链路优化 + 真 Chrome A/B**（`488c29cd`、`a7be7a1d`，`Select1mBench.tsx` `?mode=select1m_audit`，Test 53）：真 Chrome Shift 取消 100 行 **`195.9 → 12.8 ms`（`15.3×`）**、清空 **`163.2 → 4.2 ms`（`38.9×`）**、自定义 `getRowId` Shift **`117.8 (+24.4 MB) → 21.9 ms (+0.4 MB)`**、单击行 `React.memo` 重渲染 **`24 → 1`**。
-4. **100 万行 `column-faceting` 全链路优化 + 3 轮红队 `APPROVE` + 真 Chrome/Node A/B**（`66b3bd1b`，`Facet1mBench.tsx` `?mode=facet1m`，Tests 54–55）：
-   - 真 Chrome 1M：首屏 7 分面 **`480.4 → 337.8 ms`（`1.42×`，控件 `14 → 7`）**、内联 `columns` 重渲染 **`144.3 → 2.1 ms`（`68.71×`，控件 `7 → 0`）**、筛选态内联列 **`64.7 → 3.6 ms`（`17.97×`，控件 `7 → 0`）**、1 列筛选 200k **`82.0 → 45.7 ms`（`1.79×`）**、清空回 1M（全校验）**`171.1 → 20.1 ms`（`8.51×`）**、换 1M 数据 **`226.0 → 158.9 ms`（`1.42×`）**；
-   - Node 1M：内联列 **`826.2×` / `263.9×`**、清空回 1M **`7.76×`**、换 1M 数据 **`1.68×`**、高基数 100k 唯一值 **`328.67 → 261.46 ms`（`1.26×`）**；
-   - 包体基线：`constructTable` **`5,997 B / 6,000 B`（PASS，+0 B）**，tree-shaking `222 / 244 / 217 B`（PASS，+0 B），`everything` **`33,494 B`**（`+2,052 B` 全部在可选 `columnFacetingFeature` 内）。
+全仓 **73/73 Vitest `1,631/1,631` 全部通过（0 失败，0 `any` / `@ts-ignore` / `eslint-disable`）**，`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,869 B / 30,000 B`**，`131 B` 余量；`constructTable` = **`5,997 B / 6,000 B`**，`3 B` 余量；tree-shaking `222 / 244 / 217 B <= 300 B`）。
 
-## 二、当前工作区状态
-- `column-faceting` 核心优化、Tests 54–55、1M 真 Chrome 基准与文档全部完成提交，工作区干净；等待用户从 `HOURLY_BRIEF.md` 的 3 个下一步分叉选项中拍板（默认推进下一轮 1M 热点排雷/3 级分组真 Chrome 基准）。
+最近落地提交：
+1. `66b3bd1b` + `0c982aba`：100 万行 `column-faceting` 优化、Tests 54–55 与真 Chrome 基准（已做独立 clean worktree 抽查：改动前 Tests 54–55 `2 failed`，改动后 `2 passed`）。
+2. `b7d63b45`：`test(lab): add 1M grouped React Chromium benchmark and record 30kB decisions`（新增 `benchmarks/lab/react-e2e/src/Group1mBench.tsx`、`App.tsx` 与 `DECISIONS.md`）。
+3. `f24eb869`：`perf(table-core): prune low-ROI fast paths to restore 30 kB bundle hard line`（**30 kB 硬线回收**，18 文件 `+410/-1,670`，`33,494 B → 29,869 B`；含 `[C1-4]` `rowSelectionFeature.utils.ts` 单选模式守卫、3 轮红队 `APPROVE` 及 `grouping-aggregation-equivalence.test.ts` 深层同列 `unique` 回归测试；36 场景 `vs-main` 交替基准 `36/36 parity OK, 0 slower`，7/7 200k 精简路径 `4.99×–37.94×` 快于 `main`）。
 
-## 三、踩过的坑（务必避开）
+## 二、`table-core-agent` 轮换交接（仅此一次，供新 `table-core-agent` 首轮必读）
 
-1. **Windows 工具链**：PowerShell 5.1 无 `&&`（用 `;`）；全局 `pnpm.ps1` 受 ExecutionPolicy 限制，且 `attw`/`publint` 默认调 `pnpm pack` 会挂 → 一律用 `node` 直接调 `tsdown`/`vitest`/`eslint`/`tsc`/`size-limit`，`publint` 用 `publint.cmd --strict --pack npm`；**不要跑 `nx build @tanstack/table-core`**。
-2. **Playwright 浏览器**：机器缺默认 `chromium_headless_shell`，E2E 脚本已内置回退到 `%LOCALAPPDATA%\ms-playwright\chromium-*\chrome-win64\chrome.exe` 或系统 Chrome/Edge。
-3. **包体硬边界**：`constructTable` 只剩 **3 B** 余量（`5,997 / 6,000 B`），**绝不随手改 `src/core/` 和 `src/utils.ts`**；不改 `size-limit` 配置，超出 30 kB 须在 `HOURLY_BRIEF.md` 说清值不值。
-4. **V8 性能与框架语义坑**：
-   - 100 万自定义字符串 ID 写普通对象 `obj[id]` 会触发 V8 全局字符串 intern 风暴（400–500 ms），小集合用 `Set<string>`；100 万键字典做 `for..in` 会物化 `EnumCache`（500+ ms）。
-   - `facetedMemoDeps.ts` 里不要把混合类型塞进数组 tuple（`uAcc`/`mAcc`）或抽 `readPlainCell` 小函数，否则破坏 `PACKED_DOUBLE_ELEMENTS` 与单态 IC（实测 F8/F9 倒退 1.7–1.8×），保持平铺并行数组 + 内联 `row.original[key]`。
-   - `react-e2e` 的 `useTable` 传 `features`（不是 `_features`）；最深分组行 `subRows` 是原型懒 getter（`!Object.hasOwn(row, 'subRows')`）。
+- **角色与硬边界**：只编辑 `packages/table-core/src/`；**严禁**运行 `vitest`/`tsc`/`eslint`/`tsdown`/`size-limit`/benchmark/Playwright 等重命令（由主协调者串行执行）；**严禁**执行 `git commit`/`git push`/`git stash drop`；**严禁**修改 `size-limit` 配置；**严禁**新增 `any` / `@ts-ignore` / `eslint-disable`。
+- **已完成（勿重做）**：
+  - Option-C 30 kB 精简全集 + `[C1-4]`（`rowSelectionFeature.utils.ts` `enableMultiRowSelection === false`）+ `/* @__PURE__ */`（`columnSizingFeature.utils.ts`、`columnResizingFeature.utils.ts`）+ `evalChild` 深层同列守卫（`rowAggregationFeature.utils.ts`）均已合并到 **`f24eb869`**。
+- **未完成（保留在 `stash@{0}`：`wip: audit fixes C1-1..C4-4 + Commit A lazy deepest-group sort`）**：
+  1. **下一单主题提交（Commit 4 — 独立只读审计确认缺陷修复，严守 `constructTable <= 6,000 B` & `everything <= 30,000 B`）**：
+     - `[C1-1]` `packages/table-core/src/core/rows/coreRowsFeature.ts`：`table_getRowsInDisplayOrder` 的 `memoDeps` 在 `paginateExpandedRows === false` 时纳入 `o.getIsRowExpanded`。
+     - `[C1-2]` `packages/table-core/src/core/rows/coreRowsFeature.ts` + `packages/table-core/src/features/column-faceting/facetedMemoDeps.ts`：`markStockFn(prototype.getUniqueValues)` + `getRowProtoGetUniqueValues` 用 `isStockFn(fn)` 校验，防止自定义 `row.getUniqueValues` 原型覆盖绕过缓存。
+     - **注意 `constructTable` 只剩 3 B 余量（`5,997 / 6,000 B`）**：`stash@{0}` 里对 `coreRowsFeature.utils.ts` 加的 tuple 缓存（`+80 B`）会导致 `constructTable = 6,095 B` FAIL，**不要合入那个 tuple 缓存**；只需采用 `row_getUniqueValues` 无损精简（`-25 B`）来抵消 `[C1-1]`/`[C1-2]`（`+15 B`），保证 `constructTable <= 6,000 B`！
+     - `[C4-1]` `packages/table-core/src/core/internalCache.ts` + `packages/table-core/src/features/column-grouping/columnGroupingFeature.ts` + `packages/table-core/src/features/column-grouping/createGroupedRowModel.ts`：把 `_groupingValuesCache` 从 `initRowInstanceData` 逐行预分配改为原型懒初始化 `defineLazyProp(prototype, '_groupingValuesCache', makeObjectMap)` + `hasOwn` 守卫 + `isFlatInput` 内联循环（100 万行省 ~75 MB，100k core 创建提速 `7.35×`）。
+     - `[C4-4]` 宽表（100 列 × 500 次无关 `setColumnSizing` tick）`memoDeps` O(1) 优化：仅在 **完全健全且 `everything <= 30,000 B`** 前提下合入；**切记避坑**——不能仅以 `[o.columns, o.defaultColumn]` 缓存全局筛选/分面签名（会漏掉 `grouping`/`groupedColumnMode`/`coreRowModel`/`isStockFn(table.getColumn)`/`isStockFn(table.getAllLeafColumns)`/`isStockFn(o.getColumnCanGlobalFilter)` 导致 3 个单测和红队阻塞）；若要做，必须以 `table.getAllLeafColumns()` + `table.getCoreRowModel()` + 对应 `isStockFn` 守卫为键，或先只修分组 `createGroupedRowModel` 的 `[o.columns, o.defaultColumn]`（加 `isStockFn(table.getAllFlatColumns)` + `isStockFn(table.getColumn)` 守卫）。
+     - 测试由主协调者从 `stash@{0}` 迁入 `Test 57`（`packages/table-core/tests/lab/redteam-audit-regressions.test.ts`）。
+  2. **再下一单主题提交（Commit 5 — Commit A：分组最深层懒排序 + `[C1-3]` 异常安全）**：
+     - `packages/table-core/src/features/row-sorting/createSortedRowModel.ts`：从 `stash@{0}` 迁入 `cloneDeferredDeepest` 最深分组懒排序，并确保 `[C1-3]`（`setGroupedRowRawRows`/`deferredSource.delete` 放在 `sortLevel` 成功之后，抛错的 `sortFn` 不破坏懒状态）；要求 `everything <= 30,000 B`（必要时做零回退无损压缩）；配套 `Test 56`（Sections 1–9）。
+- **踩过的坑（务必避开）**：
+  1. **30 kB & 6 kB 双硬线**：`everything` 目前 **`29,869 B / 30,000 B`**（余量 `131 B`），`constructTable` **`5,997 B / 6,000 B`**（余量 `3 B`）。绝不碰 `size-limit` 配置；非必要不改 `src/core/` 与 `src/utils.ts`。
+  2. **V8 性能红线**：
+     - `aggregationFns.ts:reduceRange` 里 3 个独立数值循环 PC（`mode > 0` / `mode < 0` / `mode === 0`）**严禁合并**，否则 `KeyedLoadIC` 退化为 megamorphic；
+     - `makeFastColMatcher` 保持 `orig[pk]` 内联；
+     - 不要把混合类型塞进 JS 数组 tuple 或抽小辅助读单元格函数，否则破坏 `PACKED_DOUBLE_ELEMENTS` 与单态 IC；
+     - 100 万自定义字符串 ID 写普通对象 `obj[id]` 会触发 V8 全局字符串 intern 风暴，小集合用 `Set<string>`；
+     - 不要在按 `O(N)` 规模创建的每行实例上调用 `Object.defineProperty`（必须放在共享原型上）。
+  3. **已验证不能踩的 `memoDeps` 缓存坑**：`createFilteredRowModel.ts` 的 `gSigGen`/`cfSigGen` 和 `facetedMemoDeps.ts` 的 `getGlobalFacetSigGen` 若只跟踪 `[o.columns, o.defaultColumn]` 会在 `groupedColumnMode`、自定义 `coreRowModel`、覆盖 `table.getColumn`/`getAllLeafColumns`/`getColumnCanGlobalFilter` 时返回陈旧依赖（已在 `f24eb869` 按红队 Option A 移除）。
+  4. **Windows 工具链**：PowerShell 5.1 无 `&&`（用 `;`）；禁止调 `pnpm.ps1` 和 `nx build`；`stash@{0}` 在 PowerShell 中必须加引号 `'stash@{0}'`；不要用 `Set-Content` 写含非 ASCII 文件；构建后须跑 `scripts/rewrite-table-core-dts.mjs`；`src/core/headers/buildHeaderGroups.ts:138` 有上游既有 lint 项，只对修改过的 `src/` 跑 `eslint --max-warnings=0`。
 
-## 四、下一步打算做什么
-
-1. **优先交付用户刚要的结果**（用户原话："faceting 这块的回归测试补完以后，一百万行 Node 和 Chrome 的 A/B 结果贴我看看"）：重编 `table-core`（after）并用临时 `git worktree` 编 `a7be7a1d`（before），跑 `run-facet1m-node-ab.mjs` 与 `run-facet1m-chrome-ab.mjs`（各 3 轮交替、校验 parity），把 Node + 真 Chrome A/B 对比表贴给用户。
-2. **收尾提交**：跑全量 73 文件 Vitest、`publint --strict --pack npm`、`size-limit --json`（如 Brotli 增量偏大且有低风险瘦身空间可顺手压缩并在 `HOURLY_BRIEF.md` 说明），分单主题提交 `column-faceting` + Test 54 与 `Facet1mBench.tsx` + `HOURLY_BRIEF.md`。
-
-## 五、常用测试与基准命令（Windows PowerShell，工作目录 `D:\oss-labs\tanstack-table`）
+## 三、常用验证与复现命令（主协调者串行执行，工作目录 `D:\oss-labs\tanstack-table`）
 
 ```powershell
-# 1. 构建 table-core（每次跑 Node/Chrome 基准或 size-limit 前先跑）
-cd D:\oss-labs\tanstack-table\packages\table-core; node ../../node_modules/tsdown/dist/run.mjs --no-attw --no-publint
+# 1. 构建 + dts 路径重写 + 类型 + 声明发射 + publint + 精确体积
+cd D:\oss-labs\tanstack-table\packages\table-core
+node ../../node_modules/tsdown/dist/run.mjs --no-publint; node ../../scripts/rewrite-table-core-dts.mjs
+node ../../node_modules/typescript/bin/tsc --noEmit; node ../../node_modules/typescript/bin/tsc -p tests/tsconfig.declaration-emit.json --noEmit
+& "..\..\node_modules\.bin\publint.cmd" --strict --pack npm
+node ../../node_modules/size-limit/bin.js --json
 
-# 2. 定向 & 全量测试（严格单重任务，全量务必 --maxWorkers=2）
-cd D:\oss-labs\tanstack-table\packages\table-core; node ../../node_modules/vitest/vitest.mjs run tests/lab/redteam-audit-regressions.test.ts tests/createFacetedRowModels.test.ts tests/columnFacetingFeature.test.ts tests/lab/faceting-filtering-equivalence.test.ts --maxWorkers=1
-cd D:\oss-labs\tanstack-table\packages\table-core; node ../../node_modules/vitest/vitest.mjs run --maxWorkers=2
+# 2. 定向 & 全量 Vitest（严格单重任务，全量务必 --maxWorkers=2）
+& "..\..\node_modules\.bin\vitest.cmd" run tests/lab/redteam-audit-regressions.test.ts --maxWorkers=1
+& "..\..\node_modules\.bin\vitest.cmd" run --maxWorkers=2
 
-# 3. Lint / 类型 / 声明发射 / 包发布校验 / 体积
-cd D:\oss-labs\tanstack-table\packages\table-core; node ../../node_modules/eslint/bin/eslint.js src/features/column-faceting tests/lab/redteam-audit-regressions.test.ts --max-warnings=0
-cd D:\oss-labs\tanstack-table\packages\table-core; node ../../node_modules/typescript/bin/tsc --noEmit; node ../../node_modules/typescript/bin/tsc -p tests/tsconfig.declaration-emit.json --noEmit
-cd D:\oss-labs\tanstack-table\packages\table-core; & "..\..\node_modules\.bin\publint.cmd" --strict --pack npm
-cd D:\oss-labs\tanstack-table\packages\table-core; node ../../node_modules/size-limit/bin.js --json
+# 3. 修改文件 ESLint 0 warning
+node ../../node_modules/eslint/bin/eslint.js <modified-src-files...> --max-warnings=0
 
-# 4. 1M Node A/B（需先用临时 git worktree 编一份 a7be7a1d 的 index.js 作为 <beforeIndexJs>）
-$scratch = 'C:\Users\hezha\.gemini\antigravity-cli\brain\e26a9791-401f-4e78-bcd0-919634e2f637\scratch'
-node --expose-gc "$scratch\run-facet1m-node-ab.mjs" "<beforeIndexJs>" "packages/table-core/dist/index.js" "$scratch\res-node-facet1m-ab.json" 3
-
-# 5. 构建 React E2E 包 & 跑 1M 真 Chrome A/B（before/after 各用对应 TABLE_CORE_ENTRY 编到不同 E2E_OUT_DIR）
-$env:TABLE_CORE_ENTRY = (Resolve-Path 'packages/table-core/dist/index.js').Path
-$env:E2E_OUT_DIR = "$scratch\dist-facet1m-after"
-node examples/react/virtualized-rows/node_modules/vite/bin/vite.js build -c benchmarks/lab/react-e2e/vite.config.mjs
-node "$scratch\run-facet1m-chrome-ab.mjs" "$scratch\dist-facet1m-before" "a7be7a1d" "$scratch\dist-facet1m-after" "wip-facet" "$scratch\res-chrome-facet1m-ab.json" 3
+# 4. 查看 stash@{0} 里尚未合入的差异（切勿 touch stash@{1}）
+git diff --stat f24eb869 'stash@{0}'
 ```
 
 ---

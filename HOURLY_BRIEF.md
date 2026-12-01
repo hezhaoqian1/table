@@ -1,4 +1,19 @@
-# Milestone Brief — 1M-Row Column Faceting Overhaul (`Inline Cols 144.3→2.1 ms 68.7×`, `Clear 171.1→20.1 ms 8.5×`, `Filter 1 Col 82→45.7 ms`, `Swap 226→158.9 ms`) + 1M Selection + 100-Col Drag (`33,494 B`, `2026-12-01 18:58 +08:00`)
+# Milestone Brief — 30 kB Hard-Line Recovery (`33,494 → 29,869 B`, 5/5 PASS), Read-Only Audit & `66b3bd1b` Spot-Check (`2026-12-01 23:14 +08:00`)
+
+> **30 kB 打包硬线全量回归 + 独立只读审计 + 最大提交抽查（`b7d63b45`、`f24eb869`）**：
+> - **打包硬线全部回归绿灯（`f24eb869`，18 文件 `+410/-1,670`，红队 3 轮严审 `APPROVE`）**：
+>   - `@tanstack/table-core (everything)`：**`33,494 B → 29,869 B / 30,000 B`**（`PASS`，`-3,625 B`，留出 `131 B` 余量，未改 `size-limit` 配置）；
+>   - `constructTable (core features only)`：**`5,997 B / 6,000 B`**（`PASS`，`+0 B`）；
+>   - Tree-shaking：`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）；
+>   - 全仓 **73/73 Vitest `1,631/1,631`（0 失败）**、`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm` 全绿；含 `[C1-4]` 单选模式守卫及红队第 2 轮审出的 `evalChild` 深层同列 `unique` 回归测试。
+> - **最大近期提交抽查（`66b3bd1b`，Tests 54–55）**：独立干净 `git worktree` 实证——`src @ f68a3ef3` + `tests @ 66b3bd1b` 时 **`2 failed | 53 skipped` (`BEFORE_EXIT_CODE=1`)**（Test 54 `:5349` 内联列引用稳定失败、Test 55 `:5927` 合成行 `getUniqueValues` 返回空 `Map`），合入 `src @ 66b3bd1b` 后 **`2 passed | 53 skipped` (`AFTER_EXIT_CODE=0`)**。
+> - **独立只读审计 & `vs-main @ 6d48b56f` 回归实测**：
+>   - 36 场景交替基准（含 7/7 20k 非 ASCII / Unicode `İstanbul`/`K`/`ſ`/`Straße`/`Σ/σ/ς`/`café`/CJK/emoji）：**`36/36 parity OK，0 slower`**（Unicode `1.95×–4.89×`、小表 `1.0–3.79×`、50k 高基数 `4.58×–11.76×`、50k 混合 `5.25×–15.81×`）；
+>   - 7 场景 200k 精简路径 vs `main`：**7/7 `parity OK`，`4.99×–37.94×` 快于 `main`**；
+>   - 审出 0 处排序不稳定或非 ASCII 分叉，实锤 4 处缓存/状态缺陷（`[C1-1]`..`[C1-4]`，其中 `[C1-4]` 已合入 `f24eb869`）、2 处 `/* @__PURE__ */`（已合入 `f24eb869`）与 `[C4-1]`/`[C4-4]` 热点。
+> - **已拆主题清理工作区**：`b7d63b45`（1M 分组真 Chrome 基准 `Group1mBench.tsx` + 30 kB `DECISIONS.md`）与 `f24eb869`（30 kB 精简回收）均已独立提交；剩余审计修复（`[C1-1]`/`[C1-2]`/`[C4-1]`/`[C4-4]` + Test 57）与 Commit A（最深分组懒排序 + `[C1-3]` + Test 56）干净暂存于 `stash@{0}`，旧 4h `table-core-agent` 已退役并在 `MEMORY.md` 完成交接，即将拉起新 `table-core-agent` 逐主题落地。
+
+## Previous Milestone — 1M-Row Column Faceting Overhaul (`Inline Cols 144.3→2.1 ms 68.7×`, `Clear 171.1→20.1 ms 8.5×`, `Filter 1 Col 82→45.7 ms`, `Swap 226→158.9 ms`) (`2026-12-01 18:58 +08:00`)
 
 > **100 万行 `column-faceting` 全链路优化落地（`66b3bd1b`，红队 3 轮严审 `APPROVE`）**：全仓 **73/73 Vitest `1,630/1,630` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint`（改动文件 0/0）/ `tsc` / `declaration-emit` / `publint --strict --pack npm` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`，`+0 B`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`，`+0 B`）。
 > - **核心改动与实测收益（`a7be7a1d` 基线 vs `66b3bd1b`，3 轮交替中位数，全部 `parity = OK`，全程 `lazyFlatRows/lazyById = true`）**：
