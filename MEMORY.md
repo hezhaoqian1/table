@@ -1,35 +1,25 @@
-# 会话交接（2026-12-01）
+# 会话状态与常驻注册表（2026-12-01）
 
-- **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；本地领先 `github` 约 129 个提交，因早先本地 keyring token 过期未推送）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、不动 `stash@{0}`（旧实验暂存）。
-- **子代理 / 后台任务**：当前 **0 个**子代理在跑（历史 24 个均已 `idle`/`errored`，无需等待）。旧会话有 1 个 15 分钟静默心跳 cron，新会话按需决定是否重建。
+- **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；本地领先 `github` 约 132 个提交，GitHub 登录未恢复前暂不推送）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、不动 `stash@{0}`（旧实验暂存）。
+- **常驻子代理（`Model: inherit`，长期复用，按 `D:\oss-labs\SUBAGENT_POLICY.md`）**：
+  - `reviewer-agent`（只读黑脸审查官）：`3056ed85-4f5a-4178-aae7-b5c3d6c54563`
+  - `table-core-agent`（仅改 `packages/table-core/src/`）：`6287b2da-cff9-40b1-8678-6c9fabb29603`
+  - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-86`）。
 
-## 一、已完成并提交的工作（全量 73/73 Vitest `1,628/1,628`、ESLint、tsc、publint 均过）
+## 一、已完成并提交的工作（全量 73/73 Vitest `1,630/1,630`、ESLint 0/0、tsc、declaration-emit、publint 均过）
 
-完整历史见 `HOURLY_BRIEF.md`，最近三个里程碑（`HEAD` 之前）：
-1. **1M 行展开 & 3 级分组局部展开零叶子克隆**（`bb3c4ee8`、`7375c839`、`4118f026`）：消除 `expandRows` / `getExpandedDepth` 对 `flatRows`/`rowsById`/最深分组 `subRows` 的提前物化；3 级分组展开顶层组 **`1,600.04 ms (+403.4 MB) → 0.15 ms (+0 MB)`（`10,803.8×`）**，平表全展开 **`1,310.8×`**。
-2. **100 列列宽拖拽体验 + 真 Chrome 6 场景基准**（`1f14b1f3`、`56d19605`，`Resize100cBench.tsx` `?mode=resize100c`）：纯 `table-core` **`3.97 → 1.34 ms/帧`（`2.96×`）**；真 Chrome 100 列标准拖拽 `p50` **`21.80 → 14.30 ms`（掉出 16.7ms 帧 `44/60 → 20/60`）**，垂直手抖渲染 **`-50%`**，列虚拟化 **`5.20 ms`（`0/60` 掉帧）**。
-3. **100 万行行选择全链路优化 + 真 Chrome A/B**（`488c29cd`、`a7be7a1d`，`Select1mBench.tsx` `?mode=select1m_audit`，Test 53）：
-   - 真 Chrome 1M：全选 **`18.6 → 15.4 ms`**、Shift 选 100 行 **`24.8 → 4.7 ms`**、自定义 `getRowId` Shift **`117.8 ms (+24.4 MB) → 21.9 ms (+0.4 MB)`**、全选后 Shift 取消 100 行 **`195.9 → 12.8 ms`（`15.3×`）**、清空 **`163.2 → 4.2 ms`（`38.9×`）**、单击行 `React.memo` 可见行重渲染 **`24 → 1`（`-95.8%`）**；Node 3 级分组 Shift 选 2 个折叠组 **`2,032.19 ms (+403.6 MB) → 0.60 ms`**。
-   - 包体基线：`constructTable` **`5,997 B / 6,000 B`（PASS）**，tree-shaking `222 / 244 / 217 B`（PASS），`everything` **`31,442 B`**（`+918 B`，值不值结论已记入 `HOURLY_BRIEF.md`）。
+完整历史见 `HOURLY_BRIEF.md`，最近四个里程碑：
+1. **1M 行展开 & 3 级分组局部展开零叶子克隆**（`bb3c4ee8`、`7375c839`、`4118f026`）：3 级分组展开顶层组 **`1,600.04 ms (+403.4 MB) → 0.15 ms (+0 MB)`（`10,803.8×`）**，平表全展开 **`1,310.8×`**。
+2. **100 列列宽拖拽体验 + 真 Chrome 6 场景基准**（`1f14b1f3`、`56d19605`，`Resize100cBench.tsx` `?mode=resize100c`）：纯 `table-core` **`3.97 → 1.34 ms/帧`（`2.96×`）**；真 Chrome `p50` **`21.80 → 14.30 ms`**（掉帧 `44/60 → 20/60`），垂直手抖 **`-50%`**。
+3. **100 万行行选择全链路优化 + 真 Chrome A/B**（`488c29cd`、`a7be7a1d`，`Select1mBench.tsx` `?mode=select1m_audit`，Test 53）：真 Chrome Shift 取消 100 行 **`195.9 → 12.8 ms`（`15.3×`）**、清空 **`163.2 → 4.2 ms`（`38.9×`）**、自定义 `getRowId` Shift **`117.8 (+24.4 MB) → 21.9 ms (+0.4 MB)`**、单击行 `React.memo` 重渲染 **`24 → 1`**。
+4. **100 万行 `column-faceting` 全链路优化 + 3 轮红队 `APPROVE` + 真 Chrome/Node A/B**（`66b3bd1b`，`Facet1mBench.tsx` `?mode=facet1m`，Tests 54–55）：
+   - 真 Chrome 1M：首屏 7 分面 **`480.4 → 337.8 ms`（`1.42×`，控件 `14 → 7`）**、内联 `columns` 重渲染 **`144.3 → 2.1 ms`（`68.71×`，控件 `7 → 0`）**、筛选态内联列 **`64.7 → 3.6 ms`（`17.97×`，控件 `7 → 0`）**、1 列筛选 200k **`82.0 → 45.7 ms`（`1.79×`）**、清空回 1M（全校验）**`171.1 → 20.1 ms`（`8.51×`）**、换 1M 数据 **`226.0 → 158.9 ms`（`1.42×`）**；
+   - Node 1M：内联列 **`826.2×` / `263.9×`**、清空回 1M **`7.76×`**、换 1M 数据 **`1.68×`**、高基数 100k 唯一值 **`328.67 → 261.46 ms`（`1.26×`）**；
+   - 包体基线：`constructTable` **`5,997 B / 6,000 B`（PASS，+0 B）**，tree-shaking `222 / 244 / 217 B`（PASS，+0 B），`everything` **`33,494 B`**（`+2,052 B` 全部在可选 `columnFacetingFeature` 内）。
 
-## 二、手上未完成的工作（全部留在工作区，未提交）
-
-**选题**：`column-faceting`（100 万行表头分面筛选下拉 + 数值范围滑块，冷启基线 `516 ms`、内联 `columns` 重渲染空算 `463 ms`）。核心优化已写完：O(C) 内联 `columns` 行为签名复用、`flatRows` 维度 `WeakMap` 缓存（`<=4,096` 唯一值，清空筛选 O(1) 命中）、多列单次 DRAM 融合扫描 `tryFusedFacetPass`（`>=2` 活跃列且 `>=1,024` 行，平铺并行数组）、单列 boxed-count + 1-entry RLE + 高基数早逸出（前 `2,048` 行超 `512` 唯一值直切无分支 `Map`）。
-
-- **工作区文件（7 个，均未提交）**：
-  - `packages/table-core/src/features/column-faceting/facetedMemoDeps.ts`（签名、缓存、`computeSinglePlainUnique`、`tryFusedFacetPass`）
-  - `packages/table-core/src/features/column-faceting/createFacetedRowModel.ts`（签名依赖 + 无其他筛选时跳过 `getFilteredRowModel()` + 标记内置工厂）
-  - `packages/table-core/src/features/column-faceting/createFacetedUniqueValues.ts`（接入缓存/融合/单列快路径 + `__global__` 提升 `isPlainRow`）
-  - `packages/table-core/src/features/column-faceting/createFacetedMinMaxValues.ts`（接入缓存/融合 + `value === value`）
-  - `packages/table-core/tests/lab/redteam-audit-regressions.test.ts`（已补 **Test 54a–54e**：内联 `columns`、融合批次、原型键/`NaN`/`-0`/`Symbol`/插入序、高基数溢出、`_valuesCache`/`row.getValue` 覆盖与自定义 `facetedRowModel` 绕过）
-  - `benchmarks/lab/react-e2e/src/Facet1mBench.tsx`（新建未追踪，`?mode=facet1m`，7 个 `React.memo` 分面控件 + 内联 `columns` + 清空/换 1M 数据）
-  - `benchmarks/lab/react-e2e/src/App.tsx`（接入 `facet1m` 路由）
-- **已写好的 A/B 脚本（在旧会话 scratch 目录）**：
-  - `C:\Users\hezha\.gemini\antigravity-cli\brain\e26a9791-401f-4e78-bcd0-919634e2f637\scratch\run-facet1m-node-ab.mjs`
-  - `C:\Users\hezha\.gemini\antigravity-cli\brain\e26a9791-401f-4e78-bcd0-919634e2f637\scratch\run-facet1m-chrome-ab.mjs`
-- **当前进度**：
-  - **已过**：定向 Vitest 86/86（含 Test 54）、`eslint --max-warnings=0`（0/0）、`tsc --noEmit`（0）、`declaration-emit`（0）。
-  - **未做**：按当前工作区源码重编 `packages/table-core/dist` → 编 `a7be7a1d` 基线 dist → 跑 3 轮交替 Node & 真 Chrome 1M A/B → 贴结果给用户 → 跑全量 73 文件 Vitest、`publint --strict --pack npm`、`size-limit --json`（预计 ~32.5 kB，可酌情轻压 Brotli 并在 `HOURLY_BRIEF.md` 说明）→ 提交。
+## 二、当前工作区状态
+- `column-faceting` 核心优化、Tests 54–55、1M 真 Chrome 基准与文档全部完成提交，工作区干净；等待用户从 `HOURLY_BRIEF.md` 的 3 个下一步分叉选项中拍板（默认推进下一轮 1M 热点排雷/3 级分组真 Chrome 基准）。
 
 ## 三、踩过的坑（务必避开）
 

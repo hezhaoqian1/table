@@ -1,6 +1,16 @@
-# Milestone Brief — 1M-Row Selection Overhaul (`Shift 195.9→12.8 ms`, `Clear 163.2→4.2 ms`, `3-Lvl Grp 2,032→0.6 ms`, `Memo Rows 24→1`) + 100-Column Drag UX (`21.8→14.3 ms`) + 1M Row-Expanding (`1,310×–10,803×`) (`31,442 B`, `2026-12-01 17:55 +08:00`)
+# Milestone Brief — 1M-Row Column Faceting Overhaul (`Inline Cols 144.3→2.1 ms 68.7×`, `Clear 171.1→20.1 ms 8.5×`, `Filter 1 Col 82→45.7 ms`, `Swap 226→158.9 ms`) + 1M Selection + 100-Col Drag (`33,494 B`, `2026-12-01 18:58 +08:00`)
 
-> **会话交接状态（`2026-12-01`）**：已审代码均已提交至 `a7be7a1d`（`row-selection` 全链路优化 + 真 Chrome 1M 基准）；下一项 `column-faceting`（4 个核心文件 + Test 54a–54e + `Facet1mBench.tsx`）已写完并通过定向 Vitest 86/86 / `eslint --max-warnings=0` / `tsc` / `declaration-emit`，留在工作区待新会话完成 100 万行 Node + 真 Chrome 3 轮交替 A/B、全量 73 文件 Vitest、`publint` 与 `size-limit` 后提交。详见 `MEMORY.md` 顶部《会话交接（2026-12-01）》。
+> **100 万行 `column-faceting` 全链路优化落地（`66b3bd1b`，红队 3 轮严审 `APPROVE`）**：全仓 **73/73 Vitest `1,630/1,630` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint`（改动文件 0/0）/ `tsc` / `declaration-emit` / `publint --strict --pack npm` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`，`+0 B`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`，`+0 B`）。
+> - **核心改动与实测收益（`a7be7a1d` 基线 vs `66b3bd1b`，3 轮交替中位数，全部 `parity = OK`，全程 `lazyFlatRows/lazyById = true`）**：
+>   1. **O(C) 内联 `columns` 行为签名复用**：`createFacetedRowModel` + `getFacetedMemoDeps` 脱离原始 `columns` 数组引用，真 Chrome 内联列重渲染 **`144.3 → 2.1 ms`（`68.71×`，`React.memo` 控件重渲染 `7 → 0`）**、筛选态内联列 **`64.7 → 3.6 ms`（`17.97×`，控件 `7 → 0`）**、首屏挂载 7 分面 **`480.4 → 337.8 ms`（`1.42×`，控件 `14 → 7`）**；Node 内联列 **`371.78 → 0.45 ms`（`826.2×`）** / 筛选态 **`126.69 → 0.48 ms`（`263.9×`）**；
+>   2. **多列单态 `KeyedLoadIC` 融合扫描 (`tryFusedFacetPass`) + `checkPlainRows` 预检**：4+4 槽单态展开 + 平铺并行数值数组 + `state.h` 一次性同帧交接（消除 `>4,096` 溢出双扫与双 getter 调用）+ 未消费卸载列自动驱逐；真 Chrome 1 列筛选 200k **`82.0 → 45.7 ms`（`1.79×`）**、换 1M 新数据 **`226.0 → 158.9 ms`（`1.42×`）**；Node 换 1M 新数据 **`391.73 → 233.62 ms`（`1.68×`）**、10 万唯一值高基数列 **`328.67 → 261.46 ms`（`1.26×`，彻底翻正初版 `0.82×` 回退）**；
+>   3. **表级隔离 + 全校验跨筛选缓存（`tableFacetStates`）**：`Clear Filters` 回到 1M 核心行时先做一次 `checkPlainRows` + `checkPlainUniqueRows`（覆盖隐藏行 `_valuesCache`/`_uniqueValuesCache`/`getValue`/`getUniqueValues` 覆盖），通过后全部 7 列 O(1) 命中，真 Chrome 清空回 1M **`171.1 → 20.1 ms`（`8.51×`）**，Node **`361.11 → 46.56 ms`（`7.76×`）**；
+>   4. **红队 3 轮审出并根治 5 项真实缺陷（Tests 54–55）**：① 跨表共享 `flatRows` 碰撞、`accessorFn`/`getUniqueValues` 跨 `columnsVersion` 脏读、清空筛选绕过覆盖缓存；② 自定义 `coreRowModel` 与行级 `row.getUniqueValues`/`_uniqueValuesCache` 绕过、全局分面重复列 ID 失配；③ 删列开发态 `console.warn` 刷屏、单列 `col.getFacetedRowModel` 覆盖被误融合、`>4,096` 溢出双扫、卸载列滞留扫描；④ `!hasOwnFilter` 外部/有状态 `filteredRowModel` 更新滞后、缺失列 `deps` 碰撞、大数组筛选展开；⑤ `hasOwnFilter: true → false` 状态机掩盖外部更新（用 `latestNoOwnFiltered + lastResult + sameArray` 兼顾 `faceting-filtering-equivalence` 自身筛选引用稳定与外部状态刷新）。
+> - **根包体积说明（`33,494 B / 30,000 B`，未改 `size-limit` 配置）**：较 `488c29cd`（`31,442 B`）新增 `+2,052 B`（约 2 kB Brotli），**100% 落在可选 `columnFacetingFeature` 内**，`constructTable`（`5,997 B / 6,000 B`）与 3 项 tree-shaking 零增长。**值不值？** 对开启表头筛选下拉 + 数值滑块的中大型表格，换来内联列重渲染 **`68.7×`**（`144 → 2.1 ms`，0 控件重绘）、清空筛选 **`8.5×`**（`171 → 20.1 ms`）、首屏与换数据 **`1.42×`** 及 5 项正确性排雷，收益远高于 2 kB 传输成本；未使用分面的应用靠 v9 tree-shaking 为 **`+0 B`**。
+> - **下一步演进分叉选项（等你拍板，未拍板前按推荐路线继续）**：
+>   - **选项 1（推荐）**：针对 `33.5 kB` 根包评估「非破坏性瘦身 / `./faceting` 或 `./analytics` 按需子路径」vs 保持现状继续攻下一个 100 万行体感热点；
+>   - **选项 2**：攻坚 **100 万行 3 级分组 + 聚合真 Chrome 基准与优化**（目前单次 3 级分组仍是 `Core` 耗时大头，建立 `?mode=group1m` 真 Chrome 基准并排雷）；
+>   - **选项 3**：攻坚 **百万行 + 宽表综合管线交互（筛选 + 排序 + 分组 + 展开 + 固定 + 选择联动）真 Chrome E2E 与内存回归**，深挖跨特性串联场景下的隐藏物化与重渲染。
 
 > **100 万行行选择全链路优化完成（`488c29cd`）**：全仓 **73/73 Vitest `1,628/1,628` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint`（改动文件 0/0）/ `tsc` / `declaration-emit` / `publint --strict` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
 > - **根包体积说明（`31,442 B / 30,000 B`，未改 `size-limit` 配置）**：在 `1f14b1f3`（`30,524 B`）基础上，`488c29cd` 新增 `+918 B` 用于根治 100 万行全选 / Shift 区间选 / 取消选择及重渲染问题：
@@ -22,9 +32,9 @@
 > 8. **100 列列宽拖拽体验（`1f14b1f3`，同窗交替 3 轮真 Chrome A/B，6/6 DOM 校验 `OK`）**：纯 `table-core`（`renderPhaseReactivity` 35 行 × 100 列 = 3,500 格）每帧 **`3.967 → 1.341 ms`（`2.96×`）**；真 Chromium 100 列标准 `onChange` 单列拖拽帧时间 `p50` **`21.80 → 14.30 ms`（`1.52×`，掉出 16.7ms 帧从 `44/60` 降到 `20/60` `-54.5%`，commit `4.10 → 2.60 ms` `1.58×`）**、10 列分组表头拖拽 **`24.90 → 18.90 ms`（`1.32×`）**、垂直手抖空渲染 **`62 → 31` 次（`-50%`）**、横向列虚拟化 `onChange` 稳在 **`5.20 ms`（`p95 6.10 ms`，`0/60` 掉帧）**、`onEnd` 模式 **`3.50 → 2.90 ms`（`0/60` 掉帧）**。
 
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream)
-**Workflow**: 15-min quiet heartbeat (`task-11197`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
+**Workflow**: 15-min quiet heartbeat (`task-86`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 132 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 135 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -165,17 +175,46 @@
 129. `1f14b1f3` — **100-Column Resize Drag Overhaul (`columnSizingFeature*.ts`, `columnResizingFeature.utils.ts`, Test 52)**: Replaced 6 per-table/per-header `tableMemo`s (`getLayoutMemoDeps`, `totalSizeDeps`, 110 per-header `header_getStart` memos) with a unified direct-read `SizingLayout` cache reusing unchanged pinning regions (`start`/`end`) and clamped snapshots with zero `getPinnedVisibleLeafColumns` calls on drag; added `headerGroupStarts` WeakMap for O(1) `header.getStart()`; cached stable `header.getResizeHandler()` references (eliminating 220 per-frame `table.getColumn()` lookups and React DOM listener churn while keeping dynamic `enableColumnResizing` sound); skipped unchanged-`clientX` vertical-jitter flushes in `onMove`/`flushMove` and no-op `applyColumnSizing` writes (Test 52; **73/73 Vitest `1,627/1,627`**, pure `table-core` 100-col drag **`3.967 → 1.341 ms/frame` `2.96×`**, real Chrome 100-col `standard:col_2` **`21.80 → 14.30 ms` `1.52×`**).
 130. `56d19605` — `test(lab)`: Added 100-column real Chromium drag frame-time benchmark (`Resize100cBench.tsx`, `?mode=resize100c`) and updated `HOURLY_BRIEF.md`.
 131. `488c29cd` — **1M-Row Selection Overhaul (`rowSelectionFeature.utils.ts`, Test 53)**: Eliminated `rowsById` materialization in `selectRowRange` via `lastSelectedRowMap` + direct display-order lookup (1M 3-level grouped Shift+Click **`2,032 → 0.60 ms`**, `+403.6 → +0.0 MB`; 1M custom-`getRowId` Shift+Click **`957.9 → 64.0 ms`**, `+48 → +0 MB` leak); unified `selectionMetaMap` + `applyFlatRange` for Mode 1 (Select All minus excluded) and Mode 0 (clean subset `[start, end]` / small custom-ID `Set`) with integer-key default-ID map builds, contiguous `slice+splice` in `selectRowsFn`, O(1) `isAll` & O(1) `toggleAllRowsSelected(false)` (preserving foreign keys & filtered hidden rows); cached stable `row.getToggleSelectedHandler()` / `table.getToggleAll{,Page}RowsSelectedHandler()` refs (memoized row renders **`24 → 1` `-95.8%`**) and returned `old` on no-op writes (`tableRenders 1 → 0`) (Test 53; **73/73 Vitest `1,628/1,628`**).
+132. `a7be7a1d` — `test(lab)`: Added 1M-row real Chromium selection benchmark (`Select1mBench.tsx`, `?mode=select1m_audit`) and updated `HOURLY_BRIEF.md`.
+133. `f68a3ef3` — `docs(lab)`: Added 2026-12-01 session handoff, `+918 B` selection verdict, and faceting status in `MEMORY.md` / `HOURLY_BRIEF.md`.
+134. `66b3bd1b` — **1M-Row Column Faceting Overhaul (`columnFacetingFeature.ts`, `facetedMemoDeps.ts`, `createFaceted{RowModel,UniqueValues,MinMaxValues}.ts`, Tests 54–55, 3-round Red-Team `APPROVE`)**: Added O(C) inline-`columns` behavioral signatures in `createFacetedRowModel` & `getFacetedMemoDeps` (with `latestNoOwnFiltered` + `lastResult` + `sameArray` state machine keeping own-filter add/remove referentially stable while tracking custom/stateful `filteredRowModel` updates), table-scoped `tableFacetStates` verified plain cache (`checkPlainRows` + `checkPlainUniqueRows`), monomorphic 4+4-slot `tryFusedFacetPass` with one-shot sibling handoff (`state.h`) & unmounted eviction, `checkPlainRows` pre-check in `computeSinglePlainUnique` / `createFacetedMinMaxValues`, full `row.getUniqueValues` / `_uniqueValuesCache` / duplicate-ID global parity, and `markStockFn(prototype.getFacetedRowModel)` guard (Tests 54–55; **73/73 Vitest `1,630/1,630`**, `constructTable 5,997 / 6,000 B`).
 
 ## 2. Verification & Bundle Size
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,628/1,628` passed | `0` failed | `0` expected fail** (incl. **53** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` (modified files) 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`), grouped `getExpandedDepth` zero-leaf-clone fix (`7375c839`), 100-column resize drag overhaul (`1f14b1f3`), and 1M-row selection overhaul (`488c29cd`).
-- **`size-limit` (minified + brotli-11, `HEAD` `488c29cd`, config untouched)**:
-  - `@tanstack/table-core (everything)`: **`31,442 B / 30,000 B`** (`+115 B` from `7375c839` + `+409 B` from `1f14b1f3` + `+918 B` from `488c29cd`)
-  - `constructTable (core features only)`: **`5,997 B / 6,000 B`** (`PASS`)
-  - `filterFn_includesString`: **`222 B / 300 B`** (`PASS`)
-  - `sortFn_text`: **`244 B / 300 B`** (`PASS`)
-  - `aggregationFn_sum`: **`217 B / 300 B`** (`PASS`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,630/1,630` passed | `0` failed | `0` expected fail** (incl. **55** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` (modified files) 0/0; `publint --strict --pack npm` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **Independent Red-Team Audit (`2bf6f771` + `3056ed85` 3-round faceting audit)**: All **6/6** prior audit findings + **5/5** `column-faceting` Red-Team findings fixed and approved (`APPROVE`).
+- **`size-limit` (minified + brotli-11, `HEAD` `66b3bd1b`, config untouched)**:
+  - `@tanstack/table-core (everything)`: **`33,494 B / 30,000 B`** (`+2,052 B` inside optional `columnFacetingFeature` over `488c29cd` `31,442 B`)
+  - `constructTable (core features only)`: **`5,997 B / 6,000 B`** (`PASS`, `+0 B`)
+  - `filterFn_includesString`: **`222 B / 300 B`** (`PASS`, `+0 B`)
+  - `sortFn_text`: **`244 B / 300 B`** (`PASS`, `+0 B`)
+  - `aggregationFn_sum`: **`217 B / 300 B`** (`PASS`, `+0 B`)
+
+## 2.2 Same-Window Interleaved Real Chromium & Node 1,000,000-Row Column Faceting A/B (`a7be7a1d` vs `66b3bd1b`, 3 Runs Median, All Parity `OK`)
+
+_1,000,000 rows × 7 active faceted controls (`4` `MemoSelectFacet` + `3` `MemoRangeFacet`) with inline `columns` array (`benchmarks/lab/react-e2e/src/Facet1mBench.tsx`, `?mode=facet1m`), capture-phase `rAF -> MessageChannel` input-to-paint timing, and live DOM range mutation on data swap. Every scenario keeps `coreRowModel.flatRows` and `rowsById` lazy (`lazyFlatRows = true`, `lazyById = true`)._
+
+| 1M-Row Faceting Scenario (Real Chromium) | Paint (`Before → After`) | Speedup | Commit (`Before → After`) | `React.memo` Controls | Parity |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **`c1_coldMount1M_7Facets`** (Cold mount 7 facets) | `480.4` → **`337.8 ms`** | **`1.42×`** | `349.6` → **`327.7 ms`** | `14 → 7` | OK |
+| **`c2_inlineColsUnfiltered`** (Inline `columns` re-render) | `144.3` → **`2.1 ms`** | **`68.71×`** | `143.5` → **`1.1 ms`** | `7 → 0` | OK |
+| **`c3_filter1Col_200k`** (Filter `region=NA`, 200k rows) | `82.0` → **`45.7 ms`** | **`1.79×`** | `78.6` → **`42.6 ms`** | `7 → 7` | OK |
+| **`c4_inlineColsFiltered`** (Inline `columns` while filtered) | `64.7` → **`3.6 ms`** | **`17.97×`** | `63.7` → **`0.7 ms`** | `7 → 0` | OK |
+| **`c5_filter2Col_20k`** (Add `dept=Eng`, 20k rows) | `81.4` → **`75.3 ms`** | **`1.08×`** | `77.6` → **`72.4 ms`** | `7 → 7` | OK |
+| **`c6_clearFiltersBackTo1M`** (Clear filters back to 1M, verified) | `171.1` → **`20.1 ms`** | **`8.51×`** | `167.9` → **`17.8 ms`** | `7 → 7` | OK |
+| **`c7_liveDataSwap1M`** (Swap 1M data, fused 1-pass + mutated range) | `226.0` → **`158.9 ms`** | **`1.42×`** | `225.0` → **`157.6 ms`** | `7 → 7` | OK |
+
+| 1M-Row Faceting Scenario (Node `--expose-gc`, 3 Runs Median) | Before (`a7be7a1d`) | After (`66b3bd1b`) | Speedup | Parity / `sameRef` |
+| --- | ---: | ---: | ---: | --- |
+| **`F1_cold7Facets1M`** (Cold 7 facets) | `368.46 ms` | **`325.76 ms`** | **`1.13×`** | OK |
+| **`F2_inlineCols1M`** (Inline `columns` 1M) | `371.78 ms` | **`0.45 ms`** | **`826.18×`** | OK (`sameRef: false → true`) |
+| **`F3_filter1Col_200k`** (Filter 1 col -> 200k) | `102.56 ms` | **`70.92 ms`** | **`1.45×`** | OK |
+| **`F4_inlineColsFiltered`** (Inline `columns` filtered) | `126.69 ms` | **`0.48 ms`** | **`263.94×`** | OK (`sameRef: false → true`) |
+| **`F5_filter2Col_20k`** (Filter 2 cols -> 20k) | `70.74 ms` | **`64.10 ms`** | **`1.10×`** | OK |
+| **`F6_global20k_8cols`** (Global 8 cols on 20k) | `44.37 ms` | `49.19 ms` | `0.90×` | OK *(noise band + `_uniqueValuesCache` guard; prior run `67.22 → 60.70 ms`)* |
+| **`F7_clearFiltersBack1M`** (Clear filters back to 1M, verified) | `361.11 ms` | **`46.56 ms`** | **`7.76×`** | OK (`sameRef: false → true`) |
+| **`F8_liveDataSwap1M`** (Live 1M data swap, fused scan) | `391.73 ms` | **`233.62 ms`** | **`1.68×`** | OK |
+| **`F9_highCard100k`** (Single col 100k unique strings) | `328.67 ms` | **`261.46 ms`** | **`1.26×`** | OK |
 
 ## 2.3 Same-Window Interleaved Real Chromium 1,000,000-Row Selection A/B (`1f14b1f3` vs `488c29cd`, 3 Runs Median, 13/13 DOM Parity `OK`)
 

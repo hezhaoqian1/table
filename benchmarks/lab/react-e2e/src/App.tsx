@@ -43,6 +43,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { generateEmployeeDataset, generateScroll1mDataset } from './dataset'
 import { Resize100cBench } from './Resize100cBench'
 import { Select1mBench } from './Select1mBench'
+import { Facet1mBench } from './Facet1mBench'
 import type { EmployeeRow, Scroll1mRow } from './dataset'
 
 export interface BenchPerfMarks {
@@ -192,6 +193,7 @@ function parseQueryConfig(): {
     | 'pin1m'
     | 'select1m'
     | 'select1m_audit'
+    | 'facet1m'
     | 'sort1m'
     | 'filter1m'
     | 'resize100c'
@@ -211,7 +213,9 @@ function parseQueryConfig(): {
           ? 'select1m'
           : rawMode === 'select1m_audit'
             ? 'select1m_audit'
-            : rawMode === 'sort1m'
+            : rawMode === 'facet1m'
+              ? 'facet1m'
+              : rawMode === 'sort1m'
               ? 'sort1m'
               : rawMode === 'filter1m'
                 ? 'filter1m'
@@ -2086,6 +2090,9 @@ export function App() {
 
   if (mode === 'select1m_audit') {
     return <Select1mBench rowCount={rowCount} customId={customId} />
+  }
+  if (mode === 'facet1m') {
+    return <Facet1mBench rowCount={rowCount} />
   }
 
   if (
