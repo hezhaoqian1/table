@@ -2,10 +2,7 @@ import { buildHeaderGroups } from '../../core/headers/buildHeaderGroups'
 import { getIsColumnVisible } from '../../core/featureStubs'
 import { hasOwnCacheKey } from '../../core/internalCache'
 import { callMemoOrStaticFn, hasOwn, makeObjectMap } from '../../utils'
-import {
-  getLeafColumnIndexMap,
-  getPinnedColumnMap,
-} from './orderByColumnPinning'
+import { getPinnedColumnMap } from './orderByColumnPinning'
 import type { HeaderGroup } from '../../types/HeaderGroup'
 import type { Cell } from '../../types/Cell'
 import type { Row } from '../../types/Row'
@@ -35,22 +32,10 @@ export function row_getPinnedVisibleCells<
     columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
 
   const allCells = row.getAllCells()
-  const leafColumns = row.table.getAllLeafColumns()
-  const indexMap =
-    allCells.length === leafColumns.length
-      ? getLeafColumnIndexMap(leafColumns)
-      : undefined
-  let fallbackMap: Record<string, Cell<TFeatures, TData, unknown>> | undefined
-
-  const getFallbackCell = (columnId: string) => {
-    if (!fallbackMap) {
-      fallbackMap = makeObjectMap<Cell<TFeatures, TData, unknown>>()
-      for (let j = 0; j < allCells.length; j++) {
-        const c = allCells[j]!
-        fallbackMap[c.column.id] = c
-      }
-    }
-    return fallbackMap[columnId]
+  const cellsById = makeObjectMap<Cell<TFeatures, TData, unknown>>()
+  for (let j = 0; j < allCells.length; j++) {
+    const c = allCells[j]!
+    cellsById[c.column.id] = c
   }
 
   const cells: Array<Cell<TFeatures, TData, unknown>> = []
@@ -58,27 +43,13 @@ export function row_getPinnedVisibleCells<
     const columnId = pinnedIds[i]!
     if (
       hasVisibilityMap &&
-      !((hasOwn(columnVisibility, columnId)
-        ? columnVisibility[columnId]
-        : undefined) ?? true)
+      hasOwn(columnVisibility, columnId) &&
+      !(columnVisibility[columnId] ?? true)
     ) {
       continue
     }
 
-    let cell: Cell<TFeatures, TData, unknown> | undefined
-    if (indexMap) {
-      const idx = indexMap[columnId]
-      if (idx !== undefined) {
-        const candidate = allCells[idx]
-        cell =
-          candidate?.column.id === columnId
-            ? candidate
-            : getFallbackCell(columnId)
-      }
-    } else {
-      cell = getFallbackCell(columnId)
-    }
-
+    const cell = cellsById[columnId]
     if (cell) {
       // Assign position property directly to preserve prototype chain
       ;(

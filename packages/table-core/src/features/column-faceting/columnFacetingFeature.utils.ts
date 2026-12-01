@@ -15,7 +15,11 @@ function resolveColumnFacet<TResult>(
 }
 
 const returnUndefined = () => undefined
-const globalCol = { id: '__global__' } as Column_Internal<any, any, any>
+export const globalFacetCol = { id: '__global__' } as Column_Internal<
+  any,
+  any,
+  any
+>
 
 /**
  * Computes min and max numeric facet values for one column.
@@ -123,7 +127,7 @@ export function table_getGlobalFacetedMinMaxValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): undefined | [number, number] {
-  return column_getFacetedMinMaxValues(globalCol, table)
+  return column_getFacetedMinMaxValues(globalFacetCol, table)
 }
 
 /**
@@ -142,7 +146,7 @@ export function table_getGlobalFacetedRowModel<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): RowModel<TFeatures, TData> {
-  return column_getFacetedRowModel(globalCol, table)
+  return column_getFacetedRowModel(globalFacetCol, table)
 }
 
 /**
@@ -160,5 +164,5 @@ export function table_getGlobalFacetedUniqueValues<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): Map<any, number> {
-  return column_getFacetedUniqueValues(globalCol, table)
+  return column_getFacetedUniqueValues(globalFacetCol, table)
 }

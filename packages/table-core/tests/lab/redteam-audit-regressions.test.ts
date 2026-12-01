@@ -5448,11 +5448,13 @@ describe('red-team audit regressions', () => {
       10, 20470,
     ])
 
-    // Clear filters -> restores core facets from flatRowsFacetCache with exact parity
+    // Clear filters -> restores core facets with exact parity
     table.setColumnFilters([])
-    expect(table.getColumn('groupB')!.getFacetedUniqueValues()).toBe(uGB0)
-    expect(table.getColumn('tag')!.getFacetedUniqueValues()).toBe(uTag0)
-    expect(table.getColumn('altScore')!.getFacetedMinMaxValues()).toBe(mmAlt0)
+    expect(table.getColumn('groupB')!.getFacetedUniqueValues()).toEqual(uGB0)
+    expect(table.getColumn('tag')!.getFacetedUniqueValues()).toEqual(uTag0)
+    expect(table.getColumn('altScore')!.getFacetedMinMaxValues()).toEqual(
+      mmAlt0,
+    )
 
     // Live data swap -> fused 1-pass computes fresh values (never stale)
     const rows2kNext = rows2k.map((r) => ({ ...r, score: r.score + 1000 }))

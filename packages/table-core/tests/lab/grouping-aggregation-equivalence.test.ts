@@ -5699,4 +5699,47 @@ describe('Audit P1-4.2: lazy hierarchical aggregationFn_unique & multi-aggregati
       ).toBe(true)
     }
   })
+
+  it('does not treat deeper grouped children on the same columnId as leaves or poison aggPartialCache for unique', () => {
+    interface SameColRow {
+      region: string
+      dept: string
+      code: number | string
+    }
+
+    const data: Array<SameColRow> = [
+      { region: 'NA', dept: 'Eng', code: 1 },
+      { region: 'NA', dept: 'Eng', code: '1' },
+    ]
+
+    const table = constructTable({
+      features: groupAggFeatures,
+      data,
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'code', accessorKey: 'code', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept', 'code'] },
+    })
+
+    const grouped = table.getGroupedRowModel()
+    const regionGroup = grouped.rows[0]!
+    const deptGroup = regionGroup.subRows[0]!
+
+    // Reading top-level group first must not mis-evaluate deptGroup's child
+    // codeGroup as a leaf row or poison deptGroup's aggPartialCache.
+    assertUniqueSetEqual(
+      regionGroup.getValue('code'),
+      [1, '1'],
+      'regionGroup unique on deeper-grouped column',
+      false,
+    )
+    assertUniqueSetEqual(
+      deptGroup.getValue('code'),
+      [1, '1'],
+      'deptGroup unique on deeper-grouped column after regionGroup read',
+      false,
+    )
+  })
 })

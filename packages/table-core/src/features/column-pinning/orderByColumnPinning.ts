@@ -20,11 +20,6 @@ const pinnedColumnMapCache = /* @__PURE__ */ new WeakMap<
   Record<string, ColumnPinningPosition>
 >()
 
-const leafColumnIndexMapCache = /* @__PURE__ */ new WeakMap<
-  ReadonlyArray<unknown>,
-  Record<string, number>
->()
-
 /** @internal */
 export function getPinnedColumnMap(
   columnPinning: ColumnPinningState | undefined,
@@ -49,21 +44,6 @@ export function getPinnedColumnMap(
     }
   }
   pinnedColumnMapCache.set(columnPinning, map)
-  return map
-}
-
-/** @internal */
-export function getLeafColumnIndexMap(
-  leafColumns: ReadonlyArray<{ readonly id: string }>,
-): Record<string, number> {
-  const cached = leafColumnIndexMapCache.get(leafColumns)
-  if (cached) return cached
-
-  const map = makeObjectMap<number>()
-  for (let i = 0; i < leafColumns.length; i++) {
-    map[leafColumns[i]!.id] = i
-  }
-  leafColumnIndexMapCache.set(leafColumns, map)
   return map
 }
 

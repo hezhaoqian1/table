@@ -5,10 +5,7 @@ import {
   filterRowsByFlags,
   sameArray,
 } from '../column-filtering/filterRowsUtils'
-import {
-  getFlatColMap,
-  markStockFacetedRowModelFactory,
-} from './facetedMemoDeps'
+import { getFlatColMap } from './facetedMemoDeps'
 import type { Table, Table_Internal } from '../../types/Table'
 import type { ColumnFiltersState } from '../column-filtering/columnFilteringFeature.types'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -29,7 +26,7 @@ export function createFacetedRowModel<
   table: Table<TFeatures, TData>,
   columnId: string,
 ) => () => RowModel<TFeatures, TData> {
-  const factory = (
+  return (
     _table: Table<TFeatures, TData>,
     columnId: string,
   ): (() => RowModel<TFeatures, TData>) => {
@@ -157,8 +154,6 @@ export function createFacetedRowModel<
         )),
     })
   }
-  markStockFacetedRowModelFactory(factory)
-  return factory
 }
 
 function _createFacetedRowModel<

@@ -39,7 +39,7 @@ type SizingLayout<TFeatures extends TableFeatures, TData extends RowData> = [
   ColumnOffsetsByPosition,
 ]
 
-const headerGroupStarts = new WeakMap<
+const headerGroupStarts = /* @__PURE__ */ new WeakMap<
   object,
   [ColumnSizingState | undefined, unknown, Array<number>]
 >()

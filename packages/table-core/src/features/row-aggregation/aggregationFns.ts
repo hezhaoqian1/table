@@ -98,30 +98,6 @@ function reduceRange(
       }
       return [lo, hi]
     }
-    if (v0 instanceof Date) {
-      const t0 = v0.getTime()
-      if (!Number.isNaN(t0)) {
-        min = max = v0
-        minNumber = maxNumber = t0
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (v instanceof Date) {
-            const t = v.getTime()
-            if (t < minNumber) {
-              min = v
-              minNumber = t
-            }
-            if (t > maxNumber) {
-              max = v
-              maxNumber = t
-            }
-          }
-        }
-        return mode === 0 ? [min, max] : mode > 0 ? min : max
-      }
-    }
   }
   // 0=none, 1=number, 2=date
   let kind: 0 | 1 | 2 = 0
@@ -360,34 +336,6 @@ export const aggregationFn_median = /* @__PURE__ */ tagAggFn<
       const rows = context.rows
       const len = rows.length
       if (!len) return undefined
-      if (key !== undefined && len >= 256) {
-        const hist = new Uint32Array(256)
-        let count = 0
-        let i = 0
-        for (; i < len; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && !Number.isNaN(v)) {
-            if ((v & 255) !== v || (!v && 1 / v < 0)) break
-            hist[v]!++
-            count++
-          }
-        }
-        if (i === len) {
-          if (!count) return undefined
-          const mid = count >> 1
-          const even = !(count & 1)
-          let acc = 0
-          let prev = 0
-          for (let b = 0; b < 256; b++) {
-            const next = acc + hist[b]!
-            if (even && acc < mid && next >= mid) prev = b
-            acc = next
-            if (acc > mid) return even ? (prev + b) / 2 : b
-          }
-        }
-      }
       const values = new Float64Array(len)
       let count = 0
       for (let i = 0; i < len; i++) {

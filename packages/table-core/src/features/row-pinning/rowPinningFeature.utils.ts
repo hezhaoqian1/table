@@ -272,27 +272,8 @@ export function table_getCenterRows<
   const allRows = table.getRowModel().rows
   const pinnedMap = getPinnedRowMap(table.atoms.rowPinning?.get())
   if (!pinnedMap) return allRows
-
-  const len = allRows.length
-  const core = len > 256 ? table.getCoreRowModel() : undefined
-  if (core && allRows === core.rows && isStockFlatRowModel(core, true)) {
-    const excluded: Array<number> = []
-    for (const id in pinnedMap) {
-      const idx = stockRowIndex(allRows, id)
-      if (idx >= 0) excluded.push(idx)
-    }
-    if (!excluded.length) return allRows
-    if (excluded.length <= 3) {
-      excluded.sort((a, b) => b - a)
-      const result = allRows.slice()
-      for (let i = 0; i < excluded.length; i++) {
-        result.splice(excluded[i]!, 1)
-      }
-      return result
-    }
-  }
-
-  return allRows.filter((row) => !pinnedMap[row.id])
+  const filtered = allRows.filter((row) => !pinnedMap[row.id])
+  return filtered.length === allRows.length ? allRows : filtered
 }
 
 // Row Utils

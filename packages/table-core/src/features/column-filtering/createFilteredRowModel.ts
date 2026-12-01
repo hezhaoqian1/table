@@ -53,7 +53,7 @@ type CompiledColumnFilter<
   ),
 ]
 
-/** Module-private narrowing state tuple: `[rows, columnsVersion, cols, globalFilterFn, query, usedBitset, allMatched, matchedIndices, startCols]`. */
+/** Module-private narrowing state tuple: `[rows, columnsVersion, cols, globalFilterFn, query, usedBitset, allMatched, matchedIndices]`. */
 type GlobalNarrowingState = readonly [
   ReadonlyArray<unknown>,
   number,
@@ -63,7 +63,6 @@ type GlobalNarrowingState = readonly [
   boolean,
   boolean | undefined,
   Array<number> | undefined,
-  Uint8Array | undefined,
 ]
 
 type GlobalNarrowingRef = [GlobalNarrowingState | undefined]
@@ -109,16 +108,15 @@ const rowModelFilterFlags = /* @__PURE__ */ new WeakMap<object, number>()
 function recordStrMatch(
   dicts: Array<Record<string, boolean> | null | undefined>,
   sizes: Uint32Array,
+  hits: Uint32Array,
   c: number,
   str: string,
   hit: boolean,
-  cap: number,
-  hits?: Uint32Array,
 ): boolean {
   const d = dicts[c] || (dicts[c] = makeObjectMap())
   const s = sizes[c]!
-  const h = hits ? hits[c]! : 1
-  if (s < cap && (s !== 64 || h > 0) && (s !== 256 || h >= 16)) {
+  const h = hits[c]!
+  if (s < 2048 && (s !== 64 || h > 0) && (s !== 256 || h >= 16)) {
     d[str] = hit
     sizes[c] = s + 1
   } else dicts[c] = null
@@ -135,7 +133,6 @@ function makeFastColMatcher<
   pk: string | undefined,
   columnsVersion: number,
   protoGetValue: unknown,
-  useDict: boolean,
 ):
   | ((
       row: Row<TFeatures, TData>,
@@ -157,24 +154,17 @@ function makeFastColMatcher<
 
   if (kind === 1 || kind === 2 || kind === 6 || kind === 7) {
     if (typeof rv !== 'string') return undefined
-    const cs = kind === 2 || kind === 7
-    const matcher = makeStrMatcher(cs, kind === 6 || kind === 7, rv)
-    const test =
-      matcher instanceof RegExp ? (s: string) => matcher.test(s) : matcher
-    const dicts: Array<Record<string, boolean> | null | undefined> = [
-      cs || !useDict ? null : undefined,
-    ]
-    const sizes = new Uint32Array(1)
+    const matcher = makeStrMatcher(
+      kind === 2 || kind === 7,
+      kind === 6 || kind === 7,
+      rv,
+    )
+    const re = matcher instanceof RegExp ? matcher : undefined
     return (row, orig) => {
       const raw = pk !== undefined && orig != null ? orig[pk] : readSlow(row)
       if (raw == null) return false
       const str = typeof raw === 'string' ? raw : String(raw)
-      const d = dicts[0]
-      if (d === null) return test(str)
-      const hit = d?.[str]
-      return hit !== undefined
-        ? hit
-        : recordStrMatch(dicts, sizes, 0, str, test(str), 256)
+      return re ? re.test(str) : (matcher as (s: string) => boolean)(str)
     }
   }
 
@@ -185,23 +175,14 @@ function makeFastColMatcher<
 
   if (!Array.isArray(rv)) return undefined
   // arrHas uses strict `===` (NaN never matches); arrIncludesSome uses SameValueZero.
-  const vs = rv.length >= 4 ? new Set<unknown>(rv) : undefined
-  if (vs && kind === 4) vs.delete(NaN)
+  const vs = new Set<unknown>(rv)
+  if (kind === 4) vs.delete(NaN)
 
   return (row, orig) => {
     const raw = pk !== undefined && orig != null ? orig[pk] : readSlow(row)
-    if (kind === 4) {
-      if (vs) return vs.has(raw)
-      for (let k = 0; k < rv.length; k++) if (raw === rv[k]) return true
-      return false
-    }
-    // kind === 8: arrIncludesSome
+    if (kind === 4) return vs.has(raw)
     if (!Array.isArray(raw)) return false
-    if (vs) {
-      for (let k = 0; k < raw.length; k++) if (vs.has(raw[k])) return true
-      return false
-    }
-    for (let k = 0; k < rv.length; k++) if (raw.includes(rv[k])) return true
+    for (let k = 0; k < raw.length; k++) if (vs.has(raw[k])) return true
     return false
   }
 }
@@ -222,38 +203,20 @@ function makeFastGlobalMatcher<
 ): (
   row: Row<TFeatures, TData>,
   orig: Record<string, unknown> | null | undefined,
-  startCol: number,
-) => number {
+) => boolean {
   const n = cols.length
   const dicts = useDict
     ? new Array<Record<string, boolean> | null | undefined>(n)
     : undefined
   const sizes = useDict ? new Uint32Array(n) : undefined
   const hits = useDict ? new Uint32Array(n) : undefined
-  const [
-    k0,
-    k1,
-    k2,
-    k3,
-    k4,
-    k5,
-    k6,
-    k7,
-    k8,
-    k9,
-    k10,
-    k11,
-    k12,
-    k13,
-    k14,
-    k15,
-  ] = globalPlainKeys
+  const [k0, k1, k2, k3, k4, k5, k6, k7] = globalPlainKeys
 
   const matcher = makeStrMatcher(caseSensitive, false, query)
   const re = matcher instanceof RegExp ? matcher : undefined
   const qLen = re ? query.length : 0
 
-  // Keep fast hit path tiny so V8 TurboFan inlines all 16 unrolled column slots
+  // Keep fast hit path tiny so V8 TurboFan inlines all 8 unrolled column slots
   const chk = (raw: unknown, c: number): boolean => {
     if (raw == null || (typeof raw === 'number' && !canMatchNum)) return false
     const norm = typeof raw === 'string' ? raw : String(raw)
@@ -269,39 +232,30 @@ function makeFastGlobalMatcher<
     const hit = re ? re.test(norm) : (matcher as (s: string) => boolean)(norm)
     return !dicts || d === null
       ? hit
-      : recordStrMatch(dicts, sizes!, c, norm, hit, 2048, hits)
+      : recordStrMatch(dicts, sizes!, hits!, c, norm, hit)
   }
 
-  return (row, orig, sc) => {
+  return (row, orig) => {
     if (allPlain && orig != null) {
       // Unrolled distinct-PC keyed loads keep V8 ICs monomorphic per column (CSP-safe)
-      let c = 0
       if (
-        (c >= sc && chk(orig[k0!], c)) ||
-        (++c < n && c >= sc && chk(orig[k1!], c)) ||
-        (++c < n && c >= sc && chk(orig[k2!], c)) ||
-        (++c < n && c >= sc && chk(orig[k3!], c)) ||
-        (++c < n && c >= sc && chk(orig[k4!], c)) ||
-        (++c < n && c >= sc && chk(orig[k5!], c)) ||
-        (++c < n && c >= sc && chk(orig[k6!], c)) ||
-        (++c < n && c >= sc && chk(orig[k7!], c)) ||
-        (++c < n && c >= sc && chk(orig[k8!], c)) ||
-        (++c < n && c >= sc && chk(orig[k9!], c)) ||
-        (++c < n && c >= sc && chk(orig[k10!], c)) ||
-        (++c < n && c >= sc && chk(orig[k11!], c)) ||
-        (++c < n && c >= sc && chk(orig[k12!], c)) ||
-        (++c < n && c >= sc && chk(orig[k13!], c)) ||
-        (++c < n && c >= sc && chk(orig[k14!], c)) ||
-        (++c < n && c >= sc && chk(orig[k15!], c))
+        chk(orig[k0!], 0) ||
+        (1 < n && chk(orig[k1!], 1)) ||
+        (2 < n && chk(orig[k2!], 2)) ||
+        (3 < n && chk(orig[k3!], 3)) ||
+        (4 < n && chk(orig[k4!], 4)) ||
+        (5 < n && chk(orig[k5!], 5)) ||
+        (6 < n && chk(orig[k6!], 6)) ||
+        (7 < n && chk(orig[k7!], 7))
       ) {
-        return c
+        return true
       }
-      for (c = sc > 16 ? sc : 16; c < n; c++) {
-        if (chk(orig[globalPlainKeys[c]!], c)) return c
+      for (let c = 8; c < n; c++) {
+        if (chk(orig[globalPlainKeys[c]!], c)) return true
       }
-      return -1
+      return false
     }
-    for (let c = sc; c < n; c++) {
+    for (let c = 0; c < n; c++) {
       if (
         chk(
           readRowPlainOrCachedValue(
@@ -314,10 +268,10 @@ function makeFastGlobalMatcher<
           c,
         )
       ) {
-        return c
+        return true
       }
     }
-    return -1
+    return false
   }
 }
 
@@ -481,7 +435,6 @@ function _createFilteredRowModel<
         plainKey,
         columnsVersion,
         protoGetValue,
-        flatRows.length >= 256,
       )
       if (!fastMatcher) hasCustomColFilter = true
 
@@ -504,8 +457,7 @@ function _createFilteredRowModel<
     | ((
         row: Row<TFeatures, TData>,
         orig: Record<string, unknown> | null | undefined,
-        startCol: number,
-      ) => number)
+      ) => boolean)
     | undefined
 
   // A global filter value only exists when globalFilteringFeature is
@@ -601,12 +553,6 @@ function _createFilteredRowModel<
   const trackNarrowing = !!(canFuseFlat && isGlobalOnly && fastGlobalMatch)
   const prevMatched =
     isNarrowing && !prevNarrowing[6] ? prevNarrowing[7] : undefined
-  const prevStartCols =
-    isNarrowing && allGlobalPlain ? prevNarrowing[8] : undefined
-  const nextStartCols =
-    trackNarrowing && allGlobalPlain && globalCols!.length <= 255
-      ? (prevStartCols ?? new Uint8Array(rootRows.length))
-      : undefined
   let fusedRows: Array<Row<TFeatures, TData>> | undefined = prevMatched
     ? []
     : undefined
@@ -700,14 +646,7 @@ function _createFilteredRowModel<
     if (activeGlobalFilterFn) {
       let matched = false
       if (fastGlobalMatch) {
-        const hasOrig = orig != null
-        const hitCol = fastGlobalMatch(
-          row,
-          orig,
-          hasOrig && prevStartCols ? prevStartCols[i]! : 0,
-        )
-        matched = hitCol >= 0
-        if (matched && nextStartCols) nextStartCols[i] = hasOrig ? hitCol : 0
+        matched = fastGlobalMatch(row, orig)
       } else {
         activeRow = row
         for (let j = 0; j < globalCols!.length; j++) {
@@ -772,7 +711,6 @@ function _createFilteredRowModel<
         !!filterBits,
         !matchedIndices,
         matchedIndices,
-        nextStartCols,
       ]
     }
     return buildFilteredRowModel(

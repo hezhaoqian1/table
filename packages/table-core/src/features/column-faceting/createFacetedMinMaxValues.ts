@@ -1,4 +1,4 @@
-import { hasOwn, tableMemo } from '../../utils'
+import { tableMemo } from '../../utils'
 import {
   checkPlainRows,
   getRowProtoGetValue,
@@ -6,13 +6,9 @@ import {
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
 import {
-  getCachedFacet,
   getFacetedColumns,
   getFacetedMemoDeps,
-  resetFacetVerify,
-  setCachedFacet,
   toFacetNumber,
-  tryFusedFacetPass,
 } from './facetedMemoDeps'
 import type { Row } from '../../types/Row'
 import type { Table, Table_Internal } from '../../types/Table'
@@ -52,92 +48,56 @@ function _createFacetedMinMaxValues<
   flatRows: Array<Row<TFeatures, TData>>,
 ): undefined | [number, number] {
   const rowCount = flatRows.length
-  const protoGetValue = rowCount ? getRowProtoGetValue(table) : undefined
-  const cols = rowCount
-    ? getFacetedColumns(table, columnId, protoGetValue !== undefined)
-    : undefined
-  if (!cols?.length) {
-    resetFacetVerify(table)
-    return undefined
-  }
+  if (!rowCount) return undefined
+
+  const protoGetValue = getRowProtoGetValue(table)
+  const cols = getFacetedColumns(table, columnId, protoGetValue !== undefined)
   const colCount = cols.length
-  const isSingle = columnId !== '__global__' && colCount === 1
-  const plainKey = isSingle ? cols[0]![1] : undefined
-  const cacheKey = 'm:' + columnId
-
-  if (plainKey !== undefined && protoGetValue !== undefined) {
-    const hit = getCachedFacet(table, flatRows, cacheKey, plainKey, false)
-    if (hit[0]) return hit[1] as [number, number] | undefined
-
-    const fused = tryFusedFacetPass(table, flatRows, columnId, false)
-    if (fused[0]) return fused[1] as [number, number] | undefined
-  }
+  if (!colCount) return undefined
 
   const columnsVersion = getTableColumnsVersion(table)
+  const plainIds: Array<string> = []
+  for (let c = 0; c < colCount; c++) {
+    const col = cols[c]!
+    if (col[1] !== undefined) plainIds.push(col[0])
+  }
+  const allPlainVC =
+    protoGetValue !== undefined &&
+    plainIds.length > 0 &&
+    checkPlainRows(
+      flatRows,
+      columnsVersion,
+      protoGetValue,
+      plainIds.length === 1 ? plainIds[0]! : plainIds,
+    ) === 1
+
   let facetedMinValue = Infinity
   let facetedMaxValue = -Infinity
   let foundAny = false
-  let sawNonPlain = false
 
-  if (plainKey !== undefined && protoGetValue !== undefined) {
-    const allPlain =
-      checkPlainRows(flatRows, columnsVersion, protoGetValue, columnId) === 1
-    if (!allPlain) sawNonPlain = true
-    for (let i = 0; i < rowCount; i++) {
-      const row = flatRows[i]!
-      const raw = allPlain
-        ? (row.original as Record<string, unknown> | null | undefined)?.[
-            plainKey
-          ]
-        : readRowPlainOrCachedValue(
-            row,
-            columnId,
-            plainKey,
-            columnsVersion,
-            protoGetValue,
-          )
+  for (let i = 0; i < rowCount; i++) {
+    const row = flatRows[i]!
+    const orig = allPlainVC
+      ? (row.original as Record<string, unknown> | null | undefined)
+      : undefined
+    for (let c = 0; c < colCount; c++) {
+      const col = cols[c]!
+      const raw =
+        allPlainVC && col[1] !== undefined
+          ? orig?.[col[1]]
+          : readRowPlainOrCachedValue(
+              row,
+              col[0],
+              col[1],
+              columnsVersion,
+              protoGetValue,
+            )
       const value = typeof raw === 'number' ? raw : toFacetNumber(raw)
       if (value < facetedMinValue) facetedMinValue = value
       if (value > facetedMaxValue) facetedMaxValue = value
       if (value === value) foundAny = true
     }
-  } else {
-    for (let i = 0; i < rowCount; i++) {
-      const row = flatRows[i]!
-      const isPlainRow =
-        protoGetValue !== undefined &&
-        row.getValue === protoGetValue &&
-        !hasOwn(row, '_valuesCache')
-      if (!isPlainRow) sawNonPlain = true
-      const orig = isPlainRow
-        ? (row.original as Record<string, unknown> | null | undefined)
-        : undefined
-      for (let c = 0; c < colCount; c++) {
-        const col = cols[c]!
-        const raw =
-          isPlainRow && col[1] !== undefined
-            ? orig?.[col[1]]
-            : readRowPlainOrCachedValue(
-                row,
-                col[0],
-                col[1],
-                columnsVersion,
-                protoGetValue,
-              )
-        const value = typeof raw === 'number' ? raw : toFacetNumber(raw)
-        if (value < facetedMinValue) facetedMinValue = value
-        if (value > facetedMaxValue) facetedMaxValue = value
-        if (value === value) foundAny = true
-      }
-    }
   }
 
-  resetFacetVerify(table, sawNonPlain ? flatRows : undefined)
-  const res: [number, number] | undefined = foundAny
-    ? [facetedMinValue, facetedMaxValue]
-    : undefined
-  if (plainKey !== undefined && protoGetValue !== undefined && !sawNonPlain) {
-    setCachedFacet(table, flatRows, cacheKey, plainKey, res)
-  }
-  return res
+  return foundAny ? [facetedMinValue, facetedMaxValue] : undefined
 }

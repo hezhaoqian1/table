@@ -46,23 +46,6 @@ type ResolvedSortEntry<
   TransformDataValueFn | undefined,
 ]
 
-/** Module-private ascending radix key tuple: `[colsVer, len, (bk<<1)|lc, ascKeys, lo, hi]`. */
-type CachedRadixKeys = [
-  number,
-  number,
-  number,
-  Uint32Array<ArrayBuffer>,
-  number,
-  number,
-]
-
-const radixKeysCache = /* @__PURE__ */ new WeakMap<
-  object,
-  WeakMap<object, CachedRadixKeys>
->()
-
-const SORT_KEYS_CACHE_MAX_ROWS = 200_000
-
 function resolveKeyValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -131,10 +114,8 @@ function tryFastFlatSort<
   if (flatState < 0) return undefined
 
   const allPlain = flatState === 1
-  const canCacheRadix = allPlain && len <= SORT_KEYS_CACHE_MAX_ROWS
   const counts = new Uint32Array(2048)
-  let rowRadixMap = canCacheRadix ? radixKeysCache.get(rows) : undefined
-  let scratchKeys: Uint32Array<ArrayBuffer> | undefined
+  let keys: Uint32Array<ArrayBuffer> | undefined
   let src: Uint32Array<ArrayBuffer> | undefined
   let dst: Uint32Array<ArrayBuffer> | undefined
   let nKeys: Uint32Array<ArrayBuffer> | undefined
@@ -147,209 +128,92 @@ function tryFastFlatSort<
     const dir = col[3]
     const uo = col[4]
     const pk = allPlain ? col[2] : undefined
-    const mode = (bk << 1) | (col[7] ? 1 : 0)
-    const cached =
-      canCacheRadix && pk !== undefined && !isDate
-        ? rowRadixMap?.get(col[1])
-        : undefined
-    let radixArr: Uint32Array<ArrayBuffer>
+    keys ??= new Uint32Array(len)
     let minU = 0xffffffff
     let maxU = 0
+    let dict: Record<string, number> | undefined
+    const unique: Array<string> = []
+    let hasNullish = false
+    if (isDate) nKeys ??= new Uint32Array(len)
 
-    if (
-      cached &&
-      cached[0] === columnsVersion &&
-      cached[1] === len &&
-      cached[2] === mode
-    ) {
-      radixArr = cached[3]
-      minU = cached[4]
-      maxU = cached[5]
-    } else {
-      const keys = scratchKeys ?? new Uint32Array(len)
-      let dict: Record<string, number> | undefined
-      const unique: Array<string> = []
-      let splitMode = false
-      let maxN = 0
-      let hasNullish = false
-      if (isDate) nKeys ??= new Uint32Array(len)
-
-      for (let i = 0; i < len; i++) {
-        const row = rows[i]!
-        const raw =
-          pk !== undefined
-            ? (row.original as Record<string, unknown> | null | undefined)?.[pk]
-            : readRowPlainOrCachedValue(
-                row,
-                col[0],
-                col[2],
-                columnsVersion,
-                protoGetValue,
-              )
-        if (i === 0 && !dict && !isDate && typeof raw === 'string') {
-          dict = makeObjectMap()
-        }
-        if (dict) {
-          if (typeof raw !== 'string') return undefined
-          let id = dict[raw]
-          if (id === undefined) {
-            id = unique.length
-            if (id === 2048) {
-              if (bk !== 1 || /\d\D/.test(raw) || /\d\D/.test(unique[0]!)) {
-                return undefined
-              }
-              splitMode = true
-              break
-            }
-            dict[raw] = id
-            unique.push(col[7] ? raw.toLowerCase() : raw)
-          }
-          keys[i] = id
-        } else {
-          if (bk < 3) return undefined
-          let u: number
-          if (raw == null) {
-            const asNull = raw === null || uo === 0
-            if (isDate && asNull) return undefined
-            hasNullish = true
-            u = asNull ? 1 : uo * dir < 0 ? 0 : 0xffffffff
-            if (isDate) nKeys![i] = 0
-          } else {
-            if (isDate) {
-              const t = raw instanceof Date ? raw.getTime() : NaN
-              if (Number.isNaN(t)) return undefined
-              nKeys![i] = t >>> 0
-              u = (Math.floor(t / 4294967296) ^ 0x80000000) >>> 0
-            } else if (typeof raw === 'number' && (raw | 0) === raw) {
-              u = (raw ^ 0x80000000) >>> 0
-            } else {
-              return undefined
-            }
-            if (u < minU) minU = u
-            if (u > maxU) maxU = u
-          }
-          keys[i] = u
-        }
+    for (let i = 0; i < len; i++) {
+      const row = rows[i]!
+      const raw =
+        pk !== undefined
+          ? (row.original as Record<string, unknown> | null | undefined)?.[pk]
+          : readRowPlainOrCachedValue(
+              row,
+              col[0],
+              col[2],
+              columnsVersion,
+              protoGetValue,
+            )
+      if (i === 0 && !dict && !isDate && typeof raw === 'string') {
+        dict = makeObjectMap()
       }
-
-      if (splitMode) {
-        nKeys ??= new Uint32Array(len)
-        const sDict = makeObjectMap<number>()
-        const hashSlots = new Uint16Array(16384)
-        const prefRaw: Array<string> = []
-        const lc = col[7]
-        unique.length = 0
-        for (let i = 0; i < len; i++) {
-          const row = rows[i]!
-          const raw =
-            pk !== undefined
-              ? (row.original as Record<string, unknown> | null | undefined)?.[
-                  pk
-                ]
-              : readRowPlainOrCachedValue(
-                  row,
-                  col[0],
-                  col[2],
-                  columnsVersion,
-                  protoGetValue,
-                )
-          if (typeof raw !== 'string') return undefined
-          const rLen = raw.length
-          let p = rLen
-          let num = 0
-          let mult = 1
-          while (p > 0) {
-            const d = raw.charCodeAt(p - 1) - 48
-            if (d < 0 || d > 9) break
-            if (d && (num += d * mult) > 0x1fffff) return undefined
-            mult *= 10
-            p--
-          }
-          const hasNum = p < rLen ? 1 : 0
-          if (num > maxN) maxN = num
-          const slot = p
-            ? (((((raw.charCodeAt(0) * 31 + raw.charCodeAt(p >> 1)) * 31 +
-                raw.charCodeAt((p * 3) >> 2)) *
-                31 +
-                raw.charCodeAt(p > 1 ? p - 2 : 0)) *
-                31 +
-                raw.charCodeAt(p - 1)) ^
-                (p * 131) ^
-                (hasNum << 13)) &
-              16383
-            : hasNum
-          const e = hashSlots[slot]!
-          let id: number | undefined
-          if (e && e >>> 15 === hasNum) {
-            const idx = (e & 0x7fff) - 1
-            const cand = prefRaw[idx]!
-            if (cand.length === p && raw.startsWith(cand)) {
-              id = idx
-            }
-          }
-          if (id === undefined) {
-            const pref = hasNum ? raw.slice(0, p) : raw
-            const dk = hasNum ? pref + '0' : pref
-            id = sDict[dk]
-            if (id === undefined) {
-              id = unique.length
-              if (id === 2048 || /\d/.test(pref)) return undefined
-              sDict[dk] = id
-              prefRaw.push(pref)
-              unique.push(lc ? dk.toLowerCase() : dk)
-            }
-            hashSlots[slot] = (id + 1) | (hasNum << 15)
-          }
-          keys[i] = id
-          nKeys[i] = num
-        }
-      }
-
       if (dict) {
-        const k = unique.length
-        const order = new Array<number>(k)
-        for (let i = 0; i < k; i++) order[i] = i
-        const cmpAsc = (a: number, b: number) =>
-          comparePreparedValues(col, unique[a], unique[b], rows, 0, 0) * dir
-        order.sort(cmpAsc)
-        const rank = new Uint32Array(k)
-        let r = 0
-        for (let i = 0; i < k; i++) {
-          if (i > 0 && cmpAsc(order[i - 1]!, order[i]!) !== 0) r++
-          rank[order[i]!] = r
+        if (typeof raw !== 'string') return undefined
+        let id = dict[raw]
+        if (id === undefined) {
+          id = unique.length
+          if (id === 2048) return undefined
+          dict[raw] = id
+          unique.push(col[7] ? raw.toLowerCase() : raw)
         }
-        minU = 0
-        if (maxN > 0) {
-          const numBits = 32 - Math.clz32(maxN)
-          const numMask = (1 << numBits) - 1
-          for (let i = 0; i < len; i++) {
-            keys[i] = ((rank[keys[i]!]! << numBits) | nKeys![i]!) >>> 0
-          }
-          maxU = ((r << numBits) | numMask) >>> 0
-        } else {
-          maxU = r
-          if (r > 0) {
-            for (let i = 0; i < len; i++) keys[i] = rank[keys[i]!]!
-          }
-        }
-      } else if (hasNullish) {
-        if (minU <= maxU && (minU < 2 || maxU > 0xfffffffd)) return undefined
-        minU = 0
-        maxU = 0xffffffff
-      }
-
-      radixArr = keys
-      if (canCacheRadix && pk !== undefined && !isDate && !hasNullish) {
-        if (!rowRadixMap) radixKeysCache.set(rows, (rowRadixMap = new WeakMap()))
-        rowRadixMap.set(col[1], [columnsVersion, len, mode, keys, minU, maxU])
-        scratchKeys = undefined
+        keys[i] = id
       } else {
-        scratchKeys = keys
+        if (bk < 3) return undefined
+        let u: number
+        if (raw == null) {
+          const asNull = raw === null || uo === 0
+          if (isDate && asNull) return undefined
+          hasNullish = true
+          u = asNull ? 1 : uo * dir < 0 ? 0 : 0xffffffff
+          if (isDate) nKeys![i] = 0
+        } else {
+          if (isDate) {
+            const t = raw instanceof Date ? raw.getTime() : NaN
+            if (Number.isNaN(t)) return undefined
+            nKeys![i] = t >>> 0
+            u = (Math.floor(t / 4294967296) ^ 0x80000000) >>> 0
+          } else if (typeof raw === 'number' && (raw | 0) === raw) {
+            u = (raw ^ 0x80000000) >>> 0
+          } else {
+            return undefined
+          }
+          if (u < minU) minU = u
+          if (u > maxU) maxU = u
+        }
+        keys[i] = u
       }
     }
 
+    if (dict) {
+      const k = unique.length
+      const order = new Array<number>(k)
+      for (let i = 0; i < k; i++) order[i] = i
+      const cmpAsc = (a: number, b: number) =>
+        comparePreparedValues(col, unique[a], unique[b], rows, 0, 0) * dir
+      order.sort(cmpAsc)
+      const rank = new Uint32Array(k)
+      let r = 0
+      for (let i = 0; i < k; i++) {
+        if (i > 0 && cmpAsc(order[i - 1]!, order[i]!) !== 0) r++
+        rank[order[i]!] = r
+      }
+      minU = 0
+      maxU = r
+      if (r > 0) {
+        for (let i = 0; i < len; i++) keys[i] = rank[keys[i]!]!
+      }
+    } else if (hasNullish) {
+      if (minU <= maxU && (minU < 2 || maxU > 0xfffffffd)) return undefined
+      minU = 0
+      maxU = 0xffffffff
+    }
+
     for (let p = isDate ? 0 : 1; p < 2; p++) {
-      const arr = p ? radixArr : nKeys!
+      const arr = p ? keys : nKeys!
       const loB = p ? minU : 0
       const hiB = p ? maxU : 0xffffffff
       if (loB >= hiB) continue

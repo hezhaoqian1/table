@@ -106,7 +106,10 @@ function applyColumnSizing(
   return target ?? old
 }
 
-const resizeHandlers = new WeakMap<object, (event: unknown) => void>()
+const resizeHandlers = /* @__PURE__ */ new WeakMap<
+  object,
+  (event: unknown) => void
+>()
 
 /**
  * Creates the pointer/touch start handler for resizing a header.
