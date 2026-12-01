@@ -4940,4 +4940,307 @@ describe('red-team audit regressions', () => {
     expect(extTable.getColumn('b')!.getStart()).toBe(220)
     expect(extTable.getTotalSize()).toBe(320)
   })
+
+  it('53. row-selection keeps rowsById lazy across Shift+Click/grouped/custom-ID, maintains subset/mode-1 parity, and stabilizes handlers & no-ops', () => {
+    const columns: Array<ColumnDef<typeof fullFeatures, AuditRow, unknown>> = [
+      { id: 'groupA', accessorKey: 'groupA' },
+      { id: 'groupB', accessorKey: 'groupB' },
+      { id: 'score', accessorKey: 'score' },
+    ]
+    const isLazy = (obj: object, prop: string) =>
+      typeof Object.getOwnPropertyDescriptor(obj, prop)?.get === 'function'
+
+    // 53a: Default-ID flat table — single select, Shift+Click range, full-range promotion,
+    // Select All -> Shift-deselect -> contiguous & scattered getSelectedRowModel -> clear all lazy
+    const flatTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(20),
+      columns,
+    })
+    const core = flatTable.getCoreRowModel()
+    expect(isLazy(core, 'rowsById')).toBe(true)
+    expect(isLazy(core, 'flatRows')).toBe(true)
+
+    // Single row select -> O(1) getSelectedRowModel
+    core.rows[5]!.getToggleSelectedHandler()({ target: { checked: true } })
+    expect(flatTable.getSelectedRowModel().rows.map((r) => r.id)).toEqual(['5'])
+    expect(flatTable.getIsAllRowsSelected()).toBe(false)
+    expect(flatTable.getIsSomeRowsSelected()).toBe(true)
+
+    // Shift+Click range 5..12
+    core.rows[12]!.getToggleSelectedHandler()({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    expect(flatTable.getSelectedRowModel().rows.map((r) => r.id)).toEqual([
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+      '10',
+      '11',
+      '12',
+    ])
+    expect(flatTable.getIsAllRowsSelected()).toBe(false)
+    expect(isLazy(core, 'rowsById')).toBe(true)
+    expect(isLazy(core, 'flatRows')).toBe(true)
+
+    // Shift+Click clear subset via toggleAllRowsSelected(false)
+    flatTable.toggleAllRowsSelected(false)
+    expect(flatTable.getIsSomeRowsSelected()).toBe(false)
+    expect(flatTable.getSelectedRowModel().rows).toHaveLength(0)
+
+    // Shift+Click full range 0..19 promotes to Mode 1
+    core.rows[0]!.getToggleSelectedHandler()({ target: { checked: true } })
+    core.rows[19]!.getToggleSelectedHandler()({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    expect(flatTable.getIsAllRowsSelected()).toBe(true)
+    expect(flatTable.getSelectedRowModel().rows).toHaveLength(20)
+
+    // Shift-deselect contiguous 4..8 -> Mode 1 contiguous splice -> 15 rows
+    core.rows[4]!.getToggleSelectedHandler()({ target: { checked: false } })
+    core.rows[8]!.getToggleSelectedHandler()({
+      target: { checked: false },
+      shiftKey: true,
+    })
+    expect(flatTable.getIsAllRowsSelected()).toBe(false)
+    expect(flatTable.getSelectedRowModel().rows.map((r) => r.id)).toEqual([
+      '0',
+      '1',
+      '2',
+      '3',
+      '9',
+      '10',
+      '11',
+      '12',
+      '13',
+      '14',
+      '15',
+      '16',
+      '17',
+      '18',
+      '19',
+    ])
+
+    // Uncheck non-adjacent row 15 -> 2 disjoint excluded runs -> Set filter fallback -> 14 rows
+    core.rows[15]!.toggleSelected(false)
+    expect(flatTable.getSelectedRowModel().rows).toHaveLength(14)
+    expect(flatTable.getSelectedRowModel().rows.some((r) => r.id === '15')).toBe(
+      false,
+    )
+
+    // Shift-reselect 4..15 -> back to all 20 selected
+    core.rows[4]!.getToggleSelectedHandler()({ target: { checked: true } })
+    core.rows[15]!.getToggleSelectedHandler()({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    expect(flatTable.getIsAllRowsSelected()).toBe(true)
+    expect(flatTable.getSelectedRowModel().rows).toHaveLength(20)
+    expect(isLazy(core, 'rowsById')).toBe(true)
+    expect(isLazy(core, 'flatRows')).toBe(true)
+
+    // 53b: Custom getRowId (including duplicates) — lazy rowsById + exact duplicate inclusion
+    const dupData = [
+      { uid: 'u-0', name: 'A' },
+      { uid: 'dup', name: 'B1' },
+      { uid: 'u-2', name: 'C' },
+      { uid: 'dup', name: 'B2' },
+      { uid: 'u-4', name: 'D' },
+    ]
+    const dupTable = constructTable({
+      features: fullFeatures,
+      data: dupData,
+      columns: [{ id: 'name', accessorKey: 'name' }],
+      getRowId: (r) => r.uid,
+    })
+    const dupCore = dupTable.getCoreRowModel()
+    dupCore.rows[0]!.getToggleSelectedHandler()({ target: { checked: true } })
+    dupCore.rows[1]!.getToggleSelectedHandler()({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    expect(isLazy(dupCore, 'rowsById')).toBe(true)
+    // Selecting 'u-0' and 'dup' MUST include BOTH 'B1' and 'B2'
+    expect(
+      dupTable.getSelectedRowModel().rows.map((r) => r.original.name),
+    ).toEqual(['A', 'B1', 'B2'])
+    expect(dupTable.getIsAllRowsSelected()).toBe(false)
+    // Deselecting 0..1 empties selection cleanly
+    dupCore.rows[0]!.getToggleSelectedHandler()({ target: { checked: false } })
+    dupCore.rows[1]!.getToggleSelectedHandler()({
+      target: { checked: false },
+      shiftKey: true,
+    })
+    expect(dupTable.getIsSomeRowsSelected()).toBe(false)
+    expect(dupTable.getSelectedRowModel().rows).toHaveLength(0)
+    expect(isLazy(dupCore, 'rowsById')).toBe(true)
+
+    // 53c: Grouped table — Shift+Click groups with selectChildren:false keeps rowsById & leaf subRows lazy
+    const grpTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(200),
+      columns,
+      initialState: { grouping: ['groupA', 'groupB'] },
+    })
+    const grpModel = grpTable.getGroupedRowModel()
+    expect(isLazy(grpModel, 'rowsById')).toBe(true)
+    const leafGroup = grpModel.rows[0]!.subRows[0]!
+    expect(Object.prototype.hasOwnProperty.call(leafGroup, 'subRows')).toBe(
+      false,
+    )
+    grpModel.rows[0]!.getToggleSelectedHandler({ selectChildren: false })({
+      target: { checked: true },
+    })
+    grpModel.rows[1]!.getToggleSelectedHandler({ selectChildren: false })({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    expect(grpModel.rows[0]!.getIsSelected()).toBe(true)
+    expect(grpModel.rows[1]!.getIsSelected()).toBe(true)
+    expect(isLazy(grpModel, 'rowsById')).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(leafGroup, 'subRows')).toBe(
+      false,
+    )
+
+    // 53d: Filtered hidden-row preservation & foreign-key preservation
+    const scopeTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(6),
+      columns,
+    })
+    const sRows = scopeTable.getCoreRowModel().rows
+    // Select rows 0..3 (includes both 'X' and 'Y')
+    sRows[0]!.getToggleSelectedHandler()({ target: { checked: true } })
+    sRows[3]!.getToggleSelectedHandler()({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    // Filter to groupA === 'X' (even rows 0, 2, 4); odd rows 1, 3 are hidden
+    scopeTable.setColumnFilters([{ id: 'groupA', value: 'X' }])
+    scopeTable.toggleAllRowsSelected(false)
+    // Rows 1 and 3 were hidden by the filter and MUST stay selected
+    expect(Object.keys(scopeTable.atoms.rowSelection.get()).sort()).toEqual([
+      '1',
+      '3',
+    ])
+
+    const ghostTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(5),
+      columns,
+      initialState: { rowSelection: { ghost: true } },
+    })
+    const gRows = ghostTable.getCoreRowModel().rows
+    gRows[0]!.getToggleSelectedHandler()({ target: { checked: true } })
+    gRows[2]!.getToggleSelectedHandler()({
+      target: { checked: true },
+      shiftKey: true,
+    })
+    ghostTable.toggleAllRowsSelected(false)
+    expect(ghostTable.atoms.rowSelection.get()).toEqual({ ghost: true })
+
+    // 53e: Handler referential stability, dynamic enableRowSelection, and no-op zero-notification bailouts
+    let allowSelect = true
+    const stabTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(5),
+      columns,
+      enableRowSelection: () => allowSelect,
+    })
+    const stRow0 = stabTable.getCoreRowModel().rows[0]!
+    const h1 = stRow0.getToggleSelectedHandler()
+    const h2 = stRow0.getToggleSelectedHandler()
+    expect(h1).toBe(h2)
+    expect(stabTable.getToggleAllRowsSelectedHandler()).toBe(
+      stabTable.getToggleAllRowsSelectedHandler(),
+    )
+    expect(stabTable.getToggleAllPageRowsSelectedHandler()).toBe(
+      stabTable.getToggleAllPageRowsSelectedHandler(),
+    )
+
+    // Dynamic enableRowSelection flip respected by cached handler
+    allowSelect = false
+    h1({ target: { checked: true } })
+    expect(stRow0.getIsSelected()).toBe(false)
+    allowSelect = true
+    h1({ target: { checked: true } })
+    expect(stRow0.getIsSelected()).toBe(true)
+
+    // No-op operations emit 0 store notifications and preserve state reference
+    const noopTable = constructTable({
+      features: fullFeatures,
+      data: makeAuditRows(5),
+      columns,
+    })
+    let notifications = 0
+    const unsub = noopTable.store.subscribe(() => {
+      notifications++
+    })
+    const emptyRef = noopTable.atoms.rowSelection.get()
+    noopTable.toggleAllRowsSelected(false)
+    expect(noopTable.atoms.rowSelection.get()).toBe(emptyRef)
+    expect(notifications).toBe(0)
+
+    noopTable.getCoreRowModel().rows[0]!.toggleSelected(false)
+    expect(notifications).toBe(0)
+
+    noopTable.toggleAllRowsSelected(true)
+    expect(notifications).toBe(1)
+    const allRef = noopTable.atoms.rowSelection.get()
+    noopTable.toggleAllRowsSelected(true)
+    expect(noopTable.atoms.rowSelection.get()).toBe(allRef)
+    expect(notifications).toBe(1)
+
+    noopTable.getCoreRowModel().rows[2]!.toggleSelected(true)
+    expect(noopTable.atoms.rowSelection.get()).toBe(allRef)
+    expect(notifications).toBe(1)
+    unsub.unsubscribe()
+
+    // 53f: Large Mode-1 Shift-deselect (> 4096 rows) on default-ID and duplicate custom-ID
+    const bigN = 5000
+    const bigData = Array.from({ length: bigN }, (_, i) => ({
+      id: i === 4999 ? 'custom-10' : `custom-${i}`,
+      v: i,
+    }))
+    const bigDefault = constructTable({
+      features: fullFeatures,
+      data: bigData,
+      columns: [{ id: 'v', accessorKey: 'v' }],
+    })
+    bigDefault.toggleAllRowsSelected(true)
+    const bdRows = bigDefault.getCoreRowModel().rows
+    bdRows[10]!.getToggleSelectedHandler()({ target: { checked: false } })
+    bdRows[4500]!.getToggleSelectedHandler()({
+      target: { checked: false },
+      shiftKey: true,
+    })
+    expect(bigDefault.getIsAllRowsSelected()).toBe(false)
+    expect(bigDefault.getIsSomeRowsSelected()).toBe(true)
+    expect(bigDefault.getSelectedRowModel().rows).toHaveLength(bigN - 4491)
+    bigDefault.toggleAllRowsSelected(false)
+    expect(bigDefault.getIsSomeRowsSelected()).toBe(false)
+
+    // Duplicate custom ID at index 4999 shares 'custom-10' with index 10 -> MUST also be deselected
+    const bigCustom = constructTable({
+      features: fullFeatures,
+      data: bigData,
+      columns: [{ id: 'v', accessorKey: 'v' }],
+      getRowId: (r) => r.id,
+    })
+    bigCustom.toggleAllRowsSelected(true)
+    const bcRows = bigCustom.getCoreRowModel().rows
+    bcRows[10]!.getToggleSelectedHandler()({ target: { checked: false } })
+    bcRows[4500]!.getToggleSelectedHandler()({
+      target: { checked: false },
+      shiftKey: true,
+    })
+    expect(bcRows[4999]!.getIsSelected()).toBe(false)
+    expect(bigCustom.getSelectedRowModel().rows).toHaveLength(bigN - 4492)
+    bigCustom.toggleAllRowsSelected(false)
+    expect(bigCustom.getIsSomeRowsSelected()).toBe(false)
+  })
 })

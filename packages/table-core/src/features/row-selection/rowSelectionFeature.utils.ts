@@ -31,11 +31,24 @@ type SubRowSelectionCacheEntry = readonly [
   WeakMap<object, SubRowSelectedState> | null,
 ]
 
-/** Module-private selection snapshot tuple: `[rowModel, isFlat, excludedIds?]`. */
-type AllSelectedRowModelEntry = readonly [
+type SubsetRange = readonly [number, number]
+type SubsetInfo = true | SubsetRange
+
+/**
+ * Module-private selection snapshot tuple:
+ * `[rowModel, isFlat, idSet, subset]`.
+ *
+ * Every entry guarantees zero foreign keys outside `rowModel` and >= 1 selected row:
+ * - `subset === undefined`: Mode 1 (all rows in `rowModel` minus `idSet` if set)
+ * - `subset !== undefined`: Mode 0 (clean subset of `rowModel`; `[start, end]`
+ *   on `isStockFlatRowModel(rowModel, true)`, or `true` with optional small
+ *   `idSet` of included IDs on custom `getRowId`)
+ */
+type SelectionMetaEntry = readonly [
   RowModel<any, any>,
   boolean,
   ReadonlySet<string> | undefined,
+  SubsetInfo | undefined,
 ]
 
 function cloneMap(src: RowSelectionState): RowSelectionState {
@@ -85,16 +98,213 @@ const subRowSelectionCache = /* @__PURE__ */ new WeakMap<
   SubRowSelectionCacheEntry
 >()
 
-const allSelectedRowModelMap = /* @__PURE__ */ new WeakMap<
+const selectionMetaMap = /* @__PURE__ */ new WeakMap<
   RowSelectionState,
-  AllSelectedRowModelEntry
+  SelectionMetaEntry
 >()
+
+type CachedAnchorRow = {
+  readonly id: string
+  readonly _displayIndexCache: number
+}
+
+const lastSelectedRowMap = /* @__PURE__ */ new WeakMap<
+  object,
+  CachedAnchorRow
+>()
+
+const rowToggleHandlerCache = /* @__PURE__ */ new WeakMap<
+  object,
+  (e: unknown) => void
+>()
+
+const tableToggleAllHandlerCache = /* @__PURE__ */ new WeakMap<
+  object,
+  [(e: unknown) => void, (e: unknown) => void]
+>()
+
+const META_SET_MAX = 4096
+
+function buildSelectedMap<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+  isDefaultIds?: boolean,
+): RowSelectionState {
+  const map = makeObjectMap<true>()
+  const len = rows.length
+  if (isDefaultIds) {
+    for (let i = 0; i < len; i++) map[i] = true
+  } else {
+    for (let i = 0; i < len; i++) map[rows[i]!.id] = true
+  }
+  return map
+}
+
+function clearLastSelectedAnchor<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>): void {
+  table._lastSelectedRowId = null
+  lastSelectedRowMap.delete(table)
+}
+
+function updateSubsetRange(
+  prev: SubsetInfo | null,
+  start: number,
+  end: number,
+  value: boolean,
+): SubsetInfo | null | undefined {
+  if (value) {
+    if (prev === null) return [start, end]
+    if (prev === true) return true
+    const [s, e] = prev
+    if (start >= s && end <= e) return prev
+    if (start <= e + 1 && end >= s - 1) {
+      return [Math.min(s, start), Math.max(e, end)]
+    }
+    return true
+  }
+  if (prev === null) return null
+  if (prev === true) return undefined
+  const [s, e] = prev
+  if (end < s || start > e) return prev
+  if (start <= s && end >= e) return null
+  if (start <= s) return [end + 1, e]
+  if (end >= e) return [s, start - 1]
+  return true
+}
+
+function applyFlatRange<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  old: RowSelectionState,
+  rowModel: RowModel<TFeatures, TData>,
+  start: number,
+  end: number,
+  value: boolean,
+): RowSelectionState {
+  const rows = rowModel.rows
+  const len = rows.length
+  const isDefaultIds = isStockFlatRowModel(rowModel, true)
+  const oldMeta = selectionMetaMap.get(old)
+  const isSameModel = oldMeta?.[0] === rowModel
+
+  if (isSameModel && oldMeta[3] === undefined) {
+    const prevD = oldMeta[2]
+    if (!value && start === 0 && end === len - 1) {
+      return makeObjectMap<true>()
+    }
+    const keepMode1 =
+      value || (prevD?.size ?? 0) + (end - start + 1) <= META_SET_MAX
+    let nextD: Set<string> | undefined
+    if (keepMode1) {
+      if (value && !prevD) return old
+      nextD = new Set(prevD)
+      for (let i = start; i <= end; i++) {
+        const id = rows[i]!.id
+        if (value) nextD.delete(id)
+        else if (old[id]) nextD.add(id)
+      }
+      if (nextD.size === (prevD?.size ?? 0)) return old
+    }
+    const rowSelection = buildSelectedMap(rows, isDefaultIds)
+    const delSet = keepMode1 ? nextD : prevD
+    if (delSet) for (const id of delSet) delete rowSelection[id]
+    if (!keepMode1) {
+      for (let i = start; i <= end; i++) {
+        delete rowSelection[isDefaultIds ? i : rows[i]!.id]
+      }
+    }
+    const hasAny =
+      keepMode1 && isDefaultIds
+        ? nextD!.size < len
+        : keepMode1 && !nextD!.size
+          ? len > 0
+          : rows.some((r) => rowSelection[r.id])
+    if (hasAny) {
+      selectionMetaMap.set(rowSelection, [
+        rowModel,
+        true,
+        keepMode1 && nextD!.size ? nextD : undefined,
+        keepMode1 ? undefined : true,
+      ])
+    }
+    return rowSelection
+  }
+
+  const fromEmpty = !oldMeta && !hasOwnCacheKey(old)
+  if (!value && fromEmpty) return old
+  const isCleanSame = fromEmpty || isSameModel
+  if (value && start === 0 && end === len - 1 && isCleanSame) {
+    const rowSelection = buildSelectedMap(rows, isDefaultIds)
+    if (len > 0) {
+      selectionMetaMap.set(rowSelection, [rowModel, true, undefined, undefined])
+    }
+    return rowSelection
+  }
+
+  if (isDefaultIds && isCleanSame) {
+    const nextSub = updateSubsetRange(
+      fromEmpty ? null : oldMeta![3]!,
+      start,
+      end,
+      value,
+    )
+    if (nextSub === null) return fromEmpty ? old : makeObjectMap<true>()
+    if (!fromEmpty && nextSub === oldMeta![3]) return old
+    const rowSelection = fromEmpty ? makeObjectMap<true>() : cloneMap(old)
+    for (let i = start; i <= end; i++) {
+      if (value) rowSelection[i] = true
+      else delete rowSelection[i]
+    }
+    if (nextSub !== undefined) {
+      const promoted =
+        nextSub !== true && nextSub[0] === 0 && nextSub[1] === len - 1
+      selectionMetaMap.set(rowSelection, [
+        rowModel,
+        true,
+        undefined,
+        promoted ? undefined : nextSub,
+      ])
+    }
+    return rowSelection
+  }
+
+  const rowSelection = fromEmpty ? makeObjectMap<true>() : cloneMap(old)
+  const prevSet = !fromEmpty && isSameModel ? oldMeta[2] : undefined
+  const nextSet =
+    isCleanSame &&
+    (value
+      ? (fromEmpty || prevSet) &&
+        (prevSet?.size ?? 0) + (end - start + 1) <= META_SET_MAX
+      : Boolean(prevSet))
+      ? new Set(prevSet)
+      : undefined
+  for (let i = start; i <= end; i++) {
+    const id = rows[i]!.id
+    if (value) {
+      rowSelection[id] = true
+      nextSet?.add(id)
+    } else {
+      delete rowSelection[id]
+      nextSet?.delete(id)
+    }
+  }
+  if (!value && nextSet && !nextSet.size) return makeObjectMap<true>()
+  if (isCleanSame && (value || nextSet)) {
+    selectionMetaMap.set(rowSelection, [rowModel, true, nextSet, true])
+  }
+  return rowSelection
+}
 
 function hasSelectedRow(
   rowSelection: RowSelectionState | undefined,
 ): rowSelection is RowSelectionState {
   if (!rowSelection) return false
-  if (allSelectedRowModelMap.has(rowSelection)) return true
+  if (selectionMetaMap.has(rowSelection)) return true
   for (const id in rowSelection) {
     if (rowSelection[id] && hasOwn(rowSelection, id)) return true
   }
@@ -120,17 +330,6 @@ function emptyRowModel<
   TData extends RowData,
 >(): RowModel<TFeatures, TData> {
   return { rows: [], flatRows: [], rowsById: makeObjectMap() }
-}
-
-function buildSelectedMap<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(rows: ReadonlyArray<Row<TFeatures, TData>>): RowSelectionState {
-  const map = makeObjectMap<true>()
-  for (let i = 0; i < rows.length; i++) {
-    map[rows[i]!.id] = true
-  }
-  return map
 }
 
 function createToggleAllHandler<
@@ -202,7 +401,7 @@ export function table_resetRowSelection<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
-  table._lastSelectedRowId = null
+  clearLastSelectedAnchor(table)
   table_setRowSelection(
     table,
     defaultState
@@ -235,7 +434,7 @@ export function table_toggleAllRowsSelected<
   value?: boolean,
   opts?: { deselectAll?: boolean },
 ) {
-  table._lastSelectedRowId = null
+  clearLastSelectedAnchor(table)
   table_setRowSelection(table, (old) => {
     const resolvedValue =
       value ??
@@ -245,26 +444,27 @@ export function table_toggleAllRowsSelected<
         table_getIsAllRowsSelected,
       )
 
+    const oldMeta = selectionMetaMap.get(old)
+
     if (!resolvedValue && opts?.deselectAll) {
       // deselectAll opt: clear the whole selection map instead of deleting ids one-by-one
-      return makeObjectMap<true>()
+      return !oldMeta && !hasOwnCacheKey(old) ? old : makeObjectMap<true>()
     }
 
     const enableRowSelection = table.options.enableRowSelection
     if (enableRowSelection === false) {
-      return cloneMap(old)
+      return old
     }
 
-    const oldAllEntry = allSelectedRowModelMap.get(old)
-    if (!resolvedValue && !oldAllEntry && !hasOwnCacheKey(old)) {
-      return makeObjectMap<true>()
+    if (!resolvedValue && !oldMeta && !hasOwnCacheKey(old)) {
+      return old
     }
 
     const preGroupedRowModel = table.getPreGroupedRowModel()
-    const isSameAll = oldAllEntry?.[0] === preGroupedRowModel
+    const isSameModel = oldMeta?.[0] === preGroupedRowModel
 
     if (!resolvedValue) {
-      if (isAlwaysTrue(enableRowSelection) && isSameAll) {
+      if (isAlwaysTrue(enableRowSelection) && isSameModel) {
         return makeObjectMap<true>()
       }
 
@@ -295,13 +495,19 @@ export function table_toggleAllRowsSelected<
       isAlwaysTrue(enableRowSelection) &&
       isAlwaysTrue(enableSubRowSelection)
     ) {
+      if (isSameModel && oldMeta[3] === undefined && !oldMeta[2]) {
+        return old
+      }
       const isFlat =
         isStockFlatRowModel(preGroupedRowModel) ||
         (preGroupedRowModel.rows.length === len &&
           !preGroupedFlatRows.some((r) => r.subRows.length))
-      const rowSelection = buildSelectedMap(preGroupedFlatRows)
+      const rowSelection = buildSelectedMap(
+        preGroupedFlatRows,
+        isStockFlatRowModel(preGroupedRowModel, true),
+      )
       let extraKeys = false
-      if (!isSameAll) {
+      if (!isSameModel) {
         for (const k in old) {
           if (hasOwn(old, k) && !(k in rowSelection)) {
             extraKeys = true
@@ -310,9 +516,10 @@ export function table_toggleAllRowsSelected<
         }
       }
       if (len > 0 && !extraKeys) {
-        allSelectedRowModelMap.set(rowSelection, [
+        selectionMetaMap.set(rowSelection, [
           preGroupedRowModel,
           isFlat,
+          undefined,
           undefined,
         ])
       }
@@ -353,7 +560,7 @@ export function table_toggleAllPageRowsSelected<
   value?: boolean,
   opts?: { deselectAll?: boolean },
 ) {
-  table._lastSelectedRowId = null
+  clearLastSelectedAnchor(table)
   table_setRowSelection(table, (old) => {
     const resolvedValue =
       value ??
@@ -439,14 +646,18 @@ function isAllModelRowsSelected<
   }
 
   const enableSubRowSelection = table.options.enableSubRowSelection
-  const allEntry = allSelectedRowModelMap.get(rowSelection)
+  const meta = selectionMetaMap.get(rowSelection)
   if (
     isAlwaysTrue(enableRowSelection) &&
     isAlwaysTrue(enableSubRowSelection) &&
-    allEntry &&
-    allEntry[0] === rowModel
+    meta &&
+    meta[0] === rowModel
   ) {
-    return !allEntry[2]
+    const subset = meta[3]
+    if (subset === undefined) return !meta[2]
+    if (subset !== true) {
+      return subset[1] - subset[0] + 1 === flatRows.length
+    }
   }
 
   // The cheap map lookup runs first so already-selected rows skip the
@@ -655,11 +866,26 @@ export function table_getIsSomePageRowsSelected<
  * const onChange = table_getToggleAllRowsSelectedHandler(table)
  * ```
  */
+function getCachedToggleAllHandler<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>, isPage: 0 | 1) {
+  let pair = tableToggleAllHandlerCache.get(table)
+  if (!pair) {
+    pair = [
+      createToggleAllHandler(table, table_toggleAllRowsSelected),
+      createToggleAllHandler(table, table_toggleAllPageRowsSelected),
+    ]
+    tableToggleAllHandlerCache.set(table, pair)
+  }
+  return pair[isPage]
+}
+
 export function table_getToggleAllRowsSelectedHandler<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return createToggleAllHandler(table, table_toggleAllRowsSelected)
+  return getCachedToggleAllHandler(table, 0)
 }
 
 /**
@@ -677,7 +903,7 @@ export function table_getToggleAllPageRowsSelectedHandler<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return createToggleAllHandler(table, table_toggleAllPageRowsSelected)
+  return getCachedToggleAllHandler(table, 1)
 }
 
 // Row APIs
@@ -708,29 +934,41 @@ export function row_toggleSelected<
   table_setRowSelection(row.table, (old) => {
     const resolvedValue = value ?? !isSelected
     const canMultiSelect = row_getCanMultiSelect(row)
-
-    const oldEntry = allSelectedRowModelMap.get(old)
-    if (
-      oldEntry?.[1] &&
-      canMultiSelect &&
+    const isFlatLeaf =
       row.parentId === undefined &&
       !getGroupedRowRawRows(row) &&
-      !row.subRows.length &&
-      (!resolvedValue || (oldEntry[2]?.has(row.id) && row_getCanSelect(row)))
-    ) {
-      const nextD = new Set(oldEntry[2])
-      if (resolvedValue) nextD.delete(row.id)
-      else if (old[row.id]) nextD.add(row.id)
-      const rowSelection = buildSelectedMap(oldEntry[0].rows)
-      for (const id of nextD) delete rowSelection[id]
-      if (oldEntry[0].rows.some((r) => rowSelection[r.id])) {
-        allSelectedRowModelMap.set(rowSelection, [
-          oldEntry[0],
-          true,
-          nextD.size ? nextD : undefined,
-        ])
+      !row.subRows.length
+
+    if (isFlatLeaf) {
+      const canSelect = resolvedValue ? row_getCanSelect(row) : true
+      if (canMultiSelect || !resolvedValue) {
+        if (resolvedValue) {
+          if (isIdSelected(old, row.id) || !canSelect) return old
+        } else if (!hasOwn(old, row.id)) {
+          return old
+        }
       }
-      return rowSelection
+      if (canSelect) {
+        const oldMeta = selectionMetaMap.get(old)
+        const baseModel =
+          resolvedValue && !canMultiSelect
+            ? row.table.getPreGroupedRowModel()
+            : oldMeta?.[1]
+              ? oldMeta[0]
+              : row.table.getPreGroupedRowModel()
+        if (
+          isStockFlatRowModel(baseModel) &&
+          baseModel.rows[row.index] === row
+        ) {
+          return applyFlatRange(
+            resolvedValue && !canMultiSelect ? makeObjectMap<true>() : old,
+            baseModel,
+            row.index,
+            row.index,
+            resolvedValue,
+          )
+        }
+      }
     }
 
     const rowSelection =
@@ -872,14 +1110,12 @@ export function row_getCanMultiSelect<
  * const onChange = row_getToggleSelectedHandler(row)
  * ```
  */
-export function row_getToggleSelectedHandler<
+function createRowToggleHandler<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(row: Row<TFeatures, TData>, opts?: ToggleSelectedOptions) {
-  const canSelect = row_getCanSelect(row)
-
   return (e: unknown) => {
-    if (!canSelect) return
+    if (!row_getCanSelect(row)) return
 
     const event = e as {
       target: { checked: boolean }
@@ -899,15 +1135,31 @@ export function row_getToggleSelectedHandler<
     }
 
     table._lastSelectedRowId = row.id
+    lastSelectedRowMap.set(table, row)
   }
+}
+
+export function row_getToggleSelectedHandler<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(row: Row<TFeatures, TData>, opts?: ToggleSelectedOptions) {
+  if (!opts) {
+    let handler = rowToggleHandlerCache.get(row)
+    if (!handler) {
+      handler = createRowToggleHandler(row)
+      rowToggleHandlerCache.set(row, handler)
+    }
+    return handler
+  }
+  return createRowToggleHandler(row, opts)
 }
 
 /**
  * Resolves and mutates an inclusive interval in the table's latest logical
  * display order.
  *
- * The anchor is resolved without throwing from the pre-pagination row model,
- * then the core row model. Both endpoint display indexes must still identify
+ * The anchor is resolved directly from the display-order row array without
+ * materializing `rowsById`. Both endpoint display indexes must still identify
  * those rows in the current order and both endpoints must support
  * multi-selection. Eligible interval rows are applied through one row
  * selection updater; non-selectable and non-multi-selectable rows are skipped.
@@ -922,22 +1174,46 @@ function selectRowRange<TFeatures extends TableFeatures, TData extends RowData>(
   const includeChildren = opts?.selectChildren ?? true
   const table = row.table
   const rows = table.getRowsInDisplayOrder()
-  const anchorRow =
-    table.getPrePaginatedRowModel().rowsById[anchorId] ??
-    table.getCoreRowModel().rowsById[anchorId]
+  const prePaginated = table.getPrePaginatedRowModel()
 
-  if (!anchorRow) {
+  const rowIndex =
+    rows[row._displayIndexCache] === row ? row._displayIndexCache : -1
+  if (rowIndex === -1) {
     return false
   }
 
-  const anchorIndex = anchorRow.getDisplayIndex()
-  const rowIndex = row.getDisplayIndex()
-
+  const cachedAnchor = lastSelectedRowMap.get(table)
+  let anchorIndex = -1
   if (
-    rows[anchorIndex]?.id !== anchorRow.id ||
-    rows[rowIndex]?.id !== row.id ||
-    !row_getCanMultiSelect(anchorRow)
+    cachedAnchor &&
+    cachedAnchor.id === anchorId &&
+    (rows[cachedAnchor._displayIndexCache] as CachedAnchorRow | undefined) ===
+      cachedAnchor
   ) {
+    anchorIndex = cachedAnchor._displayIndexCache
+  } else if (
+    rows === prePaginated.rows &&
+    isStockFlatRowModel(prePaginated, true)
+  ) {
+    const n = Number(anchorId)
+    if (n >= 0 && n < rows.length && rows[n]?.id === anchorId) {
+      anchorIndex = n
+    }
+  } else {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i]!.id === anchorId) {
+        anchorIndex = i
+        break
+      }
+    }
+  }
+
+  if (anchorIndex === -1) {
+    return false
+  }
+
+  const anchorRow = rows[anchorIndex]!
+  if (!row_getCanMultiSelect(anchorRow)) {
     return false
   }
 
@@ -945,11 +1221,38 @@ function selectRowRange<TFeatures extends TableFeatures, TData extends RowData>(
   const end = Math.max(anchorIndex, rowIndex)
 
   table_setRowSelection(table, (old) => {
+    const enableRowSelection = table.options.enableRowSelection
+    const enableMultiRowSelection = table.options.enableMultiRowSelection
+    const noPredicates =
+      isAlwaysTrue(enableRowSelection) && isAlwaysTrue(enableMultiRowSelection)
+
+    if (
+      noPredicates &&
+      rows === prePaginated.rows &&
+      isStockFlatRowModel(prePaginated)
+    ) {
+      return applyFlatRange(old, prePaginated, start, end, value)
+    }
+
     const rowSelection = cloneMap(old)
 
     for (let index = start; index <= end; index++) {
       const rangeRow = rows[index]!
-      if (!row_getCanSelect(rangeRow) || !row_getCanMultiSelect(rangeRow)) {
+      if (noPredicates) {
+        if (
+          !includeChildren ||
+          (!rangeRow.subRows.length && !getGroupedRowRawRows(rangeRow))
+        ) {
+          if (value) rowSelection[rangeRow.id] = true
+          else {
+            delete rowSelection[rangeRow.id]
+            if (opts?.deselectParents && rangeRow.parentId !== undefined) {
+              pruneAncestorRowIds(rowSelection, rangeRow)
+            }
+          }
+          continue
+        }
+      } else if (!row_getCanSelect(rangeRow) || !row_getCanMultiSelect(rangeRow)) {
         continue
       }
       mutateRowIsSelected(rowSelection, rangeRow, value, includeChildren)
@@ -1154,13 +1457,49 @@ export function selectRowsFn<
     return out
   }
 
-  const allEntry = allSelectedRowModelMap.get(rowSelection)
-  if (allEntry && allEntry[0] === rowModel && allEntry[1] && !allEntry[2]) {
-    return makeFlatModel(rowModel.rows.slice(), () => rowModel.rowsById)
-  }
-
   const rows = rowModel.rows
   const len = rows.length
+  const meta = selectionMetaMap.get(rowSelection)
+  if (meta && meta[0] === rowModel && meta[1]) {
+    const subset = meta[3]
+    const idSet = meta[2]
+    if (subset === undefined) {
+      if (!idSet) {
+        return makeFlatModel(rows.slice(), () => rowModel.rowsById)
+      }
+      if (isStockFlatRowModel(rowModel, true)) {
+        let min = len
+        let max = -1
+        let cnt = 0
+        for (const id of idSet) {
+          const n = Number(id)
+          if (n >= 0 && n < len && rows[n]!.id === id) {
+            if (n < min) min = n
+            if (n > max) max = n
+            cnt++
+          }
+        }
+        if (cnt === idSet.size && max - min + 1 === cnt) {
+          const out = rows.slice()
+          out.splice(min, cnt)
+          return makeFlatModel(out, () => buildRowsById(out))
+        }
+      }
+    } else if (subset !== true) {
+      const out = rows.slice(subset[0], subset[1] + 1)
+      return makeFlatModel(out, () => buildRowsById(out))
+    }
+    if (idSet) {
+      const keep = subset === true
+      const out: Array<Row<TFeatures, TData>> = []
+      for (let i = 0; i < len; i++) {
+        const r = rows[i]!
+        if (idSet.has(r.id) === keep) out.push(r)
+      }
+      return makeFlatModel(out, () => buildRowsById(out))
+    }
+  }
+
   const selectedRows: Array<Row<TFeatures, TData>> = []
 
   for (let i = 0; i < len; i++) {
