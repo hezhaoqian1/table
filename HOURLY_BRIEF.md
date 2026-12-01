@@ -1,4 +1,51 @@
-# Milestone Brief — 1M Grouped & Footer Inline-`columns` Aggregation Cache (`216.6×` Re-Render, `114.1×` Sort, `93.4×` Expand) & Step 2 Plan (`2026-12-02 04:05 +08:00`)
+# Milestone Brief — Step 2 线性分组聚合落地 & `reduceRange` 热路径修复（真 Chrome `c2 1.82×` / `c7 1.34×`，`29,957 / 30,000 B` 剩 `43 B`）（`2026-12-02 07:10 +08:00`）
+
+> **Option A 4 笔单主题提交全部落盘（`08c2eac1`..`ae3792ad`，工作区 0 脏文件，红队全员首轮 `APPROVE`）**：
+> - **当前精确字节门禁（`HEAD = ae3792ad`，`size-limit --json` 5/5 全过，零改配置）**：
+>   - `@tanstack/table-core (everything)`：**`29,957 B / 30,000 B`**（`PASS`，**剩余 `43 B`**）；
+>   - `constructTable (core features only)`：**`5,990 B / 6,000 B`**（`PASS`，**剩余 `10 B`**，零触碰 `src/core/` 与 `src/utils.ts`）；
+>   - Tree-shaking：`filterFn_includesString` **`222 B / 300 B`**（剩 `78 B`）、`sortFn_text` **`244 B / 300 B`**（剩 `56 B`）、`aggregationFn_sum` **`209 B / 300 B`**（剩 `91 B`）。
+> - **全量门禁全绿（`ae3792ad`）**：全仓 **73/73 Vitest `1,635/1,635`**（含新增 **Test 59** 覆盖 4 项线性聚合及全部边界回退，0 失败，0 `any`/`@ts-ignore`/`eslint-disable`）、`tsc --noEmit`、`declaration-emit`、`eslint --max-warnings=0`（修改文件 0/0）、`publint --strict --pack npm`、`size-limit` **5/5 PASS**。
+> - **4 笔单主题落地提交**：
+>   1. **`08c2eac1`（Commit 7a）** — `refactor(table-core): deduplicate column-faceting scan and global-column setup`：4 个 `column-faceting/` 文件无损去重（`29,938 B`，红队 `APPROVE`）。
+>   2. **`39c08dae`（Commit 7b）** — `refactor(table-core): inline single-use feature helpers and simplify median/range loops`：8 个非 core 特征文件无损瘦身与 `median` 改 `Float64Array.sort()`（`29,627 B`，`-311 B`，红队 `APPROVE`）。
+>   3. **`1dce8449`（Commit 7c — Step 2 核心）** — `perf(table-core): add linear grouped aggregation sweep for sum, mean, uniqueCount, and unique`：5 文件（`aggregationFnKind.ts`、`aggregationFns.ts`、`createGroupedRowModel.ts`、`rowAggregationFeature.utils.ts`、Test 59）：在 Trie 单趟内按需记录 `Uint16Array` `rowDgi`（`sourceLen >= 1024`、`!isFlatInput || dgiCount >= 4096` 熔断），通过统一 `aggPartialCache`（`':' + key`）一次性线性单趟累积 `sum`/`mean`/`uniqueCount`/`unique` 全部最深组（`29,997 B`，73/73 Vitest `1,635/1,635`，红队 18 项对抗向量首轮 `APPROVE`）。
+>   4. **`ae3792ad`（Commit 7d — 真 Chrome A/B 抓虫修复 + 无损收回余量）** — `perf(table-core): restore monomorphic reduceRange loops and inline single-use feature helpers`：对 `1dce8449` 跑 3 轮真 Chromium A/B 时抓出 Commit 7b 删除 `aggregationFns.ts:reduceRange` 3 路单态数值循环导致的 `c7_liveDataSwap1M` V8 megamorphic `KeyedLoadIC` 回归（`1,031.6 → 1,141.8 ms`，`+110.2 ms`）。立刻恢复 3 路单态循环（`+73 B`），并无损内联 11 个单点内部 `_create*`/冷辅助函数收回 `-113 B`，最终净省至 **`29,957 B / 30,000 B`（剩余 `43 B`）**，红队 6 项核查首轮 `APPROVE`。
+
+### 正式 3 轮交替真 Chromium 1,000,000 行 `?mode=group1m` A/B（`23242ed0` vs `ae3792ad`，全部 `8/8 parity = OK`）
+
+| 场景（1,000,000 行，3 轮 `AB/BA/AB` 中位数） | `23242ed0` (6b) Paint (Commit) | `ae3792ad` (Step 2+7d) Paint (Commit) | 提速倍数 / 变化 | Post-GC 堆（MB） | DOM Parity |
+|---|---:|---:|---:|---:|---|
+| `c1_mount1M_ungrouped` | `586.3 ms` (`561.1`) | `457.3 ms` (`446.8`) | **`1.28×`**（`-129.0 ms`） | `254.8 → 254.8` | `OK` |
+| **`c2_enable3LvlGrouping`**（冷启 3 级分组 + 7 聚合） | `1,099.7 ms` (`1,084.7`) | **`605.0 ms` (`592.2`)** | **`1.82×`**（**`-494.7 ms`**） | `266.5 → 266.5` | `OK` |
+| `c3_expandTop1Group` | `5.6 ms` (`2.2`) | `8.1 ms` (`3.7`) | 亚 10ms 单帧 | `266.5 → 266.5` | `OK` |
+| `c4_sortGroupedSalaryDesc` | `7.9 ms` (`4.4`) | **`6.8 ms` (`4.2`)** | **`1.16×`**（单帧） | `266.7 → 266.7` | `OK` |
+| `c5_inlineColsReRender` | `3.7 ms` (`2.4`) | **`3.4 ms` (`2.1`)** | **`1.09×`**（0 次 1M 重扫） | `266.7 → 266.7` | `OK` |
+| `c6_expandDeepest1Sorted` | `21.3 ms` (`17.1`) | **`20.1 ms` (`16.5`)** | **`1.06×`** | `267.2 → 267.2` | `OK` |
+| **`c7_liveDataSwap1M`**（冷换 1M 数据 + 分组排序 7 聚合） | `1,214.5 ms` (`1,211.5`) | **`906.1 ms` (`903.6`)** | **`1.34×`**（**`-308.4 ms`**，较 `1dce8449` 净翻转 `~418 ms`） | `366.5 → 366.5` | `OK` |
+| `c8_highCard200kGroups`（20 万高基数分组） | `614.3 ms` (`604.6`) | `689.7 ms` (`685.6`) | `0.89×`（`+75.4 ms`，待 P1 修复） | `408.6 → 408.6` | `OK` |
+
+> 3 轮原始 Paint 明细（`ab-group1m-23242ed0-vs-ae3792ad.json`）：
+> - `c2`：`23242ed0 = [1099.7, 1016.5, 1616.8]` vs `ae3792ad = [605.0, 545.3, 627.9]`（3/3 轮稳定快 `~470–990 ms`）；
+> - `c7`：`23242ed0 = [1214.5, 1048.5, 1266.4]` vs `ae3792ad = [906.1, 843.1, 1008.3]`（3/3 轮稳定快 `~205–308 ms`）；
+> - `c8`：`23242ed0 = [518.9, 614.3, 765.2]` vs `ae3792ad = [689.7, 667.0, 802.0]`（高基数在达到 `4096` 熔断前预分配了 2 MB `Uint16Array(1M)` 且 `step` 内多检查 `rowDgi` + Trie 节点多字段 `g: -1`，见下方 P1 排期）。
+
+---
+
+### 剩余工作量按字节预算排期（当前余量：`everything` 剩 `43 B`，`constructTable` 剩 `10 B`）
+
+| 优先级 | 任务内容 | 预计字节开销 | 预算状态 | 预期真 Chromium 体感收益 |
+|---|---|---:|---|---|
+| **P1（立即可做）** | **消除 `c8_highCard200kGroups` `+75 ms` 开销**：在 `createGroupedRowModel.ts` 中对 `rowDgi` 改为首段探测后懒分配（例如前 4,096 行试探，高基数一旦触达 `dgiCount >= 4096` 直接跳出 `rowDgi` 分支并避免分配 2 MB `Uint16Array(1M)`），兼顾 `c2`/`c7` 零回归 | **`+10 ~ +30 B`** | **现有 `43 B` 余量内直接落地** | `c8_highCard200kGroups` **`689.7 → <= 615 ms`**（消除 `0.89×` 回归，回正 `>= 1.00×`） |
+| **P2（零字节压力）** | **1M 多特性综合串联真 Chrome E2E（`?mode=combo1m`）**：在 `benchmarks/lab/react-e2e` 同时串联 `filter + sort + group + expand + pin + select + columnResize + inline columns`，实测 3 轮真 Chrome 延迟与 CDP 堆，清查跨特性交界处的隐藏物化（`flatRows`/`rowsById`/叶子克隆） | **`+0 B`**（仅测；若抓出定点 bug 预留 `0 ~ +20 B`） | **现有 `43 B` 余量内可直接执行** | 兜底真实业务“多特性齐开”场景，确保单特性优化组合后不互相击穿 |
+| **P3（需预算决策）** | **Step 2b：`min` / `max` / `extent` 3 项范围聚合线性扫**：Node `G2b` 实测 `score (extent)` `85–101 ms` + `rating (max)` `96–121 ms` + `createdAt (min Date)` `121–146 ms`（合计 **`~300–368 ms`**），是 `c2`/`c7` 剩余最大单点热头；需保留 3 路单态循环防 megamorphic | **`+160 ~ +240 B`** | **超出现有 `43 B` 余量**（需先在冷特征再抠 `~150–200 B` 或评估按需子路径拆分） | `c2` **`605 → ~390–430 ms`**（再降 `~180–215 ms`），`c7` **`906 → ~680–720 ms`**（再降 `~180–220 ms`） |
+| **P4（收尾交付）** | **发布与 PR 收尾**：整理 changeset、清理临时 scratch 产物、待 GitHub 登录恢复后推送 `ai-lab/table-core-perf` 并按主题拆分 PR | **`+0 B`** | 无预算压力 | 工程收口，随时可交付 |
+
+> **建议执行顺序**：先不增加任何预算风险，直接推进 **P1（清掉 `c8` `+75 ms` 回归）→ P2（`combo1m` 真 Chrome 综合串联验真）**；**P3（范围聚合线性扫）** 因需 `~160–240 B` 超出当前 `43 B` 预算，待你确认是「① 再压一轮冷特征尝试硬塞进 30 kB」还是「② 保持当前 30 kB 线，做完 P1+P2 即收尾（或后续走按需子路径）」。
+
+---
+
+## Previous Milestone — 1M Grouped & Footer Inline-`columns` Aggregation Cache (`216.6×` Re-Render, `114.1×` Sort, `93.4×` Expand) & Step 2 Plan (`2026-12-02 04:05 +08:00`)
 
 > **Commit 6a (`c3860d6e`) + Commit 6b (`23242ed0`) 按主题双提交全部落盘（工作区 0 脏文件，红队 3 轮严审双双 `APPROVE`）**：
 > - **全量门禁全绿（`23242ed0`）**：全仓 **73/73 Vitest `1,634/1,634`**（含 Test 58 Sections 1–7，0 失败，0 `any`/`@ts-ignore`/`eslint-disable`）、`tsc --noEmit`、`declaration-emit`、`eslint --max-warnings=0`（0/0）、`publint --strict --pack npm`、`size-limit` **5/5 全过**：

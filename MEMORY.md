@@ -5,13 +5,13 @@
   - `reviewer-agent`（只读黑脸审查官）：`3056ed85-4f5a-4178-aae7-b5c3d6c54563`
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-1134`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-1442`）。
 
-## 一、已完成并提交的工作（最新 `HEAD = 23242ed0`）
+## 一、已完成并提交的工作（最新 `HEAD = ae3792ad`）
 
-全仓 **73/73 Vitest `1,634/1,634` 全部通过（0 失败，0 `any` / `@ts-ignore` / `eslint-disable`）**，`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,987 B / 30,000 B`**；`constructTable` = **`5,990 B / 6,000 B`**，`10 B` 余量；tree-shaking `222 / 244 / 217 B <= 300 B`）。
+全仓 **73/73 Vitest `1,635/1,635` 全部通过（0 失败，0 `any` / `@ts-ignore` / `eslint-disable`）**，`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,957 B / 30,000 B`**，剩余 **`43 B`**；`constructTable` = **`5,990 B / 6,000 B`**，剩余 **`10 B`**；tree-shaking `222 / 244 / 209 B <= 300 B`）。
 
-最近 9 笔单主题落地提交（工作区 0 脏文件）：
+最近 13 笔单主题落地提交（工作区 0 脏文件）：
 1. `b7d63b45`：`test(lab): add 1M grouped React Chromium benchmark and record 30kB decisions`（`Group1mBench.tsx`、`App.tsx`、`DECISIONS.md`）。
 2. `f24eb869`：`perf(table-core): prune low-ROI fast paths to restore 30 kB bundle hard line`（18 文件 `+410/-1,670`，`33,494 B → 29,869 B`，3 轮红队 `APPROVE`）。
 3. `f2ac02cd`：`docs(lab): record 30kB recovery, audit results, and table-core-agent handover`。
@@ -21,8 +21,16 @@
 7. `bfa2e02d`：`docs(lab): sync milestone brief and active registry after landing audit fixes and lazy grouped sort`。
 8. `c3860d6e`（Commit 6a）：`refactor(table-core): compact cold feature utils to reclaim Brotli bundle headroom`（18 文件 `+610/-997`，纯非 core 冷路径无损瘦身，红队 `APPROVE`）。
 9. `23242ed0`（Commit 6b）：`perf(table-core): preserve grouped and footer aggregation caches across inline-columns re-renders`（4 文件，含 Test 58 Sections 1–7，`everything = 29,987 B / 30,000 B`，红队 3 轮 `APPROVE`；正式 3 轮真 Chromium `group1m` A/B：`c3 578.9→6.2ms 93.4×`、`c4 753.1→6.6ms 114.1×`、`c5 584.8→2.7ms 216.6×`、`c6 167.5→19.9ms 8.4×`，8/8 `parity = OK`）。
+10. `08c2eac1`（Commit 7a）：`refactor(table-core): deduplicate column-faceting scan and global-column setup`（4 `column-faceting/` 文件无损去重，`29,938 B`，红队 `APPROVE`）。
+11. `39c08dae`（Commit 7b）：`refactor(table-core): inline single-use feature helpers and simplify median/range loops`（8 文件无损瘦身与 `median` `Float64Array.sort()`，`29,627 B`，红队 `APPROVE`）。
+12. `1dce8449`（Commit 7c — Step 2）：`perf(table-core): add linear grouped aggregation sweep for sum, mean, uniqueCount, and unique`（5 文件，含 Test 59，`29,997 B`，73/73 Vitest `1,635/1,635`，红队首轮 `APPROVE`）。
+13. `ae3792ad`（Commit 7d）：`perf(table-core): restore monomorphic reduceRange loops and inline single-use feature helpers`（12 文件：恢复 `aggregationFns.ts:reduceRange` 3 路单态数值循环根治真 Chrome `c7` `+110.2 ms` megamorphic 回归，并无损内联 11 个单点 `_create*`/冷辅助函数收回 `-113 B`，最终 **`29,957 B / 30,000 B`（剩 `43 B`）**，红队首轮 `APPROVE`；正式 3 轮真 Chromium `group1m` A/B `23242ed0` vs `ae3792ad`：`c2 1,099.7→605.0ms 1.82× (-494.7ms)`、`c7 1,214.5→906.1ms 1.34× (-308.4ms)`、`c3..c6 3.4–20.1ms`、`c8 614.3→689.7ms`，8/8 `parity = OK`，`+0.0 MB` 堆）。
 
-- **下一步（Step 2）**：冷启 1M 3 级分组聚合线性扫（`createGroupedRowModel.ts` `Uint16Array` `rowDgi` + `rowAggregationFeature.utils.ts` 按需单列 `sweepGroupedColumn`，详情与预期收益已写入 `HOURLY_BRIEF.md`）。
+- **按预算排序的下一步**（详见 `HOURLY_BRIEF.md`）：
+  1. **P1（`+10~+30 B`，现有 `43 B` 预算内）**：消除 `c8_highCard200kGroups` 的 `+75 ms` 开销（`rowDgi` 探测/懒分配，避开高基数 2 MB 预分配与分支开销）；
+  2. **P2（`+0 B`）**：新增真 Chromium 1M 多特性综合串联 E2E（`?mode=combo1m`），清查跨特性组合的隐藏物化；
+  3. **P3（`+160~+240 B`，需用户拍板预算方案）**：Step 2b `min`/`max`/`extent` 范围聚合线性扫（需先从冷特征再抠 `~150–200 B` 或走按需子路径）；
+  4. **P4**：changeset、清理临时产物与待 GitHub 登录恢复后推送。
 
 ## 二、`table-core-agent` 轮换交接（仅此一次，供新 `table-core-agent` 首轮必读）
 
