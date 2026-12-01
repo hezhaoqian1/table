@@ -33,7 +33,8 @@ export function forEachGlobalFacetCol<
   TData extends RowData,
 >(
   table: Table_Internal<TFeatures, TData>,
-  flatById: Record<string, Column_Internal<TFeatures, TData, unknown>> | undefined,
+  flatById:
+    Record<string, Column_Internal<TFeatures, TData, unknown>> | undefined,
   visit: (
     colId: string,
     resolved: Column_Internal<TFeatures, TData, unknown> | undefined,
@@ -66,7 +67,24 @@ export function prepareFacetScan<
       ? rawUnique
       : undefined
   const stockProto = forUnique ? protoGetUnique : protoGetValue
-  const cols = getFacetedColumns(table, columnId, stockProto !== undefined)
+  const cols: Array<FacetedColumnSpec> = []
+  const push = (
+    id: string,
+    col: Column_Internal<TFeatures, TData, unknown> | undefined,
+  ) => {
+    if (stockProto === undefined || col?.accessorFn) {
+      cols.push([
+        id,
+        col ? getPlainAccessorKey(col) : undefined,
+        Boolean(col?.columnDef.getUniqueValues),
+      ])
+    }
+  }
+  if (columnId !== '__global__') {
+    push(columnId, table.getColumn(columnId))
+  } else {
+    forEachGlobalFacetCol(table, getFlatColMap(table), push)
+  }
   if (!cols.length) return undefined
   const columnsVersion = getTableColumnsVersion(table)
   const plainIds: Array<string> = []
@@ -93,35 +111,6 @@ export function toFacetNumber(raw: unknown): number {
   } catch {
     return Number.NaN
   }
-}
-
-export function getFacetedColumns<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  columnId: string,
-  requireAccessor: boolean,
-): Array<FacetedColumnSpec> {
-  const cols: Array<FacetedColumnSpec> = []
-  const push = (
-    id: string,
-    col: Column_Internal<TFeatures, TData, unknown> | undefined,
-  ) => {
-    if (!requireAccessor || col?.accessorFn) {
-      cols.push([
-        id,
-        col ? getPlainAccessorKey(col) : undefined,
-        Boolean(col?.columnDef.getUniqueValues),
-      ])
-    }
-  }
-  if (columnId !== '__global__') {
-    push(columnId, table.getColumn(columnId))
-  } else {
-    forEachGlobalFacetCol(table, getFlatColMap(table), push)
-  }
-  return cols
 }
 
 export function getFacetedMemoDeps<

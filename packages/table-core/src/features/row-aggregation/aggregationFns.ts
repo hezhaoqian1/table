@@ -8,9 +8,10 @@ import type { RowData } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 
 /* @__NO_SIDE_EFFECTS__ */
-function tagAggFn<
-  TDef extends AggregationFnDef<any, any, any, any>,
->(definition: TDef, kind: BuiltInAggFnKind): TDef {
+function tagAggFn<TDef extends AggregationFnDef<any, any, any, any>>(
+  definition: TDef,
+  kind: BuiltInAggFnKind,
+): TDef {
   Object.defineProperty(definition, AGG_FN_KIND, {
     value: {
       kind,
@@ -62,6 +63,43 @@ function reduceRange(
   let max: RangeValue | undefined
   let minNumber = 0
   let maxNumber = 0
+  if (key !== undefined && rows.length) {
+    const v0 = (
+      rows[0]!.original as Record<string, unknown> | null | undefined
+    )?.[key]
+    if (typeof v0 === 'number') {
+      let lo = v0
+      let hi = v0
+      if (mode > 0) {
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && v < lo) lo = v
+        }
+        return lo
+      }
+      if (mode < 0) {
+        for (let i = 1; i < rows.length; i++) {
+          const v = (
+            rows[i]!.original as Record<string, unknown> | null | undefined
+          )?.[key]
+          if (typeof v === 'number' && v > hi) hi = v
+        }
+        return hi
+      }
+      for (let i = 1; i < rows.length; i++) {
+        const v = (
+          rows[i]!.original as Record<string, unknown> | null | undefined
+        )?.[key]
+        if (typeof v === 'number') {
+          if (v < lo) lo = v
+          if (v > hi) hi = v
+        }
+      }
+      return [lo, hi]
+    }
+  }
   // 0=none, 1=number, 2=date
   let kind: 0 | 1 | 2 = 0
   for (let i = 0; i < rows.length; i++) {
@@ -218,9 +256,10 @@ export const aggregationFn_max = /* @__PURE__ */ makeRangeAggFn<
  * Empty inputs return
  * `[undefined, undefined]`, preserving the previous built-in result shape.
  */
-export const aggregationFn_extent = /* @__PURE__ */ makeRangeAggFn<
-  [RangeValue | undefined, RangeValue | undefined]
->(0)
+export const aggregationFn_extent =
+  /* @__PURE__ */ makeRangeAggFn<
+    [RangeValue | undefined, RangeValue | undefined]
+  >(0)
 
 /**
  * Averages number and number-like row values. Nullish and non-numeric values

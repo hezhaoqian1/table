@@ -6,7 +6,6 @@ import {
 } from '../column-filtering/filterRowsUtils'
 import { forEachGlobalFacetCol, getFlatColMap } from './facetedMemoDeps'
 import type { Table, Table_Internal } from '../../types/Table'
-import type { ColumnFiltersState } from '../column-filtering/columnFilteringFeature.types'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { RowData } from '../../types/type-utils'
@@ -135,67 +134,43 @@ export function createFacetedRowModel<
         }
         return deps
       },
-      fn: (preRowModel) =>
-        (lastResult = _createFacetedRowModel(
-          table,
-          columnId,
-          preRowModel,
-          table.atoms.columnFilters?.get(),
-          table.atoms.globalFilter?.get(),
-          latestFiltered,
-        )),
+      fn: (preRowModel) => {
+        const columnFilters = table.atoms.columnFilters?.get()
+        const globalFilter = table.atoms.globalFilter?.get()
+        const hasGlobalFilter = globalFilter != null && globalFilter !== ''
+
+        if (
+          !preRowModel.rows.length ||
+          table.options.manualFiltering ||
+          (!columnFilters?.length && !hasGlobalFilter)
+        ) {
+          return (lastResult = preRowModel)
+        }
+
+        let hasOwnFilter = isGlobal && hasGlobalFilter
+        const filterableIds: Array<string> = []
+        if (columnFilters) {
+          for (let i = 0; i < columnFilters.length; i++) {
+            const id = columnFilters[i]!.id
+            if (id === columnId) {
+              hasOwnFilter = true
+            } else {
+              filterableIds.push(id)
+            }
+          }
+        }
+        // The global context excludes the global filter itself, mirroring how a
+        // column's faceted model excludes that column's own filter
+        if (hasGlobalFilter && !isGlobal) {
+          filterableIds.push('__global__')
+        }
+
+        return (lastResult = !filterableIds.length
+          ? preRowModel
+          : !hasOwnFilter
+            ? (latestFiltered ?? table.getFilteredRowModel())
+            : filterRowsByFlags(table, preRowModel.rows, filterableIds))
+      },
     })
   }
-}
-
-function _createFacetedRowModel<
-  TFeatures extends TableFeatures,
-  TData extends RowData = any,
->(
-  table: Table_Internal<TFeatures, TData>,
-  columnId: string,
-  preRowModel: RowModel<TFeatures, TData>,
-  columnFilters?: ColumnFiltersState,
-  globalFilter?: unknown,
-  filteredModel?: RowModel<TFeatures, TData>,
-): RowModel<TFeatures, TData> {
-  const hasGlobalFilter = globalFilter != null && globalFilter !== ''
-
-  if (
-    !preRowModel.rows.length ||
-    table.options.manualFiltering ||
-    (!columnFilters?.length && !hasGlobalFilter)
-  ) {
-    return preRowModel
-  }
-
-  let hasOwnFilter = columnId === '__global__' && hasGlobalFilter
-  const filterableIds: Array<string> = []
-  if (columnFilters) {
-    for (let i = 0; i < columnFilters.length; i++) {
-      const id = columnFilters[i]!.id
-      if (id === columnId) {
-        hasOwnFilter = true
-      } else {
-        filterableIds.push(id)
-      }
-    }
-  }
-  // The global context excludes the global filter itself, mirroring how a
-  // column's faceted model excludes that column's own filter
-  if (hasGlobalFilter && columnId !== '__global__') {
-    filterableIds.push('__global__')
-  }
-
-  if (!filterableIds.length) {
-    return preRowModel
-  }
-
-  // When this column has no active filter of its own, its faceted row model
-  // applies the exact same filter set as `table.getFilteredRowModel()`.
-  if (!hasOwnFilter) {
-    return filteredModel ?? table.getFilteredRowModel()
-  }
-
-  return filterRowsByFlags(table, preRowModel.rows, filterableIds)
 }

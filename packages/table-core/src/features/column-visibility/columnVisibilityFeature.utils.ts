@@ -5,10 +5,7 @@ import {
   makeObjectMap,
   setStateSlice,
 } from '../../utils'
-import {
-  hasOwnCacheKey,
-  peekRowCellCacheEntry,
-} from '../../core/internalCache'
+import { hasOwnCacheKey, peekRowCellCacheEntry } from '../../core/internalCache'
 import { orderByColumnPinning } from '../../core/featureStubs'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -158,45 +155,6 @@ const visibleCellsPlanCache = /* @__PURE__ */ new WeakMap<
   VisibleCellsPlan
 >()
 
-function getVisibleCellsPlan<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  table: Table_Internal<TFeatures, TData>,
-  leafColumns: ReadonlyArray<{ readonly id: string }>,
-  columnVisibility: ColumnVisibilityState | undefined,
-): ReadonlyArray<number> | null {
-  const columnPinning = table.atoms.columnPinning?.get()
-  const cached = visibleCellsPlanCache.get(leafColumns)
-  if (cached && cached[0] === columnVisibility && cached[1] === columnPinning) {
-    return cached[2]
-  }
-
-  const len = leafColumns.length
-  const visibleIndices: Array<number> = []
-  const hasVisibility =
-    columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
-  for (let i = 0; i < len; i++) {
-    if (!hasVisibility || isColIdVisible(columnVisibility, leafColumns[i]!.id)) {
-      visibleIndices.push(i)
-    }
-  }
-
-  const ordered = orderByColumnPinning(
-    table,
-    visibleIndices,
-    (idx) => leafColumns[idx]!.id,
-  )
-  const order =
-    ordered.length === len && ordered.every((v, i) => v === i) ? null : ordered
-  visibleCellsPlanCache.set(leafColumns, [
-    columnVisibility,
-    columnPinning,
-    order,
-  ])
-  return order
-}
-
 /**
  * Collects the cells from this row whose columns are visible.
  *
@@ -223,7 +181,43 @@ export function row_getVisibleCells<
       allCells.every((c, i) => c.column === leafColumns[i]))
 
   if (aligned) {
-    const order = getVisibleCellsPlan(table, leafColumns, columnVisibility)
+    const columnPinning = table.atoms.columnPinning?.get()
+    const cached = visibleCellsPlanCache.get(leafColumns)
+    let order: ReadonlyArray<number> | null
+    if (
+      cached &&
+      cached[0] === columnVisibility &&
+      cached[1] === columnPinning
+    ) {
+      order = cached[2]
+    } else {
+      const len = leafColumns.length
+      const visibleIndices: Array<number> = []
+      const hasVisibility =
+        columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
+      for (let i = 0; i < len; i++) {
+        if (
+          !hasVisibility ||
+          isColIdVisible(columnVisibility, leafColumns[i]!.id)
+        ) {
+          visibleIndices.push(i)
+        }
+      }
+      const ordered = orderByColumnPinning(
+        table,
+        visibleIndices,
+        (idx) => leafColumns[idx]!.id,
+      )
+      order =
+        ordered.length === len && ordered.every((v, i) => v === i)
+          ? null
+          : ordered
+      visibleCellsPlanCache.set(leafColumns, [
+        columnVisibility,
+        columnPinning,
+        order,
+      ])
+    }
     if (!order) return allCells
     const len = order.length
     const result = new Array<Cell<TFeatures, TData, unknown>>(len)

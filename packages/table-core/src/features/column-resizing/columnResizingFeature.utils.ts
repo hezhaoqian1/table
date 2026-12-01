@@ -76,33 +76,6 @@ export function column_getIsResizing<
   )
 }
 
-function applyColumnSizing(
-  old: ColumnSizingState,
-  columnSizingStart: ReadonlyArray<[string, number]>,
-  deltaOffset: number,
-  deltaPercentage: number,
-): ColumnSizingState {
-  const len = columnSizingStart.length
-  let target: ColumnSizingState | undefined
-  for (const [id, headerSize] of columnSizingStart) {
-    const nextSize =
-      Math.round(
-        Math.max(
-          headerSize > 0
-            ? headerSize + headerSize * deltaPercentage
-            : deltaOffset / len,
-          0,
-        ) * 100,
-      ) / 100
-    if (!target) {
-      if (hasOwn(old, id) && old[id] === nextSize) continue
-      target = Object.assign(makeObjectMap<number>(), old)
-    }
-    target[id] = nextSize
-  }
-  return target ?? old
-}
-
 const resizeHandlers = /* @__PURE__ */ new WeakMap<
   object,
   (event: unknown) => void
@@ -203,7 +176,25 @@ export function header_getResizeHandler<
               dOff = (clientXPos - (activeStart?.startOffset ?? clientX)) * dir
               dPct = calcPct(dOff, activeStart?.startSize ?? startSize)
             }
-            return applyColumnSizing(old, start, dOff, dPct)
+            const len = start.length
+            let target: ColumnSizingState | undefined
+            for (const [id, headerSize] of start) {
+              const nextSize =
+                Math.round(
+                  Math.max(
+                    headerSize > 0
+                      ? headerSize + headerSize * dPct
+                      : dOff / len,
+                    0,
+                  ) * 100,
+                ) / 100
+              if (!target) {
+                if (hasOwn(old, id) && old[id] === nextSize) continue
+                target = Object.assign(makeObjectMap<number>(), old)
+              }
+              target[id] = nextSize
+            }
+            return target ?? old
           })
         }
       })

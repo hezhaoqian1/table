@@ -100,16 +100,13 @@ export function column_getFacetedUniqueValues<
     (table._rowModels.facetedUniqueValues ??= makeObjectMap()),
     column.id,
     () => table.options.features.facetedUniqueValues?.(table, column.id),
-    createStableEmptyMapFn,
+    () => {
+      // The no-factory fallback must return the same Map instance on every read
+      // so consumers can rely on referential stability.
+      const emptyMap = new Map<any, number>()
+      return () => emptyMap
+    },
   )
-}
-
-// The no-factory fallback must return the same Map instance on every read so
-// consumers can rely on referential stability, matching the stock factories'
-// internally memoized results
-function createStableEmptyMapFn(): () => Map<any, number> {
-  const emptyMap = new Map<any, number>()
-  return () => emptyMap
 }
 
 /**
