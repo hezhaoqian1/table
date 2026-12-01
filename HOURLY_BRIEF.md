@@ -1,7 +1,11 @@
-# Milestone Brief — 100-Column Drag UX Overhaul (`21.8→14.3 ms`, `virtcols 5.2 ms` 0-drop) + All 6 Red-Team Audit Fixes + 1M Row-Expanding (`1,310×–10,803×`) (`30,524 B`, `2026-12-01 15:56 +08:00`)
+# Milestone Brief — 1M-Row Selection Overhaul (`Shift 195.9→12.8 ms`, `Clear 163.2→4.2 ms`, `3-Lvl Grp 2,032→0.6 ms`, `Memo Rows 24→1`) + 100-Column Drag UX (`21.8→14.3 ms`) + 1M Row-Expanding (`1,310×–10,803×`) (`31,442 B`, `2026-12-01 17:02 +08:00`)
 
-> **100 列列宽拖拽体验优化完成（`1f14b1f3`）**：全仓 **73/73 Vitest `1,627/1,627` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint`（改动文件 0/0）/ `tsc` / `declaration-emit` / `publint --strict` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
-> - **根包体积说明（`30,524 B / 30,000 B`，未改 `size-limit` 配置）**：在 `7375c839`（`30,115 B`，用户确认 `+115 B` 修掉 1M 分组局部展开 `1.6–1.9 s / +403 MB` 卡顿）基础上，`1f14b1f3` 新增 `+409 B` 用于彻底消除 100 列拖拽每帧全表重算（零 8 元素 `memoDeps` 数组分配、零 110 个 per-header `tableMemo`、未变固定区 `start`/`end` 引用直接复用、截断防重算、`header.getResizeHandler()` 稳定缓存引用避免每帧重绑 220 个事件、垂直手抖 `clientX` 未变直接跳过空刷）。
+> **100 万行行选择全链路优化完成（`488c29cd`）**：全仓 **73/73 Vitest `1,628/1,628` 全部通过（0 失败，0 `@ts-ignore`）**，`eslint`（改动文件 0/0）/ `tsc` / `declaration-emit` / `publint --strict` 全部通过；`constructTable` **`5,997 B / 6,000 B`**（`PASS`）、tree-shaking `filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
+> - **根包体积说明（`31,442 B / 30,000 B`，未改 `size-limit` 配置）**：在 `1f14b1f3`（`30,524 B`）基础上，`488c29cd` 新增 `+918 B` 用于根治 100 万行全选 / Shift 区间选 / 取消选择及重渲染问题：
+>   1. `selectRowRange` 零 `rowsById` 锚点解析（`lastSelectedRowMap` O(1) 命中 + 默认 ID O(1) 探测 + 倒序直扫，彻底消除 100 万行 3 级分组 Shift 选区 **`2,032 ms / +403.6 MB`** 叶子克隆、自定义 `getRowId` **`958 ms / +48 MB`** 常驻泄漏）；
+>   2. 统一 `selectionMetaMap` + `applyFlatRange`（支持 Mode 1 全选排除集 + Mode 0 干净子集区间 `[s, e]` / 自定义 ID 小 `Set`）：全选后 Shift 取消 100 行不再 `cloneMap` 100 万键字典（Chrome **`195.9 → 12.8 ms` `15.3×`**）、取消全选 O(1) 清空（Chrome **`163.2 → 4.2 ms` `38.9×`**，同时严格保留外部 foreign keys 与过滤隐藏行）、`getSelectedRowModel()` O(K) 切片与连续排除 `slice+splice`（Node `S6 51.20 → 3.61 ms` `14.2×`、`S11 40.43 → 0.20 ms` `202×`）、自定义 `getRowId` 用小 `Set` 规避百万次 V8 字符串表 intern 风暴（Node `S3b 957.9 → 64.0 ms` `15.0×`，Chrome **`117.8 → 21.9 ms` `5.38×` / `+24.4 → +0.4 MB`**）；
+>   3. 默认数字 ID `buildSelectedMap` / 区间循环改用整数键写入（Node 全选 1M `49.50 → 23.42 ms` `2.1×`，Chrome `18.6 → 15.4 ms` 落入单帧 `<16.7 ms`）；
+>   4. 缓存 `row.getToggleSelectedHandler()` / `table.getToggleAll{,Page}RowsSelectedHandler()` 函数引用（懒查 `row_getCanSelect` 保持动态权限一致，Chrome 单击行 `React.memo` 可见行重渲染 **`24 → 1` `-95.8%`**）+ 无变化操作直接返回 `old` 跳过空刷（空态取消 / 重复全选 **`1 → 0` 次全表重渲染**）。
 > 本阶段连落 6 项独立红队审计修复 + 100 列列宽拖拽体验优化 + 展开惰性遍历优化 + 3 级分组局部展开 `getExpandedDepth` 修复，全部单主题单提交验证落地：
 > 1. **自适应 LRU 单元格缓存（`acdb199b`，Audit #1）**：替换固定 2-gen 缓存，消除 >4k 行顺序遍历来回抖动；1M 滚动堆维持平坦（`+13.90 MB` vs `main +281.28 MB`，`-95.1%`）。
 > 2. **自定义 `coreRowModel` 过滤清理 + 高基数/小表全局搜索提前退出（`2b0208e2`，Audit #2 & #4）**：200 列高基数搜索 **`4.4×`** vs `main`、N=100 小表 **`1.4×`** vs `main`、真 Chrome `search_auto` Core `114.65 → 93.40 ms`（`1.23×`）。
@@ -16,7 +20,7 @@
 **Branch**: `ai-lab/table-core-perf` (zero force push, never push upstream)
 **Workflow**: 15-min quiet heartbeat (`task-11197`), persistent single-session subagents per role (`D:\oss-labs\SUBAGENT_POLICY.md`), strict single-heavy-task mutex (`vitest --maxWorkers=2`), `benchmarks/lab/react-e2e/.gitignore` excludes all `dist*/` build artifacts.
 
-## 1. Landed Commits (`main..HEAD` — 130 Commits Total)
+## 1. Landed Commits (`main..HEAD` — 132 Commits Total)
 
 1. `4795bd74` — PR-0: Lab 10k/100k microbenchmark harness, differential oracle fuzzer, locked baseline (`APPROVE`).
 2. `321a37e1` — PR-1: `memo` / row cache invalidation / `rowsById` sync / grouped immutability hardening (`APPROVE`).
@@ -155,17 +159,41 @@
 127. `7375c839` — **Grouped `table_getExpandedDepth` Zero-Leaf-Clone Fix (`rowExpandingFeature.utils.ts`, Test 51)**: Replaced eager `rm.rowsById` lookup in `table_getExpandedDepth` with a two-phase lazy walk over `table.getPreExpandedRowModel().rows` (matching non-lazy group/tree spine rows first and falling back to uncloned `getGroupedRowRawRows(g)` with shifted `g.depth + 1` only if keys remain, then `id.split('.').length` for stale IDs), eliminating the 1M 3-level grouped partial-expand freeze (**M4a `1,600.04 ms (+403.4 MB) → 0.15 ms (+0.0 MB)` `10,803.8×`**, **M4b `1,445.96 → 0.16 ms` `9,014.7×`**, **M4c stale ID `1,412.78 ms (+403.5 MB) → 142.79 ms (+5.9 MB)` `9.9×`**, all `lazyRowsById: true`, `Parity: OK`; **73/73 Vitest `1,626/1,626`**).
 128. `4118f026` — `docs(lab)`: Recorded `7375c839` grouped `getExpandedDepth` M4 fix and `+115 B` budget note.
 129. `1f14b1f3` — **100-Column Resize Drag Overhaul (`columnSizingFeature*.ts`, `columnResizingFeature.utils.ts`, Test 52)**: Replaced 6 per-table/per-header `tableMemo`s (`getLayoutMemoDeps`, `totalSizeDeps`, 110 per-header `header_getStart` memos) with a unified direct-read `SizingLayout` cache reusing unchanged pinning regions (`start`/`end`) and clamped snapshots with zero `getPinnedVisibleLeafColumns` calls on drag; added `headerGroupStarts` WeakMap for O(1) `header.getStart()`; cached stable `header.getResizeHandler()` references (eliminating 220 per-frame `table.getColumn()` lookups and React DOM listener churn while keeping dynamic `enableColumnResizing` sound); skipped unchanged-`clientX` vertical-jitter flushes in `onMove`/`flushMove` and no-op `applyColumnSizing` writes (Test 52; **73/73 Vitest `1,627/1,627`**, pure `table-core` 100-col drag **`3.967 → 1.341 ms/frame` `2.96×`**, real Chrome 100-col `standard:col_2` **`21.80 → 14.30 ms` `1.52×`**).
+130. `56d19605` — `test(lab)`: Added 100-column real Chromium drag frame-time benchmark (`Resize100cBench.tsx`, `?mode=resize100c`) and updated `HOURLY_BRIEF.md`.
+131. `488c29cd` — **1M-Row Selection Overhaul (`rowSelectionFeature.utils.ts`, Test 53)**: Eliminated `rowsById` materialization in `selectRowRange` via `lastSelectedRowMap` + direct display-order lookup (1M 3-level grouped Shift+Click **`2,032 → 0.60 ms`**, `+403.6 → +0.0 MB`; 1M custom-`getRowId` Shift+Click **`957.9 → 64.0 ms`**, `+48 → +0 MB` leak); unified `selectionMetaMap` + `applyFlatRange` for Mode 1 (Select All minus excluded) and Mode 0 (clean subset `[start, end]` / small custom-ID `Set`) with integer-key default-ID map builds, contiguous `slice+splice` in `selectRowsFn`, O(1) `isAll` & O(1) `toggleAllRowsSelected(false)` (preserving foreign keys & filtered hidden rows); cached stable `row.getToggleSelectedHandler()` / `table.getToggleAll{,Page}RowsSelectedHandler()` refs (memoized row renders **`24 → 1` `-95.8%`**) and returned `old` on no-op writes (`tableRenders 1 → 0`) (Test 53; **73/73 Vitest `1,628/1,628`**).
 
 ## 2. Verification & Bundle Size
 
-- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,627/1,627` passed | `0` failed | `0` expected fail** (incl. **52** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` (modified files) 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
-- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`), grouped `getExpandedDepth` zero-leaf-clone fix (`7375c839`), and 100-column resize drag overhaul (`1f14b1f3`).
-- **`size-limit` (minified + brotli-11, `HEAD` `1f14b1f3`, config untouched)**:
-  - `@tanstack/table-core (everything)`: **`30,524 B / 30,000 B`** (`+115 B` from `7375c839` + `+409 B` from `1f14b1f3`)
+- **Tests**: **73/73 `@tanstack/table-core` Vitest files passed** — **`1,628/1,628` passed | `0` failed | `0` expected fail** (incl. **53** red-team audit & perf regression tests); `tsc` + `declaration-emit` 0 errors; `eslint` (modified files) 0/0; `publint --strict` PASS; **`0` `@ts-ignore` in `packages/table-core/src/`**.
+- **Independent Red-Team Audit (`2bf6f771`)**: All **6/6** verified findings fixed in individual focused commits (`acdb199b`, `2b0208e2`, `2dd3e1bc`, `3da73e23`, `f82760a4`) plus `row-expanding` lazy traversal (`bb3c4ee8`), grouped `getExpandedDepth` zero-leaf-clone fix (`7375c839`), 100-column resize drag overhaul (`1f14b1f3`), and 1M-row selection overhaul (`488c29cd`).
+- **`size-limit` (minified + brotli-11, `HEAD` `488c29cd`, config untouched)**:
+  - `@tanstack/table-core (everything)`: **`31,442 B / 30,000 B`** (`+115 B` from `7375c839` + `+409 B` from `1f14b1f3` + `+918 B` from `488c29cd`)
   - `constructTable (core features only)`: **`5,997 B / 6,000 B`** (`PASS`)
   - `filterFn_includesString`: **`222 B / 300 B`** (`PASS`)
   - `sortFn_text`: **`244 B / 300 B`** (`PASS`)
   - `aggregationFn_sum`: **`217 B / 300 B`** (`PASS`)
+
+## 2.3 Same-Window Interleaved Real Chromium 1,000,000-Row Selection A/B (`1f14b1f3` vs `488c29cd`, 3 Runs Median, 13/13 DOM Parity `OK`)
+
+_1,000,000 rows vertically virtualized with `React.memo` visible rows (`benchmarks/lab/react-e2e/src/Select1mBench.tsx`, `?mode=select1m_audit`), real DOM clicks & `{ modifiers: ['Shift'] }`, `rAF -> MessageChannel` input-to-paint timing, CDP `JSHeapUsedSize`, and live `table.getSelectedRowModel().rows.length` toolbar badge._
+
+| 1M-Row Selection Scenario (Real Chromium) | Before (`1f14b1f3`) | After (`488c29cd`) | Speedup | Re-renders / Heap / Lazy | Parity |
+| --- | ---: | ---: | ---: | --- | --- |
+| **C1. Single-row click** (`row 5`) | `10.2 ms` (`8.9 ms` commit) | **`2.0 ms`** (`1.0 ms` commit) | **`5.10×`** | `React.memo` row renders **`24 → 1` (`-95.8%`)** | OK |
+| **C2. Shift+Click 100 rows** (`5..104`) | `24.8 ms` (`23.2 ms` commit) | **`4.7 ms`** (`4.2 ms` commit) | **`5.28×`** | `lazyById: false → true` | OK |
+| **C3. Clear All** (after 100-row Shift) | `11.7 ms` (`11.1 ms` commit) | **`4.3 ms`** (`1.4 ms` commit) | **`2.72×`** | `lazyById: false → true` | OK |
+| **C4. No-op Clear All** (already empty) | `5.5 ms` (`1` table / `28` row renders) | **`0 ms` commit** (`0` renders) | **∞** | `tableRenders 1 → 0`, `rowRenders 28 → 0` | OK |
+| **C5. Select All 1,000,000 rows** | `18.6 ms` (`18.2 ms` commit) | **`15.4 ms`** (`14.1 ms` commit) | **`1.21×`** | `<16.7 ms` single frame, heap `+8.8 MB`, `lazyById: true` | OK |
+| **C6. No-op Force Select All** (already 1M) | `17.6 ms` (`1` table render) | **`0 ms` commit** (`0` renders) | **∞** | `tableRenders 1 → 0` (skips 1M-key rebuild) | OK |
+| **C7a. Uncheck 1 row after Select All 1M** | `29.1 ms` (`31.8 ms` commit) | **`15.1 ms`** (`14.2 ms` commit) | **`1.93×`** | `999,999` selected, `<16.7 ms` single frame | OK |
+| **C7b. Shift-Deselect 100 rows from Select All 1M** | `195.9 ms` (`197.4 ms` commit) | **`12.8 ms`** (`12.3 ms` commit) | **`15.30×`** | `999,900` selected, `lazyById: false → true` | OK |
+| **C8. Clear All after Select All + Shift-Deselect 100** | `163.2 ms` (`162.2 ms` commit) | **`4.2 ms`** (`0.3 ms` commit) | **`38.86×`** | `commit 540×`, `lazyById: false → true` | OK |
+| **C9a. Shift+Click 200,000 rows** (`0..199,999`) | `26.4 ms` (`25.5 ms` commit) | **`4.6 ms`** (`3.8 ms` commit) | **`5.74×`** | `200,000` selected, `lazyById: false → true` | OK |
+| **C9b. Clear All after 200k Shift-select** | `41.2 ms` (`36.2 ms` commit) | **`3.5 ms`** (`0.5 ms` commit) | **`11.77×`** | `lazyById: false → true` | OK |
+| **C10a. Custom `getRowId` 1M: Shift+Click 100 rows** | `117.8 ms` (`+24.4 MB` heap) | **`21.9 ms`** (`+0.4 MB` heap) | **`5.38×`** | **`61×` less heap**, `lazyById: false → true` | OK |
+| **C10b. Custom `getRowId` 1M: Clear All** | `17.4 ms` (`16.4 ms` commit) | **`3.4 ms`** (`0.8 ms` commit) | **`5.12×`** | `lazyById: false → true` | OK |
+
+- **Node `--expose-gc` 1M-Row Selection Highlights (`1f14b1f3` → `488c29cd`)**: Select All 1M (`49.50 → 23.42–28.32 ms`), Uncheck 1 → `getSelectedRowModel` (`51.20 → 3.61–4.95 ms`), Shift 100 custom `getRowId` (`957.90 ms / +48 MB leak → 63.95–98.77 ms / +0 MB`), Shift-deselect 100 from Select All (`534.42 → 51.43–59.80 ms`), Clear after Shift 100 / 200k / SelectAll-ShiftDeselect (`61.06 / 99.89 / 326.56 → 0.15–0.23 ms`), 1M 3-level grouped Shift+Click 2 collapsed groups (`2,032.19 ms / +403.6 MB → 0.60 ms / +0.0 MB` **`3,387×`**), Single row → `getSelectedRowModel` (`40.43 → 0.24 ms`), Full range `0..999,999` + clear (`559.53 → 61.19 ms`).
 
 ## 2.4 Same-Window Interleaved Real Chromium 100-Column Drag Frame Times (`main 6d48b56f` vs `1f14b1f3`, 3 Runs Median, 6/6 DOM Parity `OK`)
 

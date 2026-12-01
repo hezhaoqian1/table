@@ -42,6 +42,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { generateEmployeeDataset, generateScroll1mDataset } from './dataset'
 import { Resize100cBench } from './Resize100cBench'
+import { Select1mBench } from './Select1mBench'
 import type { EmployeeRow, Scroll1mRow } from './dataset'
 
 export interface BenchPerfMarks {
@@ -190,12 +191,14 @@ function parseQueryConfig(): {
     | 'scroll1m'
     | 'pin1m'
     | 'select1m'
+    | 'select1m_audit'
     | 'sort1m'
     | 'filter1m'
     | 'resize100c'
   rowCount: number
   seed: number
   deferMount: boolean
+  customId: boolean
 } {
   const params = new URLSearchParams(window.location.search)
   const rawMode = params.get('mode')
@@ -206,13 +209,15 @@ function parseQueryConfig(): {
         ? 'pin1m'
         : rawMode === 'select1m'
           ? 'select1m'
-          : rawMode === 'sort1m'
-            ? 'sort1m'
-            : rawMode === 'filter1m'
-              ? 'filter1m'
-              : rawMode === 'resize100c'
-                ? 'resize100c'
-                : 'default'
+          : rawMode === 'select1m_audit'
+            ? 'select1m_audit'
+            : rawMode === 'sort1m'
+              ? 'sort1m'
+              : rawMode === 'filter1m'
+                ? 'filter1m'
+                : rawMode === 'resize100c'
+                  ? 'resize100c'
+                  : 'default'
   const rawRows = Number.parseInt(params.get('rows') ?? '', 10)
   const rawSeed = Number.parseInt(params.get('seed') ?? '', 10)
   const defaultRows =
@@ -237,6 +242,7 @@ function parseQueryConfig(): {
     rowCount: Number.isFinite(rawRows) && rawRows > 0 ? rawRows : defaultRows,
     seed: Number.isFinite(rawSeed) ? rawSeed : defaultSeed,
     deferMount,
+    customId: params.get('customId') === '1',
   }
 }
 
@@ -2073,10 +2079,14 @@ function Scroll1mBenchmarkRoot({
 }
 
 export function App() {
-  const { mode, rowCount, seed, deferMount } = useMemo(
+  const { mode, rowCount, seed, deferMount, customId } = useMemo(
     () => parseQueryConfig(),
     [],
   )
+
+  if (mode === 'select1m_audit') {
+    return <Select1mBench rowCount={rowCount} customId={customId} />
+  }
 
   if (
     mode === 'scroll1m' ||
