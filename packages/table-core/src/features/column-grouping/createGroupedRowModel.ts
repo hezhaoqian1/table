@@ -103,6 +103,7 @@ interface GroupTrieNode<
 > {
   readonly rows: Array<Row<TFeatures, TData>>
   c?: Map<string, GroupTrieNode<TFeatures, TData>>
+  g: number
 }
 
 type GroupedRowInternal<
@@ -160,11 +161,16 @@ function _createGroupedRowModel<
   const root: GroupTrieNode<TFeatures, TData> = {
     rows: [],
     c: new Map(),
+    g: -1,
   }
   const sourceRows = rowModel.rows
   const sourceLen = sourceRows.length
+  let rowDgi: Uint16Array | undefined =
+    sourceLen >= 1024 ? new Uint16Array(sourceLen) : undefined
+  let dgiCount = 0
 
   let cur = root
+  let rowIdx = 0
   const step = (
     rawVal: unknown,
     row: Row<TFeatures, TData>,
@@ -179,10 +185,15 @@ function _createGroupedRowModel<
         (node = {
           rows: [row],
           c: hasChild ? new Map() : undefined,
+          g: -1,
         }),
       )
     } else {
       node.rows.push(row)
+    }
+    if (!hasChild && rowDgi) {
+      if (!isFlatInput || (node.g < 0 && dgiCount >= 4096)) rowDgi = undefined
+      else rowDgi[rowIdx] = node.g < 0 ? (node.g = dgiCount++) : node.g
     }
     cur = node
   }
@@ -195,8 +206,8 @@ function _createGroupedRowModel<
       1
   setNonPlainCv(allPlain ? 0 : columnsVersion)
   if (depthCount <= 3 && allPlain) {
-    for (let i = 0; i < sourceLen; i++) {
-      const row = sourceRows[i]!
+    for (rowIdx = 0; rowIdx < sourceLen; rowIdx++) {
+      const row = sourceRows[rowIdx]!
       if (row.subRows.length) isFlatInput = false
       const orig = row.original as Record<string, unknown> | null | undefined
       cur = root
@@ -205,8 +216,8 @@ function _createGroupedRowModel<
       if (depthCount > 2) step(orig?.[pk2!], row, false)
     }
   } else {
-    for (let i = 0; i < sourceLen; i++) {
-      const row = sourceRows[i]!
+    for (rowIdx = 0; rowIdx < sourceLen; rowIdx++) {
+      const row = sourceRows[rowIdx]!
       if (row.subRows.length) isFlatInput = false
       cur = root
       for (let d = 0; d < depthCount; d++) {
@@ -299,6 +310,15 @@ function _createGroupedRowModel<
   // indexed by `row._gi` so cloned group rows resolve canonical originals in O(1)
   // without circular references or per-row WeakMap/closure allocations.
   const groupEntries: Array<unknown> = []
+  let linearPlan:
+    | readonly [
+        ReadonlyArray<Row<TFeatures, TData>>,
+        Uint16Array,
+        ReadonlyArray<Row<TFeatures, TData>>,
+        number,
+        Set<string>,
+      ]
+    | undefined
 
   const getGroupedValue = function (
     this: GroupedRowInternal<TFeatures, TData>,
@@ -397,6 +417,7 @@ function _createGroupedRowModel<
           (rawRows as ReadonlyArray<Row<TFeatures, TData>> | undefined) ??
           (isDeepestGroup ? origRow.subRows : groupedRows),
         uniqueRows: true,
+        linearPlan: groupingIndex < 0 ? linearPlan : undefined,
       })
     }
     if (!stockGetCol) {
@@ -469,6 +490,10 @@ function _createGroupedRowModel<
   )
 
   const initFns = table._rowInstanceInitFns
+  const deepestGroups =
+    rowDgi && dgiCount > 1
+      ? new Array<Row<TFeatures, TData>>(dgiCount)
+      : undefined
 
   // Materialize only synthetic group rows eagerly; leaf cloning, flatRows,
   // and rowsById stay lazy until first read.
@@ -514,6 +539,7 @@ function _createGroupedRowModel<
 
       if (isDeepestGroup) {
         setGroupedRowRawRows(row, groupedRows)
+        if (deepestGroups) deepestGroups[node.g] = row
       } else {
         row.subRows = buildGroupRows(node.c!, depth + 1, id)
         setGroupedRowClonedResolver(row, () =>
@@ -532,6 +558,9 @@ function _createGroupedRowModel<
   const out = {
     rows: buildGroupRows(root.c!, 0),
   } as RowModel<TFeatures, TData>
+  if (deepestGroups) {
+    linearPlan = [sourceRows, rowDgi!, deepestGroups, root.c!.size, new Set()]
+  }
 
   defineLazyProp(out, 'flatRows', () => flattenBy(out.rows, (r) => r.subRows))
 

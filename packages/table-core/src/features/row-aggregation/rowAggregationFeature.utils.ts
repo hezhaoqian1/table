@@ -472,8 +472,16 @@ export function aggregateColumnValue<
    * duplicate-id guard. Caller-supplied row arrays must omit this.
    */
   uniqueRows?: boolean
+  /** @internal */
+  linearPlan?: readonly [
+    ReadonlyArray<Row<TFeatures, TData>>,
+    Uint16Array,
+    ReadonlyArray<Row<TFeatures, TData>>,
+    number,
+    Set<string>,
+  ]
 }): unknown {
-  const { subRows, column, groupingRow, rows, uniqueRows } = args
+  const { subRows, column, groupingRow, rows, uniqueRows, linearPlan } = args
   const internalColumn = column as Column_Internal<TFeatures, TData, unknown>
   const maxDepth = resolveMaxAggregationDepth(
     args.maxDepth ?? internalColumn.columnDef.maxAggregationDepth,
@@ -525,7 +533,9 @@ export function aggregateColumnValue<
   const readPart = (row: object, k: string) => {
     const m = aggPartialCache.get(row)
     if (!m) return undefined
-    const v = startPlain ? m.get(k) : undefined
+    const v = startPlain
+      ? (m.get(k) ?? (getGroupedRowRawRows(row) ? m.get(':' + k) : undefined))
+      : undefined
     if (v !== undefined) return v
     const s = m.get(sPre + k)
     if (s !== undefined) plain = false
@@ -558,10 +568,86 @@ export function aggregateColumnValue<
     const aggMeta = getTrustedBuiltInMeta(definition)
     if (!aggMeta) plain = false
 
-    if (aggMeta && aggMeta.kind && aggMeta.kind !== 3) {
-      const kind = aggMeta.kind
-      const key = (kind === 1 ? 'm' : 'u') + keyBase
-      const sKey = sPre + key
+    const kind = aggMeta?.kind ?? 0
+    const key =
+      kind && kind !== 3
+        ? (kind === 1 ? 'm' : kind === 5 ? 's' : 'u') + keyBase
+        : ''
+    const sKey = sPre + key
+    const hasCached = (node: unknown) => {
+      const h = node as {
+        _aggregationValuesCache?: Record<string, unknown>
+        _agcv?: number
+        _agp?: number
+      }
+      return !!(
+        h._aggregationValuesCache &&
+        hasOwn(h._aggregationValuesCache, columnId) &&
+        isValidAggHost(h, aggGen, columnsVersion)
+      )
+    }
+
+    if (key && !isMultiple && !maxDepth && startPlain && linearPlan) {
+      const [sRows, dgi, groups, topCount, done] = linearPlan
+      const len = sRows.length
+      if (!(topCount > 64 && rows.length * 10 < len) && !done.has(sKey)) {
+        done.add(sKey)
+        const G = groups.length
+        const pKey = ':' + key
+        const eligible: Array<number> = []
+        for (let g = 0; g < G; g++) {
+          const grp = groups[g]!
+          const pm = aggPartialCache.get(grp)
+          if (
+            isGroupedGetValue(grp.getValue) &&
+            getGroupedRowRawRows(grp) &&
+            !hasCached(grp) &&
+            !(pm && (pm.has(key) || pm.has(pKey) || pm.has(sKey)))
+          ) {
+            eligible.push(g)
+          }
+        }
+        if (
+          eligible.length &&
+          checkPlainRows(sRows, columnsVersion, protoGetValue, columnId) === 1
+        ) {
+          const sets =
+            kind & 1
+              ? undefined
+              : Array.from({ length: G }, () => new Set<unknown>())
+          const sums = sets ? undefined : new Float64Array(G)
+          const counts = kind === 1 ? new Uint32Array(G) : undefined
+          for (let i = 0; i < len; i++) {
+            const v = (
+              sRows[i]!.original as Record<string, unknown> | null | undefined
+            )?.[plainKey]
+            const g = dgi[i]!
+            if (sets) sets[g]!.add(v)
+            else if (counts) {
+              const n = typeof v === 'number' ? v : toMeanNumber(v)
+              if (!Number.isNaN(n)) {
+                sums![g] = sums![g]! + n
+                counts[g] = counts[g]! + 1
+              }
+            } else if (typeof v === 'number') {
+              sums![g] = sums![g]! + v
+            }
+          }
+          for (const g of eligible) {
+            setRowPartial(
+              groups[g]!,
+              pKey,
+              sets ? sets[g]! : counts ? [sums![g]!, counts[g]!] : sums![g]!,
+            )
+          }
+        }
+      }
+    }
+
+    if (kind === 5) {
+      const hit = cacheRow ? readPart(cacheRow, key) : undefined
+      if (hit !== undefined) return hit
+    } else if (key) {
       const isMean = kind === 1
       let acc = cacheRow ? readPart(cacheRow, key) : undefined
       if (acc === undefined) {
@@ -586,16 +672,7 @@ export function aggregateColumnValue<
             let part = readPart(node, key)
             if (part !== undefined) return part
             if (kind === 4 && !maxDepth) {
-              const host = node as unknown as {
-                _aggregationValuesCache?: Record<string, unknown>
-                _agcv?: number
-                _agp?: number
-              }
-              if (
-                host._aggregationValuesCache &&
-                hasOwn(host._aggregationValuesCache, columnId) &&
-                isValidAggHost(host, aggGen, columnsVersion)
-              ) {
+              if (hasCached(node)) {
                 plain = false
                 return undefined
               }

@@ -194,7 +194,7 @@ export const aggregationFn_sum = /* @__PURE__ */ tagAggFn<
     },
     merge: ({ subRowResults }) => mergeSum(subRowResults),
   },
-  0,
+  5,
 )
 
 /**

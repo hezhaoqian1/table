@@ -9103,4 +9103,1039 @@ describe('red-team audit regressions', () => {
     expect(a1Table.getColumn('name')!.getCanGlobalFilter()).toBe(true)
     expect(canGlobalFilterCalls).toBe(1)
   })
+
+  it('59. Step 2 linear grouped aggregation sweep (sum/mean/uniqueCount/unique) & Float64 median parity, per-group eligibility, bailouts, and invalidation', () => {
+    interface SweepRow {
+      id: string
+      region: string
+      dept: string
+      status: string
+      keep: string
+      sumVal: unknown
+      altSum: number
+      meanVal: unknown
+      altMean: number
+      uniqVal: unknown
+      altUniq: string
+      subRows?: Array<SweepRow>
+    }
+
+    const sweepFeatures = testFeatures({
+      aggregationFns,
+      columnFilteringFeature,
+      columnGroupingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      rowAggregationFeature,
+      rowExpandingFeature,
+    })
+
+    const assertValueEqual = (actual: unknown, expected: unknown) => {
+      if (typeof expected === 'number' && Number.isNaN(expected)) {
+        expect(Number.isNaN(actual)).toBe(true)
+      } else {
+        expect(actual).toEqual(expected)
+      }
+    }
+
+    // 1) Exact parity across all 4 swept aggregations on N = 1200 (>= 1024) 3-level flat rows vs accessorFn oracle
+    const meanSym = Symbol('mean-sym')
+    const objA = { tag: 'A' }
+    const objB = { tag: 'B' }
+    const regions = ['R0', 'R1', 'R2'] as const
+    const depts = ['D0', 'D1'] as const
+    const statuses = ['S0', 'S1'] as const
+
+    const buildSweepRows = (count: number, includeNulls: boolean): Array<SweepRow> => {
+      const out = new Array<SweepRow>(count)
+      for (let i = 0; i < count; i++) {
+        if (includeNulls && i >= count - 2) {
+          out[i] = null as unknown as SweepRow
+          continue
+        }
+        const rIdx = i % 3
+        const dIdx = Math.floor(i / 3) % 2
+        const sIdx = Math.floor(i / 6) % 2
+        const grpIdx = rIdx * 4 + dIdx * 2 + sIdx
+        const seq = Math.floor(i / 12)
+
+        let sumVal: unknown
+        if (grpIdx === 0) {
+          // R0>D0>S0: single NaN propagates without tainting sibling groups
+          sumVal = seq === 5 ? Number.NaN : seq + 1
+        } else if (grpIdx === 1) {
+          // R0>D0>S1: all non-numeric -> sum === 0
+          sumVal = seq % 4 === 0 ? '10' : seq % 4 === 1 ? 'abc' : seq % 4 === 2 ? null : undefined
+        } else if (grpIdx === 2) {
+          // R0>D1>S0: Infinity without tainting siblings
+          sumVal = seq === 3 ? Infinity : seq + 2
+        } else if (grpIdx === 3) {
+          // R0>D1>S1: all -0
+          sumVal = -0
+        } else {
+          // R1/R2 groups: mixed signed numbers + non-numeric values ignored
+          sumVal =
+            seq % 10 === 0
+              ? '999'
+              : seq % 10 === 1
+                ? null
+                : seq % 10 === 2
+                  ? undefined
+                  : (seq % 2 === 0 ? 1 : -1) * (seq + grpIdx)
+        }
+
+        let meanVal: unknown
+        if (grpIdx === 0) {
+          // R0>D0>S0: zero valid mean values -> undefined
+          meanVal =
+            seq % 5 === 0
+              ? null
+              : seq % 5 === 1
+                ? undefined
+                : seq % 5 === 2
+                  ? Number.NaN
+                  : seq % 5 === 3
+                    ? 'abc'
+                    : meanSym
+        } else if (grpIdx === 1) {
+          // R0>D0>S1: numeric strings, booleans, plus ignored invalid values
+          meanVal =
+            seq % 7 === 0
+              ? '10'
+              : seq % 7 === 1
+                ? '20'
+                : seq % 7 === 2
+                  ? true
+                  : seq % 7 === 3
+                    ? false
+                    : seq % 7 === 4
+                      ? null
+                      : seq % 7 === 5
+                        ? Number.NaN
+                        : meanSym
+        } else {
+          meanVal =
+            seq % 9 === 0
+              ? undefined
+              : seq % 9 === 1
+                ? 'not-a-num'
+                : seq % 9 === 2
+                  ? meanSym
+                  : (seq + 1) * (grpIdx + 1)
+        }
+
+        const uniqPool: ReadonlyArray<unknown> = [
+          null,
+          undefined,
+          Number.NaN,
+          -0,
+          0,
+          '30',
+          30,
+          objA,
+          objB,
+          '__proto__',
+          'constructor',
+          `v-${grpIdx}-${seq % 5}`,
+        ]
+        const uniqVal = uniqPool[(seq + grpIdx) % uniqPool.length]
+
+        out[i] = {
+          id: `sw-${i}`,
+          region: regions[rIdx]!,
+          dept: depts[dIdx]!,
+          status: statuses[sIdx]!,
+          keep: i % 4 === 0 ? 'no' : 'yes',
+          sumVal,
+          altSum: (seq + 1) * 10,
+          meanVal,
+          altMean: (seq + 1) * 2,
+          uniqVal,
+          altUniq: `alt-${grpIdx}-${seq % 3}`,
+        }
+      }
+      return out
+    }
+
+    const sweepRows1200 = buildSweepRows(1200, true)
+    const sweepTable = constructTable({
+      features: sweepFeatures,
+      data: sweepRows1200,
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'status', accessorKey: 'status' },
+        { id: 'sumCol', accessorKey: 'sumVal', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'meanVal', aggregationFn: 'mean' },
+        {
+          id: 'uCountCol',
+          accessorKey: 'uniqVal',
+          aggregationFn: 'uniqueCount',
+        },
+        { id: 'uListCol', accessorKey: 'uniqVal', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept', 'status'] },
+    })
+    const oracleTable = constructTable({
+      features: sweepFeatures,
+      data: sweepRows1200,
+      columns: [
+        { id: 'region', accessorFn: (r) => (r as SweepRow | null)?.region },
+        { id: 'dept', accessorFn: (r) => (r as SweepRow | null)?.dept },
+        { id: 'status', accessorFn: (r) => (r as SweepRow | null)?.status },
+        {
+          id: 'sumCol',
+          accessorFn: (r) => (r as SweepRow | null)?.sumVal,
+          aggregationFn: 'sum',
+        },
+        {
+          id: 'meanCol',
+          accessorFn: (r) => (r as SweepRow | null)?.meanVal,
+          aggregationFn: 'mean',
+        },
+        {
+          id: 'uCountCol',
+          accessorFn: (r) => (r as SweepRow | null)?.uniqVal,
+          aggregationFn: 'uniqueCount',
+        },
+        {
+          id: 'uListCol',
+          accessorFn: (r) => (r as SweepRow | null)?.uniqVal,
+          aggregationFn: 'unique',
+        },
+      ],
+      initialState: { grouping: ['region', 'dept', 'status'] },
+    })
+
+    const swGrouped = sweepTable.getGroupedRowModel()
+    const orGrouped = oracleTable.getGroupedRowModel()
+    expect(swGrouped.rows.length).toBe(orGrouped.rows.length)
+
+    // Reading uListCol on R1 triggers the sweep across all deepest groups without eagerly
+    // materializing _aggregationValuesCache arrays on unvisited deepest groups in R2
+    const swR1 = swGrouped.rows.find((r) => r.id === 'region:R1')!
+    const swR2 = swGrouped.rows.find((r) => r.id === 'region:R2')!
+    const swR2Deep0 = swR2.subRows[0]!.subRows[0]!
+    expect(Array.isArray(swR1.getValue('uListCol'))).toBe(true)
+    const swR2Deep0Host = swR2Deep0 as unknown as {
+      _aggregationValuesCache?: Record<string, unknown>
+    }
+    expect(
+      !swR2Deep0Host._aggregationValuesCache ||
+        !Object.hasOwn(swR2Deep0Host._aggregationValuesCache, 'uListCol'),
+    ).toBe(true)
+
+    // Compare ALL 3 levels (L0, L1, L2) for all 4 swept aggregations against oracle
+    const aggIds = ['sumCol', 'meanCol', 'uCountCol', 'uListCol'] as const
+    const compareGroupTree = (
+      aRows: ReadonlyArray<Row<typeof sweepFeatures, SweepRow>>,
+      bRows: ReadonlyArray<Row<typeof sweepFeatures, SweepRow>>,
+      depth: number,
+    ) => {
+      expect(aRows.length).toBe(bRows.length)
+      for (let i = 0; i < aRows.length; i++) {
+        const a = aRows[i]!
+        const b = bRows[i]!
+        expect(a.id).toBe(b.id)
+        for (const colId of aggIds) {
+          assertValueEqual(a.getValue(colId), b.getValue(colId))
+        }
+        if (depth < 2) {
+          compareGroupTree(a.subRows, b.subRows, depth + 1)
+        }
+      }
+    }
+    compareGroupTree(swGrouped.rows, orGrouped.rows, 0)
+
+    // Explicit edge spot-checks on special groups
+    const swR0 = swGrouped.rows.find((r) => r.id === 'region:R0')!
+    const swR0D0S0 = swR0.subRows[0]!.subRows[0]!
+    const swR0D0S1 = swR0.subRows[0]!.subRows[1]!
+    const swR0D1S0 = swR0.subRows[1]!.subRows[0]!
+    const swR0D1S1 = swR0.subRows[1]!.subRows[1]!
+    const swNullGrp = swGrouped.rows.find((r) => r.id === 'region:undefined')!
+    expect(Number.isNaN(swR0D0S0.getValue('sumCol'))).toBe(true)
+    expect(Number.isNaN(swR0.getValue('sumCol'))).toBe(true)
+    expect(swR0D0S1.getValue('sumCol')).toBe(0)
+    expect(swR0D1S0.getValue('sumCol')).toBe(Infinity)
+    expect(Object.is(swR0D1S1.getValue('sumCol'), 0)).toBe(true)
+    expect(Number.isFinite(swR1.getValue('sumCol'))).toBe(true)
+    expect(Number.isFinite(swR2.getValue('sumCol'))).toBe(true)
+    expect(swR0D0S0.getValue('meanCol')).toBeUndefined()
+    expect(swNullGrp.getValue('sumCol')).toBe(0)
+    expect(swNullGrp.getValue('meanCol')).toBeUndefined()
+    expect(swNullGrp.getValue('uCountCol')).toBe(1)
+    expect(swNullGrp.getValue('uListCol')).toEqual([undefined])
+
+    // 2) Per-group eligibility & materialization soundness (N = 1200 flat rows, 2-level ['region', 'dept'])
+    const makeCleanFlatRows = (count: number): Array<SweepRow> =>
+      Array.from({ length: count }, (_, i) => {
+        const gSeq = Math.floor(i / 6)
+        return {
+          id: `cf-${i}`,
+          region: regions[i % 3]!,
+          dept: depts[Math.floor(i / 3) % 2]!,
+          status: statuses[gSeq % 2]!,
+          keep: i % 4 === 0 ? 'no' : 'yes',
+          sumVal: (gSeq % 10) + 1,
+          altSum: (gSeq % 10) + 100,
+          meanVal: ((gSeq % 5) + 1) * 10,
+          altMean: ((gSeq % 5) + 1) * 100,
+          uniqVal: `u-${gSeq % 4}`,
+          altUniq: `au-${gSeq % 6}`,
+        }
+      })
+
+    const make2LvlCols = (
+      header = 'v1',
+      opts?: {
+        sumKey?: 'sumVal' | 'altSum'
+        meanKey?: 'meanVal' | 'altMean'
+        uCountAgg?: 'uniqueCount' | 'count'
+        uListAgg?: 'unique' | 'uniqueCount'
+      },
+    ): Array<ColumnDef<typeof sweepFeatures, SweepRow, unknown>> => [
+      {
+        id: 'region',
+        header,
+        accessorKey: 'region',
+        filterFn: 'equalsString',
+      },
+      { id: 'dept', header, accessorKey: 'dept' },
+      { id: 'keep', header, accessorKey: 'keep', filterFn: 'equalsString' },
+      {
+        id: 'sumCol',
+        header,
+        accessorKey: opts?.sumKey ?? 'sumVal',
+        aggregationFn: 'sum',
+      },
+      {
+        id: 'meanCol',
+        header,
+        accessorKey: opts?.meanKey ?? 'meanVal',
+        aggregationFn: 'mean',
+      },
+      {
+        id: 'uCountCol',
+        header,
+        accessorKey: 'uniqVal',
+        aggregationFn: opts?.uCountAgg ?? 'uniqueCount',
+      },
+      {
+        id: 'uListCol',
+        header,
+        accessorKey: 'uniqVal',
+        aggregationFn: opts?.uListAgg ?? 'unique',
+      },
+    ]
+
+    // Baseline oracle values for clean 1200-row 2-level table
+    const baseCleanRows = makeCleanFlatRows(1200)
+    const baseRefTable = constructTable({
+      features: sweepFeatures,
+      data: baseCleanRows,
+      columns: [
+        { id: 'region', accessorFn: (r) => r.region },
+        { id: 'dept', accessorFn: (r) => r.dept },
+        { id: 'sumCol', accessorFn: (r) => r.sumVal, aggregationFn: 'sum' },
+        { id: 'meanCol', accessorFn: (r) => r.meanVal, aggregationFn: 'mean' },
+        {
+          id: 'uCountCol',
+          accessorFn: (r) => r.uniqVal,
+          aggregationFn: 'uniqueCount',
+        },
+        { id: 'uListCol', accessorFn: (r) => r.uniqVal, aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const refR0 = baseRefTable.getGroupedRowModel().rows[0]!
+    const refR1 = baseRefTable.getGroupedRowModel().rows[1]!
+    const refR2 = baseRefTable.getGroupedRowModel().rows[2]!
+    const refR0D0Sum = Number(refR0.subRows[0]!.getValue('sumCol'))
+    const refR0D1Sum = Number(refR0.subRows[1]!.getValue('sumCol'))
+    const refR0D0Mean = Number(refR0.subRows[0]!.getValue('meanCol'))
+    const refR0D1Mean = Number(refR0.subRows[1]!.getValue('meanCol'))
+    const refR1D0Sum = Number(refR1.subRows[0]!.getValue('sumCol'))
+    const refR1D1Sum = Number(refR1.subRows[1]!.getValue('sumCol'))
+    const refR1D0Mean = Number(refR1.subRows[0]!.getValue('meanCol'))
+    const refR1D1Mean = Number(refR1.subRows[1]!.getValue('meanCol'))
+    const refR2Sum = Number(refR2.getValue('sumCol'))
+    const refR2Mean = Number(refR2.getValue('meanCol'))
+    const refR2UCount = Number(refR2.getValue('uCountCol'))
+    const refR2UList = refR2.getValue<Array<unknown>>('uListCol')
+
+    // 2a) Pre-sweep expansion: materialize 1 deepest group and mutate its cloned child BEFORE first agg read
+    const preExpTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: make2LvlCols(),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const preExpGrouped = preExpTable.getGroupedRowModel()
+    const preR0 = preExpGrouped.rows[0]!
+    const preR0D0 = preR0.subRows[0]!
+    const preR0D1 = preR0.subRows[1]!
+    const preR1 = preExpGrouped.rows[1]!
+    const preR2 = preExpGrouped.rows[2]!
+    const preCloned0 = preR0D0.subRows[0]!
+    const origPreSum0 = Number(preCloned0.original.sumVal)
+    const origPreMean0 = Number(preCloned0.original.meanVal)
+    preCloned0.original = {
+      ...preCloned0.original,
+      sumVal: origPreSum0 + 100000,
+      meanVal: origPreMean0 + 20000,
+      uniqVal: 'MUTATED_PRE',
+    }
+    expect(preR0D0.getValue('sumCol')).toBe(refR0D0Sum + 100000)
+    expect(preR0.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum + 100000)
+    expect(preR0D0.getValue('meanCol')).toBeCloseTo(refR0D0Mean + 20000 / 200, 10)
+    expect(preR0.getValue('meanCol')).toBeCloseTo(
+      (refR0D0Mean + refR0D1Mean) / 2 + 20000 / 400,
+      10,
+    )
+    expect(preR0D0.getValue('uCountCol')).toBe(5)
+    expect(preR0D0.getValue('uListCol')).toContain('MUTATED_PRE')
+    expect(preR0.getValue('uListCol')).toContain('MUTATED_PRE')
+    // Untouched siblings & other top groups return exact swept results
+    expect(preR0D1.getValue('sumCol')).toBe(refR0D1Sum)
+    expect(preR0D1.getValue('meanCol')).toBe(refR0D1Mean)
+    expect(preR0D1.getValue('uCountCol')).toBe(4)
+    expect(preR1.getValue('sumCol')).toBe(refR1D0Sum + refR1D1Sum)
+    expect(preR2.getValue('sumCol')).toBe(refR2Sum)
+    expect(preR2.getValue('meanCol')).toBe(refR2Mean)
+    expect(preR2.getValue('uCountCol')).toBe(refR2UCount)
+    expect(preR2.getValue('uListCol')).toEqual(refR2UList)
+
+    // 2b) Post-sweep expansion: sweep on group A, then expand & mutate an unvisited group in B before reading B
+    const postExpTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: make2LvlCols(),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const postGrouped = postExpTable.getGroupedRowModel()
+    const postR0 = postGrouped.rows[0]!
+    const postR1 = postGrouped.rows[1]!
+    const postR1D0 = postR1.subRows[0]!
+    const postR1D1 = postR1.subRows[1]!
+    const postR2 = postGrouped.rows[2]!
+    // Trigger sweep for all 4 aggs via R0 first
+    expect(postR0.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum)
+    expect(postR0.getValue('meanCol')).toBe((refR0D0Mean + refR0D1Mean) / 2)
+    expect(postR0.getValue('uCountCol')).toBe(4)
+    expect(postR0.getValue('uListCol')).toEqual(refR0.getValue('uListCol'))
+
+    // Now expand unvisited R1>D0 and mutate its cloned child before reading R1
+    const postCloned0 = postR1D0.subRows[0]!
+    const origPostSum0 = Number(postCloned0.original.sumVal)
+    const origPostMean0 = Number(postCloned0.original.meanVal)
+    postCloned0.original = {
+      ...postCloned0.original,
+      sumVal: origPostSum0 + 200000,
+      meanVal: origPostMean0 + 40000,
+      uniqVal: 'MUTATED_POST',
+    }
+    expect(postR1.getValue('sumCol')).toBe(refR1D0Sum + refR1D1Sum + 200000)
+    expect(postR1D0.getValue('sumCol')).toBe(refR1D0Sum + 200000)
+    expect(postR1.getValue('meanCol')).toBeCloseTo(
+      (refR1D0Mean + refR1D1Mean) / 2 + 40000 / 400,
+      10,
+    )
+    expect(postR1D0.getValue('meanCol')).toBeCloseTo(
+      refR1D0Mean + 40000 / 200,
+      10,
+    )
+    expect(postR1.getValue('uCountCol')).toBe(5)
+    expect(postR1.getValue('uListCol')).toContain('MUTATED_POST')
+    expect(postR1D0.getValue('uListCol')).toContain('MUTATED_POST')
+    // Untouched R1>D1 & R2 keep exact swept results
+    expect(postR1D1.getValue('sumCol')).toBe(refR1D1Sum)
+    expect(postR1D1.getValue('meanCol')).toBe(refR1D1Mean)
+    expect(postR2.getValue('sumCol')).toBe(refR2Sum)
+    expect(postR2.getValue('uListCol')).toEqual(refR2UList)
+
+    // 2c) Pre-populated _aggregationValuesCache on 1 deepest group + custom node.getValue on 1 deepest group
+    const customGrpTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: make2LvlCols(),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const cgGrouped = customGrpTable.getGroupedRowModel()
+    const cgR0 = cgGrouped.rows[0]!
+    const cgR0D0 = cgR0.subRows[0]!
+    const cgR0D1 = cgR0.subRows[1]!
+    const cgR1 = cgGrouped.rows[1]!
+    const cgR1D0 = cgR1.subRows[0]!
+    const cgR1D1 = cgR1.subRows[1]!
+    const cgR2 = cgGrouped.rows[2]!
+    ;(
+      cgR0D0 as unknown as {
+        _aggregationValuesCache?: Record<string, unknown>
+      }
+    )._aggregationValuesCache = {
+      sumCol: 77777,
+      meanCol: 777,
+      uCountCol: 77,
+      uListCol: ['PRE_CACHE'],
+    }
+    const origCgR1D0GetVal = cgR1D0.getValue
+    cgR1D0.getValue = (<TValue>(colId: string) =>
+      (colId === 'sumCol'
+        ? 88888
+        : colId === 'meanCol'
+          ? 888
+          : colId === 'uCountCol'
+            ? 88
+            : colId === 'uListCol'
+              ? ['CUSTOM_GV']
+              : origCgR1D0GetVal.call(cgR1D0, colId)) as TValue)
+
+    expect(cgR0.getValue('sumCol')).toBe(77777 + refR0D1Sum)
+    expect(cgR0D0.getValue('sumCol')).toBe(77777)
+    expect(cgR0D0.getValue('meanCol')).toBe(777)
+    expect(cgR0D0.getValue('uCountCol')).toBe(77)
+    expect(cgR0D0.getValue('uListCol')).toEqual(['PRE_CACHE'])
+    expect(cgR0D1.getValue('sumCol')).toBe(refR0D1Sum)
+    expect(cgR0D1.getValue('meanCol')).toBe(refR0D1Mean)
+
+    expect(cgR1.getValue('sumCol')).toBe(88888 + refR1D1Sum)
+    expect(cgR1D0.getValue('sumCol')).toBe(88888)
+    expect(cgR1D0.getValue('meanCol')).toBe(888)
+    expect(cgR1D0.getValue('uCountCol')).toBe(88)
+    expect(cgR1D0.getValue('uListCol')).toEqual(['CUSTOM_GV'])
+    expect(cgR1D1.getValue('sumCol')).toBe(refR1D1Sum)
+    expect(cgR1D1.getValue('meanCol')).toBe(refR1D1Mean)
+
+    expect(cgR2.getValue('sumCol')).toBe(refR2Sum)
+    expect(cgR2.getValue('meanCol')).toBe(refR2Mean)
+    expect(cgR2.getValue('uCountCol')).toBe(refR2UCount)
+    expect(cgR2.getValue('uListCol')).toEqual(refR2UList)
+
+    // 3) Bailout, invalidation & edge-case soundness
+    // 3a) Mid-table row._valuesCache + custom row.getValue -> fallback & recovery after inline columns update
+    const midVcTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: make2LvlCols('v1'),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const midVcCore600 = midVcTable.getCoreRowModel().rows[600]!
+    // index 600: 600 % 3 === 0 (R0), floor(600 / 3) % 2 === 0 (D0)
+    const origMidSum = Number(midVcCore600.original.sumVal)
+    const origMidMean = Number(midVcCore600.original.meanVal)
+    void midVcCore600.getValue('sumCol')
+    midVcCore600._valuesCache.sumCol = origMidSum + 500000
+    midVcCore600._valuesCache.meanCol = origMidMean + 20000
+    midVcCore600._valuesCache.uCountCol = 'MID_VC'
+    midVcCore600._valuesCache.uListCol = 'MID_VC'
+    const midVcGrouped = midVcTable.getGroupedRowModel()
+    const midVcR0 = midVcGrouped.rows[0]!
+    const midVcR0D0 = midVcR0.subRows[0]!
+    expect(midVcR0.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum + 500000)
+    expect(midVcR0D0.getValue('sumCol')).toBe(refR0D0Sum + 500000)
+    expect(midVcR0D0.getValue('meanCol')).toBeCloseTo(
+      refR0D0Mean + 20000 / 200,
+      10,
+    )
+    expect(midVcR0D0.getValue('uCountCol')).toBe(5)
+    expect(midVcR0D0.getValue('uListCol')).toContain('MID_VC')
+    expect(midVcGrouped.rows[2]!.getValue('sumCol')).toBe(refR2Sum)
+
+    midVcTable.setOptions((prev) => ({ ...prev, columns: make2LvlCols('v2') }))
+    expect(midVcR0.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum)
+    expect(midVcR0D0.getValue('sumCol')).toBe(refR0D0Sum)
+    expect(midVcR0D0.getValue('meanCol')).toBe(refR0D0Mean)
+    expect(midVcR0D0.getValue('uCountCol')).toBe(4)
+    expect(midVcR0D0.getValue('uListCol')).not.toContain('MID_VC')
+
+    const midGvTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: make2LvlCols('v1'),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    let midGvDelta = 300000
+    let midGvTag = 'MID_GV_1'
+    const midGvCore600 = midGvTable.getCoreRowModel().rows[600]!
+    const origMidGvGet = midGvCore600.getValue
+    midGvCore600.getValue = (<TValue>(colId: string) =>
+      (colId === 'sumCol'
+        ? Number(midGvCore600.original.sumVal) + midGvDelta
+        : colId === 'uCountCol' || colId === 'uListCol'
+          ? midGvTag
+          : origMidGvGet.call(midGvCore600, colId)) as TValue)
+    const midGvR0 = midGvTable.getGroupedRowModel().rows[0]!
+    expect(midGvR0.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum + 300000)
+    expect(midGvR0.getValue('uCountCol')).toBe(5)
+    expect(midGvR0.getValue('uListCol')).toContain('MID_GV_1')
+    midGvDelta = 600000
+    midGvTag = 'MID_GV_2'
+    midGvTable.setOptions((prev) => ({ ...prev, columns: make2LvlCols('v2') }))
+    expect(midGvR0.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum + 600000)
+    expect(midGvR0.getValue('uListCol')).toContain('MID_GV_2')
+    expect(midGvR0.getValue('uListCol')).not.toContain('MID_GV_1')
+
+    // 3b) Inline columns re-render (same aggGen) preserves swept values on unvisited groups;
+    // changing accessorKey/aggregationFn (aggGen bump) recomputes cleanly
+    const rerenderTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: make2LvlCols('v1'),
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const rrGrouped = rerenderTable.getGroupedRowModel()
+    expect(rrGrouped.rows[0]!.getValue('sumCol')).toBe(refR0D0Sum + refR0D1Sum)
+    expect(rrGrouped.rows[0]!.getValue('meanCol')).toBe(
+      (refR0D0Mean + refR0D1Mean) / 2,
+    )
+    expect(rrGrouped.rows[0]!.getValue('uCountCol')).toBe(4)
+    expect(rrGrouped.rows[0]!.getValue('uListCol')).toEqual(
+      refR0.getValue('uListCol'),
+    )
+
+    rerenderTable.setOptions((prev) => ({
+      ...prev,
+      columns: make2LvlCols('v2'),
+    }))
+    expect(rerenderTable.getGroupedRowModel()).toBe(rrGrouped)
+    expect(rrGrouped.rows[2]!.getValue('sumCol')).toBe(refR2Sum)
+    expect(rrGrouped.rows[2]!.getValue('meanCol')).toBe(refR2Mean)
+    expect(rrGrouped.rows[2]!.getValue('uCountCol')).toBe(refR2UCount)
+    expect(rrGrouped.rows[2]!.getValue('uListCol')).toEqual(refR2UList)
+
+    rerenderTable.setOptions((prev) => ({
+      ...prev,
+      columns: make2LvlCols('v3', {
+        sumKey: 'altSum',
+        meanKey: 'altMean',
+        uCountAgg: 'count',
+        uListAgg: 'uniqueCount',
+      }),
+    }))
+    const rrGroupedAfter = rerenderTable.getGroupedRowModel()
+    expect(rrGroupedAfter.rows[2]!.getValue('sumCol')).toBe(
+      refR2Sum + 400 * 99,
+    )
+    expect(rrGroupedAfter.rows[2]!.getValue('meanCol')).toBe(refR2Mean * 10)
+    expect(rrGroupedAfter.rows[2]!.getValue('uCountCol')).toBe(400)
+    expect(rrGroupedAfter.rows[2]!.getValue('uListCol')).toBe(refR2UCount)
+
+    // 3c) Custom table.getColumn override bypasses sweep & switches cleanly
+    const cgcTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'sumCol', accessorKey: 'sumVal', aggregationFn: 'sum' },
+        { id: 'altSumCol', accessorKey: 'altSum', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'meanVal', aggregationFn: 'mean' },
+        { id: 'altMeanCol', accessorKey: 'altMean', aggregationFn: 'mean' },
+        {
+          id: 'uCountCol',
+          accessorKey: 'uniqVal',
+          aggregationFn: 'uniqueCount',
+        },
+        {
+          id: 'altUCountCol',
+          accessorKey: 'altUniq',
+          aggregationFn: 'uniqueCount',
+        },
+        { id: 'uListCol', accessorKey: 'uniqVal', aggregationFn: 'unique' },
+        { id: 'altUListCol', accessorKey: 'altUniq', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    let cgcUseAlt = false
+    const origCgcGetCol = cgcTable.getColumn
+    cgcTable.getColumn = (colId) => {
+      const mapped =
+        cgcUseAlt && colId === 'sumCol'
+          ? 'altSumCol'
+          : cgcUseAlt && colId === 'meanCol'
+            ? 'altMeanCol'
+            : cgcUseAlt && colId === 'uCountCol'
+              ? 'altUCountCol'
+              : cgcUseAlt && colId === 'uListCol'
+                ? 'altUListCol'
+                : colId
+      return origCgcGetCol.call(cgcTable, mapped)
+    }
+    const cgcR2 = cgcTable.getGroupedRowModel().rows[2]!
+    expect(cgcR2.getValue('sumCol')).toBe(refR2Sum)
+    expect(cgcR2.getValue('meanCol')).toBe(refR2Mean)
+    expect(cgcR2.getValue('uCountCol')).toBe(4)
+    cgcUseAlt = true
+    expect(cgcR2.getValue('sumCol')).toBe(refR2Sum + 400 * 99)
+    expect(cgcR2.getValue('meanCol')).toBe(refR2Mean * 10)
+    expect(cgcR2.getValue('uCountCol')).toBe(6)
+    expect(cgcR2.getValue<Array<unknown>>('uListCol').length).toBe(6)
+    cgcUseAlt = false
+    expect(cgcR2.getValue('sumCol')).toBe(refR2Sum)
+    expect(cgcR2.getValue('uCountCol')).toBe(4)
+
+    // 3d) maxAggregationDepth: 1 on 1200-row tree + non-flat mid-table subRows bailout
+    const tree1200 = makeCleanFlatRows(1200)
+    tree1200[600] = {
+      ...tree1200[600]!,
+      sumVal: 500,
+      meanVal: 500,
+      uniqVal: 'PARENT_ONLY',
+      subRows: [
+        {
+          ...tree1200[600]!,
+          id: 'cf-600-c0',
+          sumVal: 11,
+          meanVal: 20,
+          uniqVal: 'CHILD_A',
+        },
+        {
+          ...tree1200[600]!,
+          id: 'cf-600-c1',
+          sumVal: 29,
+          meanVal: 40,
+          uniqVal: 'CHILD_B',
+        },
+      ],
+    }
+    const maxDepthTable = constructTable({
+      features: sweepFeatures,
+      data: tree1200,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept' },
+        {
+          id: 'sumCol',
+          accessorKey: 'sumVal',
+          aggregationFn: 'sum',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'meanCol',
+          accessorKey: 'meanVal',
+          aggregationFn: 'mean',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'uCountCol',
+          accessorKey: 'uniqVal',
+          aggregationFn: 'uniqueCount',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'uListCol',
+          accessorKey: 'uniqVal',
+          aggregationFn: 'unique',
+          maxAggregationDepth: 1,
+        },
+        // Depth-0 agg on non-flat mid-table input (row 600 has subRows -> linearPlan bailout)
+        {
+          id: 'sumDepth0',
+          accessorKey: 'sumVal',
+          aggregationFn: 'sum',
+          maxAggregationDepth: 0,
+        },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const maxDepthOracle = constructTable({
+      features: sweepFeatures,
+      data: tree1200,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      columns: [
+        { id: 'region', accessorFn: (r) => r.region },
+        { id: 'dept', accessorFn: (r) => r.dept },
+        {
+          id: 'sumCol',
+          accessorFn: (r) => r.sumVal,
+          aggregationFn: 'sum',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'meanCol',
+          accessorFn: (r) => r.meanVal,
+          aggregationFn: 'mean',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'uCountCol',
+          accessorFn: (r) => r.uniqVal,
+          aggregationFn: 'uniqueCount',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'uListCol',
+          accessorFn: (r) => r.uniqVal,
+          aggregationFn: 'unique',
+          maxAggregationDepth: 1,
+        },
+        {
+          id: 'sumDepth0',
+          accessorFn: (r) => r.sumVal,
+          aggregationFn: 'sum',
+          maxAggregationDepth: 0,
+        },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const mdR0 = maxDepthTable.getGroupedRowModel().rows[0]!
+    const mdOrR0 = maxDepthOracle.getGroupedRowModel().rows[0]!
+    for (const cid of [
+      'sumCol',
+      'meanCol',
+      'uCountCol',
+      'uListCol',
+      'sumDepth0',
+    ]) {
+      expect(mdR0.getValue(cid)).toEqual(mdOrR0.getValue(cid))
+      expect(mdR0.subRows[0]!.getValue(cid)).toEqual(
+        mdOrR0.subRows[0]!.getValue(cid),
+      )
+    }
+    expect(mdR0.subRows[0]!.getValue('uListCol')).toContain('CHILD_A')
+    expect(mdR0.subRows[0]!.getValue('uListCol')).toContain('CHILD_B')
+    expect(mdR0.subRows[0]!.getValue('uListCol')).not.toContain('PARENT_ONLY')
+
+    // 3e) isMultiple (array aggregationFn) + aggregating deeper grouping column (groupingIndex >= 0)
+    const multiAndDeepGrpTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept', aggregationFn: 'uniqueCount' },
+        {
+          id: 'multiNum',
+          accessorKey: 'sumVal',
+          aggregationFn: ['sum', 'mean'],
+        },
+        {
+          id: 'multiUniq',
+          accessorKey: 'uniqVal',
+          aggregationFn: ['unique', 'uniqueCount'],
+        },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const mdgR0 = multiAndDeepGrpTable.getGroupedRowModel().rows[0]!
+    expect(mdgR0.getValue('dept')).toBe(2)
+    expect(mdgR0.subRows[0]!.getValue('dept')).toBe('D0')
+    expect(mdgR0.getValue('multiNum')).toEqual({
+      sum: refR0D0Sum + refR0D1Sum,
+      mean: (refR0D0Sum + refR0D1Sum) / 400,
+    })
+    expect(mdgR0.getValue('multiUniq')).toEqual({
+      unique: refR0.getValue('uListCol'),
+      uniqueCount: 4,
+    })
+
+    // Also verify deeper grouping column with aggregationFn: 'unique'
+    const deepGrpUniqTable = constructTable({
+      features: sweepFeatures,
+      data: makeCleanFlatRows(1200),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    expect(deepGrpUniqTable.getGroupedRowModel().rows[0]!.getValue('dept')).toEqual(
+      ['D0', 'D1'],
+    )
+
+    // 3f) Filtered flat row model (preGroupedRowModel !== coreRowModel, 1200 surviving rows >= 1024)
+    const filtRows1600 = makeCleanFlatRows(1600)
+    const filtSweepTable = constructTable({
+      features: sweepFeatures,
+      data: filtRows1600,
+      columns: make2LvlCols(),
+      initialState: {
+        grouping: ['region', 'dept'],
+        columnFilters: [{ id: 'keep', value: 'yes' }],
+      },
+    })
+    const filtOracleTable = constructTable({
+      features: sweepFeatures,
+      data: filtRows1600.filter((r) => r.keep === 'yes'),
+      columns: [
+        { id: 'region', accessorFn: (r) => r.region },
+        { id: 'dept', accessorFn: (r) => r.dept },
+        { id: 'sumCol', accessorFn: (r) => r.sumVal, aggregationFn: 'sum' },
+        { id: 'meanCol', accessorFn: (r) => r.meanVal, aggregationFn: 'mean' },
+        {
+          id: 'uCountCol',
+          accessorFn: (r) => r.uniqVal,
+          aggregationFn: 'uniqueCount',
+        },
+        { id: 'uListCol', accessorFn: (r) => r.uniqVal, aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    expect(filtSweepTable.getFilteredRowModel().rows.length).toBe(1200)
+    const fsRows = filtSweepTable.getGroupedRowModel().rows
+    const foRows = filtOracleTable.getGroupedRowModel().rows
+    for (let i = 0; i < fsRows.length; i++) {
+      for (const cid of aggIds) {
+        expect(fsRows[i]!.getValue(cid)).toEqual(foRows[i]!.getValue(cid))
+      }
+    }
+
+    // 3g) G > 4096 high-cardinality bailout (4100 unique groups on 4200 rows)
+    interface HiCardSweepRow {
+      grp: string
+      v: number
+      t: string
+    }
+    const hiCard4200: Array<HiCardSweepRow> = Array.from(
+      { length: 4200 },
+      (_, i) => ({
+        grp: `G-${i % 4100}`,
+        v: i + 1,
+        t: `T-${Math.floor(i / 4100)}`,
+      }),
+    )
+    const hiCardTable = constructTable({
+      features: sweepFeatures,
+      data: hiCard4200,
+      columns: [
+        { id: 'grp', accessorKey: 'grp' },
+        { id: 'sumCol', accessorKey: 'v', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'v', aggregationFn: 'mean' },
+        { id: 'uCountCol', accessorKey: 't', aggregationFn: 'uniqueCount' },
+        { id: 'uListCol', accessorKey: 't', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['grp'] },
+    })
+    const hcGrouped = hiCardTable.getGroupedRowModel()
+    expect(hcGrouped.rows.length).toBe(4100)
+    // Group G-0 has rows i=0 (v=1, T-0) and i=4100 (v=4101, T-1)
+    expect(hcGrouped.rows[0]!.getValue('sumCol')).toBe(4102)
+    expect(hcGrouped.rows[0]!.getValue('meanCol')).toBe(2051)
+    expect(hcGrouped.rows[0]!.getValue('uCountCol')).toBe(2)
+    expect(hcGrouped.rows[0]!.getValue('uListCol')).toEqual(['T-0', 'T-1'])
+    // Group G-99 has rows i=99 (v=100) and i=4199 (v=4200)
+    expect(hcGrouped.rows[99]!.getValue('sumCol')).toBe(4300)
+    expect(hcGrouped.rows[99]!.getValue('meanCol')).toBe(2150)
+    // Group G-100 has 1 row i=100 (v=101, T-0)
+    expect(hcGrouped.rows[100]!.getValue('sumCol')).toBe(101)
+    expect(hcGrouped.rows[100]!.getValue('uCountCol')).toBe(1)
+    expect(hcGrouped.rows[4099]!.getValue('sumCol')).toBe(4100)
+    expect(hcGrouped.rows[4099]!.getValue('uListCol')).toEqual(['T-0'])
+
+    // 3h) topCount > 64 partial-viewport non-sweep parity (80 top groups on 1200 rows)
+    interface WideTopRow {
+      topGrp: string
+      dept: string
+      v: number
+      t: string
+    }
+    const wideTop1200: Array<WideTopRow> = Array.from(
+      { length: 1200 },
+      (_, i) => ({
+        topGrp: `T-${i % 80}`,
+        dept: depts[Math.floor(i / 80) % 2]!,
+        v: (i % 13) + 1,
+        t: `k-${i % 5}`,
+      }),
+    )
+    const wideTopTable = constructTable({
+      features: sweepFeatures,
+      data: wideTop1200,
+      columns: [
+        { id: 'topGrp', accessorKey: 'topGrp' },
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'sumCol', accessorKey: 'v', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'v', aggregationFn: 'mean' },
+        { id: 'uCountCol', accessorKey: 't', aggregationFn: 'uniqueCount' },
+        { id: 'uListCol', accessorKey: 't', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['topGrp', 'dept'] },
+    })
+    const wideTopOracle = constructTable({
+      features: sweepFeatures,
+      data: wideTop1200,
+      columns: [
+        { id: 'topGrp', accessorFn: (r) => r.topGrp },
+        { id: 'dept', accessorFn: (r) => r.dept },
+        { id: 'sumCol', accessorFn: (r) => r.v, aggregationFn: 'sum' },
+        { id: 'meanCol', accessorFn: (r) => r.v, aggregationFn: 'mean' },
+        { id: 'uCountCol', accessorFn: (r) => r.t, aggregationFn: 'uniqueCount' },
+        { id: 'uListCol', accessorFn: (r) => r.t, aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['topGrp', 'dept'] },
+    })
+    const wtRows = wideTopTable.getGroupedRowModel().rows
+    const wtoRows = wideTopOracle.getGroupedRowModel().rows
+    expect(wtRows.length).toBe(80)
+    for (const idx of [0, 1, 2, 3, 4, 79]) {
+      for (const cid of aggIds) {
+        expect(wtRows[idx]!.getValue(cid)).toEqual(wtoRows[idx]!.getValue(cid))
+      }
+    }
+
+    // 3i) aggregationFn_median parity (Float64Array.prototype.sort())
+    interface MedianRow {
+      grp: string
+      v: unknown
+    }
+    const medianRows: Array<MedianRow> = [
+      // odd: [30, -10, 5, 100, 0] -> 5
+      ...[30, -10, 5, 100, 0].map((v) => ({ grp: 'odd', v })),
+      // even: [40, -20, 10, 2] -> 6
+      ...[40, -20, 10, 2].map((v) => ({ grp: 'even', v })),
+      // negatives: [-100, -5, -50, -1] -> -27.5
+      ...[-100, -5, -50, -1].map((v) => ({ grp: 'neg', v })),
+      // negZero odd: [-0, -0, -0] -> -0
+      ...[-0, -0, -0].map((v) => ({ grp: 'negZero', v })),
+      // zeroPair even: [-0, 0] -> +0
+      ...[-0, 0].map((v) => ({ grp: 'zeroPair', v })),
+      // nanIgnored: [NaN, 10, NaN, 30, 20] -> 20
+      ...[Number.NaN, 10, Number.NaN, 30, 20].map((v) => ({ grp: 'nan', v })),
+      // infMixed: [-Infinity, 1, 10, Infinity] -> 5.5
+      ...[-Infinity, 1, 10, Infinity].map((v) => ({ grp: 'infMid', v })),
+      // infHi: [Infinity, Infinity, 10] -> Infinity
+      ...[Infinity, Infinity, 10].map((v) => ({ grp: 'infHi', v })),
+      // infLo: [-Infinity, -Infinity, 10] -> -Infinity
+      ...[-Infinity, -Infinity, 10].map((v) => ({ grp: 'infLo', v })),
+      // infPair: [-Infinity, Infinity] -> NaN
+      ...[-Infinity, Infinity].map((v) => ({ grp: 'infPair', v })),
+      // nonNumericIgnored: ['10', null, undefined, true, 4, 8] -> 6
+      ...['10', null, undefined, true, 4, 8].map((v) => ({ grp: 'mixed', v })),
+      // allNonNumeric: ['abc', null, undefined, NaN] -> undefined
+      ...['abc', null, undefined, Number.NaN].map((v) => ({ grp: 'none', v })),
+    ]
+    const medianTable = constructTable({
+      features: sweepFeatures,
+      data: medianRows,
+      columns: [
+        { id: 'grp', accessorKey: 'grp' },
+        { id: 'v', accessorKey: 'v', aggregationFn: 'median' },
+      ],
+      initialState: { grouping: ['grp'] },
+    })
+    const medById = new Map(
+      medianTable.getGroupedRowModel().rows.map((r) => [r.id, r] as const),
+    )
+    expect(medById.get('grp:odd')!.getValue('v')).toBe(5)
+    expect(medById.get('grp:even')!.getValue('v')).toBe(6)
+    expect(medById.get('grp:neg')!.getValue('v')).toBe(-27.5)
+    expect(Object.is(medById.get('grp:negZero')!.getValue('v'), -0)).toBe(true)
+    expect(Object.is(medById.get('grp:zeroPair')!.getValue('v'), 0)).toBe(true)
+    expect(medById.get('grp:nan')!.getValue('v')).toBe(20)
+    expect(medById.get('grp:infMid')!.getValue('v')).toBe(5.5)
+    expect(medById.get('grp:infHi')!.getValue('v')).toBe(Infinity)
+    expect(medById.get('grp:infLo')!.getValue('v')).toBe(-Infinity)
+    expect(Number.isNaN(medById.get('grp:infPair')!.getValue('v'))).toBe(true)
+    expect(medById.get('grp:mixed')!.getValue('v')).toBe(6)
+    expect(medById.get('grp:none')!.getValue('v')).toBeUndefined()
+    // Empty rows -> undefined
+    expect(
+      medianTable.getColumn('v')!.getAggregationValue({ rows: [] }),
+    ).toBeUndefined()
+  })
 })

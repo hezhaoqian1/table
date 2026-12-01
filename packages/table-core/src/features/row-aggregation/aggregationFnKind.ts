@@ -1,7 +1,7 @@
 export const AGG_FN_KIND = /* @__PURE__ */ Symbol()
 
-// 0=linear scan built-ins (sum/min/max/extent/median), 1=mean, 2=uniqueCount, 3=O(1) (count/first/last), 4=unique
-export type BuiltInAggFnKind = 0 | 1 | 2 | 3 | 4
+// 0=other, 1=mean, 2=uniqueCount, 3=O(1) (count/first/last), 4=unique, 5=sum
+export type BuiltInAggFnKind = 0 | 1 | 2 | 3 | 4 | 5
 
 export interface BuiltInAggFnMeta {
   readonly kind: BuiltInAggFnKind
