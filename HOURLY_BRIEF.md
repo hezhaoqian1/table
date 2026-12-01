@@ -1,4 +1,50 @@
-# Milestone Brief — 30 kB Hard-Line Recovery (`33,494 → 29,992 B`, 5/5 PASS), Audit Fixes & Lazy Deepest-Group Sort (`2026-12-01 23:59 +08:00`)
+# Milestone Brief — 1M Grouped & Footer Inline-`columns` Aggregation Cache (`216.6×` Re-Render, `114.1×` Sort, `93.4×` Expand) & Step 2 Plan (`2026-12-02 04:05 +08:00`)
+
+> **Commit 6a (`c3860d6e`) + Commit 6b (`23242ed0`) 按主题双提交全部落盘（工作区 0 脏文件，红队 3 轮严审双双 `APPROVE`）**：
+> - **全量门禁全绿（`23242ed0`）**：全仓 **73/73 Vitest `1,634/1,634`**（含 Test 58 Sections 1–7，0 失败，0 `any`/`@ts-ignore`/`eslint-disable`）、`tsc --noEmit`、`declaration-emit`、`eslint --max-warnings=0`（0/0）、`publint --strict --pack npm`、`size-limit` **5/5 全过**：
+>   - `@tanstack/table-core (everything)`：**`29,987 B / 30,000 B`**（`PASS`，`13 B` 余量，未改 `size-limit` 配置）；
+>   - `constructTable (core features only)`：**`5,990 B / 6,000 B`**（`PASS`，`+0 B` 零触碰 `src/core/` 与 `src/utils.ts`）；
+>   - Tree-shaking：`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`217 B`**（全部 `<= 300 B` `PASS`）。
+> - **两笔独立单主题提交**：
+>   1. **`c3860d6e`（Commit 6a）** — `refactor(table-core): compact cold feature utils to reclaim Brotli bundle headroom`：18 个非 core 冷路径特征文件无损瘦身（`+610/-997`，净减 387 行，0 行为变化；红队审出并修复 `[MAJOR-A1]` `column_getCanGlobalFilter` 首位 `!!column.accessorFn` 短路、`[MAJOR-A2]` `touchend` 不读 `e.touches[0]`、`[MINOR-A3]` 缓存槽抛错安全）。
+>   2. **`23242ed0`（Commit 6b）** — `perf(table-core): preserve grouped and footer aggregation caches across inline-columns re-renders`：4 文件（`rowAggregationFeature.ts`、`rowAggregationFeature.utils.ts`、`createGroupedRowModel.ts`、Test 58 Sections 1–7）：统一表级 `getTableGroupAggSig(table) -> [grpGen, aggGen, footers]` 共享签名与双整型 `_agcv`/`_agp` 校验；红队 3 轮审出并闭环修复 `[BLOCKER-B1]` 分组列非 plain（`_valuesCache`/`_groupingValuesCache`/自定义 `row.getValue`/自定义 `table.getColumn` 重定向）失效、`[BLOCKER-B2]` 默认 `'auto'` 聚合在 `coreRow0` 非 plain 或被过滤时的失效、`[BLOCKER-B3]` 自定义 `table.getColumn` 避免 `nextAggVer` 无界自增与 `aggPartialCache` 死键泄漏、`[MAJOR-B4]` `evalChild` 入口 `isGroupedGetValue` 检查。
+
+### 正式 3 轮交替真 Chromium 1,000,000 行 `?mode=group1m` A/B（`05c19d66` vs `23242ed0`，全部 `8/8 parity = OK`）
+
+| 场景（1,000,000 行，3 轮交替中位数） | `05c19d66` Paint (Commit) | `23242ed0` Paint (Commit) | 提速倍数 | Post-GC 堆（MB） | DOM Parity |
+|---|---:|---:|---:|---:|---|
+| `c1_mount1M_ungrouped` | `529.5 ms` (`484.9`) | `466.2 ms` (`450.9`) | **`1.14×`** | `254.8 → 254.8` | `OK` |
+| `c2_enable3LvlGrouping`（冷启 3 级分组 + 7 聚合） | `994.7 ms` (`985.9`) | `921.9 ms` (`911.4`) | **`1.08×`** | `266.4 → 266.5` | `OK` |
+| **`c3_expandTop1Group`** | `578.9 ms` (`575.5`) | **`6.2 ms` (`2.7`)** | **`93.37×`** | `266.7 → 266.5` | `OK` |
+| **`c4_sortGroupedSalaryDesc`** | `753.1 ms` (`750.2`) | **`6.6 ms` (`3.6`)** | **`114.11×`**（较 `0c982aba` `2,196.7 ms` 为 **`333×`**） | `267.1 → 266.7` | `OK` |
+| **`c5_inlineColsReRender`** | `584.8 ms` (`583.7`) | **`2.7 ms` (`1.8`)** | **`216.59×`** | `267.4 → 266.7` | `OK` |
+| **`c6_expandDeepest1Sorted`** | `167.5 ms` (`164.3`) | **`19.9 ms` (`15.7`)** | **`8.42×`** | `267.9 → 267.2` | `OK` |
+| `c7_liveDataSwap1M`（冷换 1M 数据 + 分组排序 7 聚合） | `1,354.6 ms` (`1,352.5`) | `1,113.4 ms` (`1,111.0`) | **`1.22×`** | `366.5 → 366.5` | `OK` |
+| `c8_highCard200kGroups` | `690.9 ms` (`686.4`) | `662.4 ms` (`659.0`) | **`1.04×`** | `408.6 → 408.6` | `OK` |
+
+---
+
+### Step 2 施工计划（开工前明确范围与预期收益）：冷启 1M 3 级分组聚合线性扫（攻克 `c2` `921.9 ms` 与 `c7` `1,113.4 ms`）
+
+- **实测根因定位（`23242ed0` Node `profile-group1m.mjs` + 200 组对比探针）**：
+  - `G1_group3Lvl_build` 仅 **`132–191 ms`**（线性遍历 1M `sourceRows`，硬件预取 100% 命中）；
+  - `G2b` 7 列冷聚合占 **`885–1,175 ms`**（`salary: 64–96 ms`、`age: 61–101 ms`、`score: 67–101 ms`、`rating: 82–112 ms`、`createdAt: 111–161 ms`、`team (uniqueCount): 304–325 ms`、`cnt: 0.2 ms`）。
+  - 根因不是算法复杂度，而是**按 200 个最深分组跨步 `stride=200` 离散访问 1M 行导致的 L3 DRAM Cache Miss 风暴**（每列还要单独跑一遍 `checkPlainRows`）：同构探针实测 200 组离散扫单列 `salary` 需 `41.2 ms`（+ `checkPlain` `17.4 ms`）、冷 `Set.add(team)` 需 `501.9 ms`（热 `260 ms`）；改为**按线性 `sourceRows[0..N-1]` + `rowDgi[i]` (`Uint16Array`) 顺序单趟累积全部 `G` 个最深组**后，单列 `salary` 降至 **`16.9 ms`**（`3.5×`）、冷 `Set.add(team)` 降至 **`171.9 ms`**（`2.92×`，热 **`41.2 ms` `6.31×`**）、5 数值/日期列合计降至 **`~95–130 ms`**（`~4×`）。
+- **明确要动的文件清单（严守 0 触碰 `src/core/` 与 `src/utils.ts`，严守 `everything <= 30,000 B` & `constructTable <= 6,000 B`）**：
+  1. `packages/table-core/src/features/column-grouping/createGroupedRowModel.ts`：平表输入且 `sourceLen >= 1024`、最深组数 `G <= 4096` 时在现有 Trie 构建单趟内顺手记录 `rowDgi: Uint16Array(sourceLen)`（`2 MB`）及 `deepestGroupRows` 表级映射；若 `G > 4096`（如 `c8_highCard200kGroups` 的 200k 组）立即放弃并释放，`+0 MB` 堆、`+0 ms` 开销。
+  2. `packages/table-core/src/features/row-aggregation/rowAggregationFeature.utils.ts`：新增按需单列线性聚合快路径 `sweepGroupedColumn`（仅在 `maxDepth === 0`、`startPlain`、内置纯 `sum`/`mean`/`min`/`max`/`extent`/`unique`/`uniqueCount`、且当前请求子树占比显著或顶层组数 `<= 64` 时触发，**绝不推测计算未请求的列**，也不拖慢大组数局部视口表）：单趟线性遍历 `sourceRows` 同时完成行级 plain 校验（遇非 plain 行立即安全回退原路径）与全部 `G` 个最深组的聚合累积，一次性写入各最深组的 `_aggregationValuesCache` / `aggPartialCache`，后续所有父组与兄弟组直接 `O(G)` merge 命中。
+  3. **体积平衡预留（1–2 个非 core 冷特征文件，仅在超 `30,000 B` 时动用）**：优先在 `rowAggregationFeature.utils.ts` / `createGroupedRowModel.ts` 内部收拢；若仍超出 `~150–250 B`，仅在 `columnSizingFeature.utils.ts` / `columnGroupingFeature.utils.ts` 等非 core 冷特征文件做纯无损压缩补回，**绝不动 `src/core/`、`src/utils.ts` 或 `size-limit` 配置**。
+  4. `packages/table-core/tests/lab/redteam-audit-regressions.test.ts`：新增 **Test 59**（完整覆盖 7 种内置聚合与原路径逐值等价、`NaN`/`Date`/混合类型/空值边界、中途出现 `_valuesCache` 或自定义 `row.getValue` 时的精确回退、自定义 `table.getColumn` 隔离、`maxDepth > 0` 排除、大顶层组数局部视口不误触发、`> 4096` 高基数分组零保留）。
+- **预期实测收益**：
+  - Node `G2b` 7 列冷聚合：**`885–1,175 ms → ~260–340 ms`**（**`~3×`**）；
+  - 真 Chromium `c2_enable3LvlGrouping`：**`921.9 ms → ~400–480 ms`**（**`~1.9×–2.3×`**，单次交互直降 `~450–520 ms`）；
+  - 真 Chromium `c7_liveDataSwap1M`：**`1,113.4 ms → ~600–700 ms`**（**`~1.6×–1.85×`**，直降 `~420–500 ms`）；
+  - `c3`/`c4`/`c5`/`c6` 保持 `2.7–19.9 ms` 零回退，`c8_highCard200kGroups` 零额外耗时与堆增长；
+  - 体积硬线：`everything <= 30,000 B`、`constructTable = 5,990 B / 6,000 B`（`+0 B`）、tree-shaking `<= 300 B`。
+
+---
+
+## Previous Milestone — 30 kB Hard-Line Recovery (`33,494 → 29,992 B`, 5/5 PASS), Audit Fixes & Lazy Deepest-Group Sort (`2026-12-01 23:59 +08:00`)
 
 > **全部 25 文件按 6 个单主题拆提落地完毕（`b7d63b45`..`05c19d66`，工作区 0 脏文件，红队全员 `APPROVE`）**：
 > - **打包硬线全绿（`05c19d66`，全仓 73/73 Vitest `1,633/1,633`、`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` 5/5 全过）**：
