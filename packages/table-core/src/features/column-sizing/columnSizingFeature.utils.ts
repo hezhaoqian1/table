@@ -1,21 +1,171 @@
 import { getPinnedVisibleLeafColumns } from '../../core/featureStubs'
-import {
-  callMemoOrStaticFn,
-  cloneState,
-  hasOwn,
-  makeObjectMap,
-} from '../../utils'
+import { cloneState, hasOwn, makeObjectMap } from '../../utils'
 import type { ColumnPinningPosition } from '../column-pinning/columnPinningFeature.types'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
 import type { Header } from '../../types/Header'
-import type { Column, Column_Internal } from '../../types/Column'
+import type { Column_Internal } from '../../types/Column'
 import type {
   ColumnOffsets,
   ColumnOffsetsByPosition,
   ColumnSizingState,
 } from './columnSizingFeature.types'
+
+type ColList<TFeatures extends TableFeatures, TData extends RowData> = Array<
+  Column_Internal<TFeatures, TData, unknown>
+>
+
+type RegionData<TFeatures extends TableFeatures, TData extends RowData> = [
+  ColList<TFeatures, TData>,
+  Array<number>,
+  ColumnOffsets,
+  number,
+]
+
+type SizingLayout<TFeatures extends TableFeatures, TData extends RowData> = [
+  unknown,
+  unknown,
+  unknown,
+  unknown,
+  unknown,
+  unknown,
+  unknown,
+  ColumnSizingState | undefined,
+  RegionData<TFeatures, TData>,
+  RegionData<TFeatures, TData>,
+  RegionData<TFeatures, TData>,
+  RegionData<TFeatures, TData>,
+  ColumnOffsetsByPosition,
+]
+
+const headerGroupStarts = new WeakMap<
+  object,
+  [ColumnSizingState | undefined, unknown, Array<number>]
+>()
+
+function getStateSource<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>) {
+  const o = table.options
+  return !o.atoms && !o.state ? table.baseAtoms : table.atoms
+}
+
+function getSizing<TFeatures extends TableFeatures, TData extends RowData>(
+  table: Table_Internal<TFeatures, TData>,
+): ColumnSizingState | undefined {
+  return getStateSource(table).columnSizing?.get()
+}
+
+function resolveColSize<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData,
+>(
+  column: Column_Internal<TFeatures, TData, TValue>,
+  sizing: ColumnSizingState | undefined,
+): number {
+  const columnSize =
+    sizing && hasOwn(sizing, column.id) ? sizing[column.id] : undefined
+  const def = column.columnDef
+  return Math.min(
+    Math.max(def.minSize ?? 20, columnSize ?? def.size ?? 150),
+    def.maxSize ?? Number.MAX_SAFE_INTEGER,
+  )
+}
+
+function resolveHeaderSize<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData,
+>(
+  header: Header<TFeatures, TData, TValue>,
+  sizing: ColumnSizingState | undefined,
+): number {
+  const sub = header.subHeaders
+  if (!sub.length) return resolveColSize(header.column, sizing)
+  let sum = 0
+  for (let i = 0; i < sub.length; i++) sum += resolveHeaderSize(sub[i]!, sizing)
+  return sum
+}
+
+function buildRegion<TFeatures extends TableFeatures, TData extends RowData>(
+  table: Table_Internal<TFeatures, TData>,
+  pos: ColumnPinningPosition | 'center' | undefined,
+  sizing: ColumnSizingState | undefined,
+  prev?: RegionData<TFeatures, TData>,
+): RegionData<TFeatures, TData> {
+  const cols = prev
+    ? prev[0]
+    : (getPinnedVisibleLeafColumns(table, pos) as ColList<TFeatures, TData>)
+  const len = cols.length
+  if (prev) {
+    let i = 0
+    while (i < len && resolveColSize(cols[i]!, sizing) === prev[1][i]) i++
+    if (i === len) return prev
+  }
+  const starts = makeObjectMap<number>()
+  const afters = makeObjectMap<number>()
+  const sizes = new Array<number>(len)
+  let start = 0
+  for (let i = 0; i < len; i++) {
+    const col = cols[i]!
+    const size = resolveColSize(col, sizing)
+    sizes[i] = size
+    starts[col.id] = start
+    start += size
+  }
+  let after = 0
+  for (let i = len - 1; i >= 0; i--) {
+    afters[cols[i]!.id] = after
+    after += sizes[i]!
+  }
+  return [cols, sizes, { starts, afters }, start]
+}
+
+function getSizingLayout<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table_Internal<TFeatures, TData>): SizingLayout<TFeatures, TData> {
+  const o = table.options
+  const s = getStateSource(table)
+  const z = s.columnSizing?.get()
+  const d0 = o.columns
+  const d1 = o.defaultColumn
+  const d2 = s.columnOrder?.get()
+  const d3 = s.columnPinning?.get()
+  const d4 = s.columnVisibility?.get()
+  const d5 = s.grouping?.get()
+  const d6 = o.groupedColumnMode
+
+  const t = table as unknown as { _sz?: SizingLayout<TFeatures, TData> }
+  const p = t._sz
+  const same =
+    p &&
+    p[0] === d0 &&
+    p[1] === d1 &&
+    p[2] === d2 &&
+    p[3] === d3 &&
+    p[4] === d4 &&
+    p[5] === d5 &&
+    p[6] === d6
+  if (same && p[7] === z) return p
+
+  const st = buildRegion(table, 'start', z, same ? p[10] : undefined)
+  const en = buildRegion(table, 'end', z, same ? p[11] : undefined)
+  const all = buildRegion(table, undefined, z, same ? p[8] : undefined)
+  const ct =
+    st[0].length || en[0].length
+      ? buildRegion(table, 'center', z, same ? p[9] : undefined)
+      : all
+  const off =
+    same && all === p[8] && ct === p[9] && st === p[10] && en === p[11]
+      ? p[12]
+      : { all: all[2], center: ct[2], start: st[2], end: en[2] }
+
+  return (t._sz = [d0, d1, d2, d3, d4, d5, d6, z, all, ct, st, en, off])
+}
 
 /**
  * Creates the default committed column sizing state.
@@ -68,45 +218,7 @@ export function column_getSize<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): number {
-  const columnSizing = column.table.atoms.columnSizing?.get()
-  const columnSize =
-    columnSizing && hasOwn(columnSizing, column.id)
-      ? columnSizing[column.id]
-      : undefined
-
-  return Math.min(
-    Math.max(
-      column.columnDef.minSize ?? 20,
-      columnSize ?? column.columnDef.size ?? 150,
-    ),
-    column.columnDef.maxSize ?? Number.MAX_SAFE_INTEGER,
-  )
-}
-
-function buildColumnOffsets<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(columns: Array<Column_Internal<TFeatures, TData, unknown>>): ColumnOffsets {
-  const starts = makeObjectMap<number>()
-  const afters = makeObjectMap<number>()
-  const sizes = new Array<number>(columns.length)
-
-  let start = 0
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i]!
-    const size = column_getSize(column)
-    sizes[i] = size
-    starts[column.id] = start
-    start += size
-  }
-
-  let after = 0
-  for (let i = columns.length - 1; i >= 0; i--) {
-    afters[columns[i]!.id] = after
-    after += sizes[i]!
-  }
-
-  return { starts, afters }
+  return resolveColSize(column, getSizing(column.table))
 }
 
 /**
@@ -126,30 +238,7 @@ export function table_getColumnOffsets<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): ColumnOffsetsByPosition {
-  const all = buildColumnOffsets(
-    getPinnedVisibleLeafColumns(table) as Array<
-      Column_Internal<TFeatures, TData, unknown>
-    >,
-  )
-  const startCols = getPinnedVisibleLeafColumns(table, 'start') as Array<
-    Column_Internal<TFeatures, TData, unknown>
-  >
-  const endCols = getPinnedVisibleLeafColumns(table, 'end') as Array<
-    Column_Internal<TFeatures, TData, unknown>
-  >
-  const hasPinned = startCols.length > 0 || endCols.length > 0
-  return {
-    all,
-    center: hasPinned
-      ? buildColumnOffsets(
-          getPinnedVisibleLeafColumns(table, 'center') as Array<
-            Column_Internal<TFeatures, TData, unknown>
-          >,
-        )
-      : all,
-    start: buildColumnOffsets(startCols),
-    end: buildColumnOffsets(endCols),
-  }
+  return getSizingLayout(table)[12]
 }
 
 function getColumnOffset<
@@ -161,12 +250,7 @@ function getColumnOffset<
   position: ColumnPinningPosition | 'center' | undefined,
   side: 'starts' | 'afters',
 ): number {
-  const offsets = callMemoOrStaticFn(
-    column.table,
-    'getColumnOffsets',
-    table_getColumnOffsets,
-  )
-  return offsets[position || 'all'][side][column.id] ?? 0
+  return getSizingLayout(column.table)[12][position || 'all'][side][column.id] ?? 0
 }
 
 export function column_getStart<
@@ -241,15 +325,7 @@ export function header_getSize<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(header: Header<TFeatures, TData, TValue>): number {
-  if (!header.subHeaders.length) {
-    return column_getSize(header.column)
-  }
-
-  let sum = 0
-  for (let i = 0; i < header.subHeaders.length; i++) {
-    sum += header_getSize(header.subHeaders[i]!)
-  }
-  return sum
+  return resolveHeaderSize(header, getSizing(header.column.table))
 }
 
 /**
@@ -268,17 +344,31 @@ export function header_getStart<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(header: Header<TFeatures, TData, TValue>): number {
-  if (header.index > 0) {
-    const prevSiblingHeader = header.headerGroup?.headers[header.index - 1]
-    if (prevSiblingHeader) {
-      return (
-        callMemoOrStaticFn(prevSiblingHeader, 'getStart', header_getStart) +
-        header_getSize(prevSiblingHeader)
-      )
-    }
+  const idx = header.index
+  const hg = header.headerGroup
+  if (idx <= 0 || !hg) return 0
+  const headers = hg.headers
+  const len = headers.length
+  const table = header.column.table
+  const sizing = getSizing(table)
+  const defCol = table.options.defaultColumn
+  const entry = headerGroupStarts.get(hg)
+  if (
+    entry &&
+    entry[0] === sizing &&
+    entry[1] === defCol &&
+    entry[2].length === len
+  ) {
+    return entry[2][idx] ?? 0
   }
-
-  return 0
+  const starts = new Array<number>(len)
+  let acc = 0
+  for (let i = 0; i < len; i++) {
+    starts[i] = acc
+    acc += resolveHeaderSize(headers[i]!, sizing)
+  }
+  headerGroupStarts.set(hg, [sizing, defCol, starts])
+  return starts[idx] ?? 0
 }
 
 // Table APIs
@@ -333,18 +423,6 @@ export function table_resetColumnSizing<
   )
 }
 
-function sumColumnSizes<TFeatures extends TableFeatures, TData extends RowData>(
-  columns: Array<Column<TFeatures, TData, unknown>>,
-): number {
-  let sum = 0
-  for (let i = 0; i < columns.length; i++) {
-    sum += column_getSize(
-      columns[i] as Column_Internal<TFeatures, TData, unknown>,
-    )
-  }
-  return sum
-}
-
 /**
  * Sums the rendered size of the full table header row.
  *
@@ -359,11 +437,7 @@ export function table_getTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return (
-    table.getHeaderGroups()[0]?.headers.reduce((sum, header) => {
-      return sum + header_getSize(header)
-    }, 0) ?? 0
-  )
+  return getSizingLayout(table)[8][3]
 }
 
 /**
@@ -381,7 +455,7 @@ export function table_getStartTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return sumColumnSizes(getPinnedVisibleLeafColumns(table, 'start'))
+  return getSizingLayout(table)[10][3]
 }
 
 /**
@@ -398,7 +472,7 @@ export function table_getCenterTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return sumColumnSizes(getPinnedVisibleLeafColumns(table, 'center'))
+  return getSizingLayout(table)[9][3]
 }
 
 /**
@@ -415,5 +489,5 @@ export function table_getEndTotalSize<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  return sumColumnSizes(getPinnedVisibleLeafColumns(table, 'end'))
+  return getSizingLayout(table)[11][3]
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createAtom } from '@tanstack/store'
 import {
   aggregationFns,
   columnFacetingFeature,
@@ -4759,5 +4760,184 @@ describe('red-team audit regressions', () => {
     expect(treeGrpTable.getExpandedDepth()).toBe(3)
     expect(isLazyProtoProp(deepestA, 'subRows')).toBe(true)
     expect(hasLazyOwnGetter(treeGrpModel, 'rowsById')).toBe(true)
+  })
+
+  it('52. 100-column resize drag preserves unchanged pinned regions, clamps cleanly, caches stable handlers, and skips vertical-jitter flushes', () => {
+    const resizeFeatures = testFeatures({
+      columnPinningFeature,
+      columnResizingFeature,
+      columnSizingFeature,
+      columnVisibilityFeature,
+    })
+    type WideRow = Record<string, number>
+    const wideCols: Array<ColumnDef<typeof resizeFeatures, WideRow, any>> = []
+    for (let g = 0; g < 10; g++) {
+      const sub: Array<ColumnDef<typeof resizeFeatures, WideRow, any>> = []
+      for (let c = 0; c < 10; c++) {
+        const idx = g * 10 + c
+        sub.push({
+          id: `col_${idx}`,
+          accessorKey: `c${idx}`,
+          size: 100,
+          maxSize: 300,
+        })
+      }
+      wideCols.push({ id: `grp_${g}`, header: `G${g}`, columns: sub })
+    }
+    const wideRow: WideRow = {}
+    for (let i = 0; i < 100; i++) wideRow[`c${i}`] = i
+
+    const table = constructTable({
+      features: resizeFeatures,
+      data: [wideRow],
+      columns: wideCols,
+      defaultColumn: { minSize: 50 },
+      columnResizeMode: 'onChange',
+      initialState: {
+        columnPinning: {
+          start: ['col_0', 'col_1'],
+          end: ['col_98', 'col_99'],
+        },
+      },
+    })
+
+    // 52a: Pinned regions stay referentially stable when a center column resizes; prior snapshot stays immutable
+    const beforeOff = table.getColumnOffsets()
+    expect(table.getTotalSize()).toBe(10_000)
+    expect(table.getStartTotalSize()).toBe(200)
+    expect(table.getCenterTotalSize()).toBe(9_600)
+    expect(table.getEndTotalSize()).toBe(200)
+    expect(table.getColumn('col_51')!.getStart()).toBe(5_100)
+    expect(table.getColumn('col_50')!.getAfter('center')).toBe(4_700)
+
+    table.setColumnSizing({ col_50: 140 })
+    const afterOff = table.getColumnOffsets()
+    expect(afterOff.start).toBe(beforeOff.start)
+    expect(afterOff.end).toBe(beforeOff.end)
+    expect(afterOff.all).not.toBe(beforeOff.all)
+    expect(afterOff.center).not.toBe(beforeOff.center)
+    // Retained prior snapshot was NOT mutated
+    expect(beforeOff.all.starts['col_51']).toBe(5_100)
+    expect(afterOff.all.starts['col_51']).toBe(5_140)
+    expect(table.getTotalSize()).toBe(10_040)
+    expect(table.getCenterTotalSize()).toBe(9_640)
+    expect(table.getStartTotalSize()).toBe(200)
+    expect(table.getEndTotalSize()).toBe(200)
+
+    // 52b: Clamped size changes (below minSize 50) keep offsets referentially stable
+    table.setColumnSizing({ col_50: 40 })
+    const clamped1 = table.getColumnOffsets()
+    expect(table.getColumn('col_50')!.getSize()).toBe(50)
+    expect(table.getTotalSize()).toBe(9_950)
+    table.setColumnSizing({ col_50: 25 })
+    const clamped2 = table.getColumnOffsets()
+    expect(clamped2).toBe(clamped1)
+    expect(table.getColumn('col_50')!.getSize()).toBe(50)
+
+    // 52c: header.getStart() across multi-level grouped + pinned headers stays exact after resize and defaultColumn update
+    const hgs = table.getHeaderGroups()
+    expect(hgs[0]!.headers[5]!.getSize()).toBe(950) // grp_5 contains col_50 (50) + 9*100
+    expect(hgs[0]!.headers[6]!.getStart()).toBe(5_950)
+    expect(hgs[1]!.headers[51]!.getStart()).toBe(5_050)
+    table.setOptions((prev) => ({ ...prev, defaultColumn: { minSize: 80 } }))
+    const hgsAfter = table.getHeaderGroups()
+    expect(table.getColumn('col_50')!.getSize()).toBe(80)
+    expect(hgsAfter[0]!.headers[5]!.getSize()).toBe(980)
+    expect(hgsAfter[0]!.headers[6]!.getStart()).toBe(5_980)
+    expect(hgsAfter[1]!.headers[51]!.getStart()).toBe(5_080)
+    expect(table.getTotalSize()).toBe(9_980)
+
+    // 52d: Cached stable header.getResizeHandler() honors dynamic enableColumnResizing toggle
+    const leafHdr = hgsAfter[1]!.headers[50]!
+    const h1 = leafHdr.getResizeHandler()
+    const h2 = leafHdr.getResizeHandler()
+    expect(h1).toBe(h2)
+    table.setOptions((prev) => ({ ...prev, enableColumnResizing: false }))
+    h1({ type: 'mousedown', clientX: 100 })
+    expect(table.atoms.columnResizing.get().isResizingColumn).toBe(false)
+    table.setOptions((prev) => ({ ...prev, enableColumnResizing: true }))
+
+    // 52e: Vertical mouse jitter (unchanged clientX) produces 0 extra store flushes; mouseup still commits
+    const listeners = new Map<string, EventListener>()
+    const fakeDoc = {
+      addEventListener: (type: string, fn: EventListener) =>
+        listeners.set(type, fn),
+      removeEventListener: (type: string) => listeners.delete(type),
+    } as unknown as Document
+    const origRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = undefined as unknown as typeof requestAnimationFrame
+    try {
+      let flushes = 0
+      const sub = table.store.subscribe(() => {
+        flushes++
+      })
+      const startDrag = leafHdr.getResizeHandler(fakeDoc)
+      startDrag({ type: 'mousedown', clientX: 500 })
+      expect(flushes).toBe(1)
+
+      // 10 vertical-jitter moves at clientX=500 -> 0 extra flushes
+      for (let i = 0; i < 10; i++) {
+        listeners.get('mousemove')!({ clientX: 500, clientY: 10 + i } as unknown as Event)
+      }
+      expect(flushes).toBe(1)
+
+      // 1 horizontal move to 520 -> 1 flush, then 10 vertical-jitter moves at 520 -> 0 extra flushes
+      listeners.get('mousemove')!({ clientX: 520, clientY: 20 } as unknown as Event)
+      expect(flushes).toBe(2)
+      for (let i = 0; i < 10; i++) {
+        listeners.get('mousemove')!({ clientX: 520, clientY: 30 + i } as unknown as Event)
+      }
+      expect(flushes).toBe(2)
+
+      // Drag far left so raw size hits 0 twice -> second move reuses columnSizing map reference
+      listeners.get('mousemove')!({ clientX: 100 } as unknown as Event)
+      const zeroMap1 = table.atoms.columnSizing.get()
+      expect(zeroMap1['col_50']).toBe(0)
+      listeners.get('mousemove')!({ clientX: 80 } as unknown as Event)
+      const zeroMap2 = table.atoms.columnSizing.get()
+      expect(zeroMap2).toBe(zeroMap1)
+
+      listeners.get('mouseup')!({ clientX: 530 } as unknown as Event)
+      expect(table.atoms.columnResizing.get().isResizingColumn).toBe(false)
+      expect(table.atoms.columnSizing.get()['col_50']).toBe(110)
+      sub.unsubscribe()
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+    }
+
+    // 52f: Controlled state.columnSizing & external atoms.columnSizing parity
+    const ctrlTable = constructTable({
+      features: resizeFeatures,
+      data: [{ a: 1, b: 2 }],
+      columns: [
+        { id: 'a', accessorKey: 'a', size: 100 },
+        { id: 'b', accessorKey: 'b', size: 100 },
+      ],
+      state: { columnSizing: { a: 180 } },
+    })
+    expect(ctrlTable.getColumn('b')!.getStart()).toBe(180)
+    expect(ctrlTable.getTotalSize()).toBe(280)
+    ctrlTable.setOptions((prev) => ({
+      ...prev,
+      state: { columnSizing: { a: 260 } },
+    }))
+    expect(ctrlTable.getColumn('b')!.getStart()).toBe(260)
+    expect(ctrlTable.getTotalSize()).toBe(360)
+
+    const extSizing = createAtom<Record<string, number>>({ a: 140 })
+    const extTable = constructTable({
+      features: resizeFeatures,
+      data: [{ a: 1, b: 2 }],
+      columns: [
+        { id: 'a', accessorKey: 'a', size: 100 },
+        { id: 'b', accessorKey: 'b', size: 100 },
+      ],
+      atoms: { columnSizing: extSizing },
+    })
+    expect(extTable.getColumn('b')!.getStart()).toBe(140)
+    expect(extTable.getTotalSize()).toBe(240)
+    extSizing.set({ a: 220 })
+    expect(extTable.getColumn('b')!.getStart()).toBe(220)
+    expect(extTable.getTotalSize()).toBe(320)
   })
 })

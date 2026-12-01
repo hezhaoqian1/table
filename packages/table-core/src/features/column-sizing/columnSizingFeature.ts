@@ -20,25 +20,7 @@ import {
   table_resetColumnSizing,
   table_setColumnSizing,
 } from './columnSizingFeature.utils'
-import type { TableFeature, TableFeatures } from '../../types/TableFeatures'
-import type { Table_Internal } from '../../types/Table'
-import type { RowData } from '../../types/type-utils'
-
-function getLayoutMemoDeps<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(table: Table_Internal<TFeatures, TData>) {
-  return [
-    table.options.columns,
-    table.options.defaultColumn,
-    table.atoms.columnSizing?.get(),
-    table.atoms.columnOrder?.get(),
-    table.atoms.columnPinning?.get(),
-    table.atoms.columnVisibility?.get(),
-    table.atoms.grouping?.get(),
-    table.options.groupedColumnMode,
-  ]
-}
+import type { TableFeature } from '../../types/TableFeatures'
 
 /**
  * Feature that adds column sizing state, defaults, and size measurement APIs.
@@ -74,22 +56,14 @@ export const columnSizingFeature: TableFeature = {
   assignHeaderPrototype: (prototype, table) => {
     assignPrototypeAPIs('columnSizingFeature', prototype, table, {
       header_getSize: { fn: header_getSize },
-      header_getStart: {
-        fn: (header) => header_getStart(header),
-        memoDeps: () => getLayoutMemoDeps(table),
-      },
+      header_getStart: { fn: header_getStart },
     })
   },
 
   constructTableAPIs: (table) => {
-    const totalSizeDeps = () => [
-      table.atoms.columnSizing?.get(),
-      table.getHeaderGroups(),
-    ]
     assignTableAPIs('columnSizingFeature', table, {
       table_getColumnOffsets: {
         fn: () => table_getColumnOffsets(table),
-        memoDeps: () => getLayoutMemoDeps(table),
       },
       table_setColumnSizing: {
         fn: (updater) => table_setColumnSizing(table, updater),
@@ -99,19 +73,15 @@ export const columnSizingFeature: TableFeature = {
       },
       table_getTotalSize: {
         fn: () => table_getTotalSize(table),
-        memoDeps: totalSizeDeps,
       },
       table_getStartTotalSize: {
         fn: () => table_getStartTotalSize(table),
-        memoDeps: totalSizeDeps,
       },
       table_getCenterTotalSize: {
         fn: () => table_getCenterTotalSize(table),
-        memoDeps: totalSizeDeps,
       },
       table_getEndTotalSize: {
         fn: () => table_getEndTotalSize(table),
-        memoDeps: totalSizeDeps,
       },
     })
   },

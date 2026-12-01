@@ -3,7 +3,7 @@ import {
   header_getSize,
   table_setColumnSizing,
 } from '../column-sizing/columnSizingFeature.utils'
-import { cloneState, makeObjectMap } from '../../utils'
+import { cloneState, hasOwn, makeObjectMap } from '../../utils'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -77,26 +77,36 @@ export function column_getIsResizing<
 }
 
 function applyColumnSizing(
-  target: ColumnSizingState,
+  old: ColumnSizingState,
   columnSizingStart: ReadonlyArray<[string, number]>,
   deltaOffset: number,
   deltaPercentage: number,
 ): ColumnSizingState {
-  for (let i = 0; i < columnSizingStart.length; i++) {
+  const len = columnSizingStart.length
+  let target: ColumnSizingState | undefined
+  for (let i = 0; i < len; i++) {
     const entry = columnSizingStart[i]!
+    const id = entry[0]
     const headerSize = entry[1]
-    target[entry[0]] =
+    const nextSize =
       Math.round(
         Math.max(
           headerSize > 0
             ? headerSize + headerSize * deltaPercentage
-            : deltaOffset / columnSizingStart.length,
+            : deltaOffset / len,
           0,
         ) * 100,
       ) / 100
+    if (!target) {
+      if (hasOwn(old, id) && old[id] === nextSize) continue
+      target = Object.assign(makeObjectMap<number>(), old)
+    }
+    target[id] = nextSize
   }
-  return target
+  return target ?? old
 }
+
+const resizeHandlers = new WeakMap<object, (event: unknown) => void>()
 
 /**
  * Creates the pointer/touch start handler for resizing a header.
@@ -115,12 +125,15 @@ export function header_getResizeHandler<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(header: Header<TFeatures, TData, TValue>, _contextDocument?: Document) {
-  const table = header.table
-  const column = table.getColumn(header.column.id)!
-  const canResize = column_getCanResize(column)
+  if (!_contextDocument) {
+    const cached = resizeHandlers.get(header)
+    if (cached) return cached
+  }
 
-  return (event: unknown) => {
-    if (!canResize) {
+  const handler = (event: unknown) => {
+    const table = header.table
+    const column = table.getColumn(header.column.id)!
+    if (!column_getCanResize(column)) {
       return
     }
 
@@ -196,12 +209,7 @@ export function header_getResizeHandler<
               const baseSize = activeStart?.startSize ?? startSize
               dPct = Math.max(baseSize > 0 ? dOff / baseSize : 0, -0.999999)
             }
-            return applyColumnSizing(
-              Object.assign(makeObjectMap<number>(), old),
-              start,
-              dOff,
-              dPct,
-            )
+            return applyColumnSizing(old, start, dOff, dPct)
           })
         }
       })
@@ -214,26 +222,32 @@ export function header_getResizeHandler<
     let moveRafId: number | null = null
     let hasPendingMove = false
     let latestMoveX: number | undefined
+    let lastAppliedX = clientX
 
     const flushMove = () => {
-      if (hasPendingMove) {
+      const x = latestMoveX
+      if (hasPendingMove && x !== lastAppliedX) {
         hasPendingMove = false
-        updateOffset(false, latestMoveX)
+        lastAppliedX = x!
+        updateOffset(false, x)
         moveRafId = requestAnimationFrame(flushMove)
       } else {
+        hasPendingMove = false
         moveRafId = null
       }
     }
 
     const onMove = (clientXPos?: number) => {
+      if (typeof clientXPos !== 'number') return
       latestMoveX = clientXPos
       if (moveRafId !== null) {
         hasPendingMove = true
-        return
-      }
-      updateOffset(false, clientXPos)
-      if (typeof requestAnimationFrame === 'function') {
-        moveRafId = requestAnimationFrame(flushMove)
+      } else if (clientXPos !== lastAppliedX) {
+        lastAppliedX = clientXPos
+        updateOffset(false, clientXPos)
+        if (typeof requestAnimationFrame === 'function') {
+          moveRafId = requestAnimationFrame(flushMove)
+        }
       }
     }
 
@@ -304,6 +318,11 @@ export function header_getResizeHandler<
       isResizingColumn: column.id,
     }))
   }
+
+  if (!_contextDocument) {
+    resizeHandlers.set(header, handler)
+  }
+  return handler
 }
 
 /**
