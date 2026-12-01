@@ -1,5 +1,6 @@
 import {
   copyInstancePropertiesWithoutMemos,
+  flattenBy,
   makeObjectMap,
 } from '../../utils'
 import { autoResetPageIndex } from '../../core/featureStubs'
@@ -7,10 +8,13 @@ import {
   checkPlainRows,
   createRevisionedRowModelMemo,
   defineLazyProp,
+  getGroupedRowRawRows,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
+  isGroupedGetValue,
   readRowPlainOrCachedValue,
+  setGroupedRowRawRows,
 } from '../../core/internalCache'
 import { SORT_FN_KIND } from './sortFnKind'
 import { column_getCanSort, column_getSortFn } from './rowSortingFeature.utils'
@@ -78,7 +82,13 @@ function tryFastFlatSort<
 ): Array<Row<TFeatures, TData>> | undefined {
   const sortCount = resolvedSorting.length
   const row0 = rows[0]!
-  if (row0.subRows.length) return undefined
+  if (
+    isGroupedGetValue(row0.getValue) ||
+    getGroupedRowRawRows(row0) ||
+    row0.subRows.length
+  ) {
+    return undefined
+  }
 
   const plainIds: Array<string> = []
   const orig0 = row0.original as Record<string, unknown> | null | undefined
@@ -319,7 +329,12 @@ export function createSortedRowModel<
         return deps
       },
       (deps) => deps[1] as RowModel<TFeatures, TData>,
-      (deps) => [deps[0], deps[2]],
+      (deps) => {
+        const pre = deps[1] as RowModel<TFeatures, TData>
+        return pre.rows.length && isGroupedGetValue(pre.rows[0]!.getValue)
+          ? [deps[0], deps.length, ...deps.slice(2)]
+          : [deps[0], deps[2]]
+      },
       () => _createSortedRowModel(table),
       () => autoResetPageIndex(table),
     )
@@ -397,7 +412,7 @@ function _createSortedRowModel<
     return preSortedRowModel
   }
 
-  const columnsVersion = getTableColumnsVersion(table)
+  let columnsVersion = getTableColumnsVersion(table)
   const protoGetValue = getRowProtoGetValue(table)
   const sortCount = resolvedSorting.length
   const col0 = resolvedSorting[0]!
@@ -405,45 +420,117 @@ function _createSortedRowModel<
 
   const sortedFlatRows: Array<Row<TFeatures, TData>> = []
   let clonedOverrides: Record<string, Row<TFeatures, TData>> | undefined
+  let hasLazy = false
+  let lazyProtos: WeakMap<object, object> | undefined
+  let lazySrc: WeakMap<object, Row<TFeatures, TData>> | undefined
+
+  const clearLazy = (self: object) => {
+    setGroupedRowRawRows(self, undefined)
+    lazySrc?.delete(self)
+  }
+
+  const cloneRow = (
+    row: Row<TFeatures, TData>,
+    proto = Object.getPrototypeOf(row) as object,
+  ) => {
+    const cloned = Object.create(proto) as Row<TFeatures, TData>
+    copyInstancePropertiesWithoutMemos(cloned, row)
+    return cloned
+  }
+
+  const cloneDeferred = (
+    row: Row<TFeatures, TData>,
+    raw: ReadonlyArray<unknown>,
+  ): Row<TFeatures, TData> => {
+    const base = Object.getPrototypeOf(row) as object
+    const protos = (lazyProtos ??= new WeakMap())
+    let proto = protos.get(base)
+    if (!proto) {
+      proto = Object.create(base) as object
+      defineLazyProp<Array<Row<TFeatures, TData>>, Row<TFeatures, TData>>(
+        proto,
+        'subRows',
+        (self) => {
+          const src = lazySrc?.get(self)
+          if (!src) {
+            clearLazy(self)
+            return []
+          }
+          columnsVersion = getTableColumnsVersion(table)
+          const [sortedSub] = sortLevel(src.subRows, false, false)
+          clearLazy(self)
+          return sortedSub
+        },
+        clearLazy,
+      )
+      protos.set(base, proto)
+    }
+    const cloned = cloneRow(row, proto)
+    ;(lazySrc ??= new WeakMap()).set(cloned, row)
+    setGroupedRowRawRows(cloned, raw)
+    return cloned
+  }
 
   const finalizeSortedLevel = (
     rows: Array<Row<TFeatures, TData>>,
     sortedData: Array<Row<TFeatures, TData>>,
     isRoot: boolean,
     hasSubRows: boolean,
-  ): [Array<Row<TFeatures, TData>>, boolean, boolean?] => {
+    collectFlat: boolean,
+  ): [Array<Row<TFeatures, TData>>, boolean, 0 | 1 | 2] => {
     if (isRoot && !hasSubRows) {
-      return [sortedData, false, true]
+      return [sortedData, false, 1]
     }
     let changed = false
     for (let i = 0; i < sortedData.length; i++) {
       const row = sortedData[i]!
       if (row !== rows[i]) changed = true
-      const flatIndex = sortedFlatRows.length
-      sortedFlatRows.push(row)
-      if (hasSubRows && row.subRows.length) {
-        const [subRows, subChanged] = sortLevel(row.subRows, false)
-        if (subChanged) {
-          const cloned = Object.create(Object.getPrototypeOf(row)) as Row<
-            TFeatures,
-            TData
-          >
-          copyInstancePropertiesWithoutMemos(cloned, row)
-          cloned.subRows = subRows
-          ;(clonedOverrides ??= makeObjectMap())[cloned.id] = cloned
-          sortedData[i] = cloned
-          sortedFlatRows[flatIndex] = cloned
-          changed = true
+      const flatIndex =
+        collectFlat && !hasLazy ? sortedFlatRows.push(row) - 1 : -1
+      if (hasSubRows) {
+        const raw = getGroupedRowRawRows(row)
+        if (raw !== undefined) {
+          if (raw.length) {
+            if (!hasLazy) {
+              hasLazy = true
+              sortedFlatRows.length = 0
+              clonedOverrides = undefined
+            }
+            if (
+              raw.length > 1 ||
+              (raw[0] as Row<TFeatures, TData>).subRows.length > 0
+            ) {
+              sortedData[i] = cloneDeferred(row, raw)
+              changed = true
+            }
+          }
+        } else if (row.subRows.length) {
+          const [subRows, subChanged] = sortLevel(
+            row.subRows,
+            false,
+            collectFlat,
+          )
+          if (subChanged) {
+            const cloned = cloneRow(row)
+            cloned.subRows = subRows
+            if (!hasLazy) {
+              ;(clonedOverrides ??= makeObjectMap())[cloned.id] = cloned
+              if (flatIndex >= 0) sortedFlatRows[flatIndex] = cloned
+            }
+            sortedData[i] = cloned
+            changed = true
+          }
         }
       }
     }
-    return [sortedData, changed]
+    return [sortedData, changed, hasLazy ? 2 : 0]
   }
 
   const sortLevel = (
     rows: Array<Row<TFeatures, TData>>,
     isRoot: boolean,
-  ): [Array<Row<TFeatures, TData>>, boolean, boolean?] => {
+    collectFlat = true,
+  ): [Array<Row<TFeatures, TData>>, boolean, 0 | 1 | 2] => {
     const len = rows.length
 
     if (len === 1) {
@@ -451,11 +538,12 @@ function _createSortedRowModel<
         rows,
         rows.slice(),
         isRoot,
-        rows[0]!.subRows.length > 0,
+        (getGroupedRowRawRows(rows[0]!) ?? rows[0]!.subRows).length > 0,
+        collectFlat,
       )
     }
 
-    if (isRoot && len >= 256) {
+    if ((isRoot || !collectFlat) && len >= 256) {
       const fastSorted = tryFastFlatSort(
         rows,
         resolvedSorting,
@@ -463,7 +551,7 @@ function _createSortedRowModel<
         protoGetValue,
       )
       if (fastSorted) {
-        return [fastSorted, false, true]
+        return [fastSorted, true, isRoot ? 1 : 0]
       }
     }
 
@@ -480,7 +568,7 @@ function _createSortedRowModel<
       const idx = row.index
       if (!(idx > prevIndex)) strictlyIncreasingIndex = false
       prevIndex = idx
-      if (row.subRows.length) hasSubRows = true
+      if ((getGroupedRowRawRows(row) ?? row.subRows).length) hasSubRows = true
 
       if (keys0) {
         const val = resolveKeyValue(row, col0, columnsVersion, protoGetValue)
@@ -545,24 +633,43 @@ function _createSortedRowModel<
     for (let i = 0; i < len; i++) {
       sortedData[i] = rows[indices[i]!]!
     }
-    return finalizeSortedLevel(rows, sortedData, isRoot, hasSubRows)
+    return finalizeSortedLevel(
+      rows,
+      sortedData,
+      isRoot,
+      hasSubRows,
+      collectFlat,
+    )
   }
 
-  const [rootRows, , isFlatFast] = sortLevel(preSortedRowModel.rows, true)
+  const [rootRows, , flatMode] = sortLevel(preSortedRowModel.rows, true)
   const out = {
     rows: rootRows,
   } as RowModel<TFeatures, TData>
 
-  if (isFlatFast) {
-    defineLazyProp(out, 'flatRows', () => rootRows.slice())
+  if (flatMode) {
+    defineLazyProp(out, 'flatRows', () =>
+      flatMode === 1
+        ? rootRows.slice()
+        : flattenBy(out.rows, (r) => r.subRows),
+    )
   } else {
     out.flatRows = sortedFlatRows
   }
 
   defineLazyProp(out, 'rowsById', () => {
+    if (flatMode === 2) {
+      const map = makeObjectMap<Row<TFeatures, TData>>()
+      for (const r of out.flatRows) map[r.id] = r
+      return map
+    }
     const base = preSortedRowModel.rowsById
     return clonedOverrides
-      ? Object.assign(makeObjectMap<Row<TFeatures, TData>>(), base, clonedOverrides)
+      ? Object.assign(
+          makeObjectMap<Row<TFeatures, TData>>(),
+          base,
+          clonedOverrides,
+        )
       : base
   })
 

@@ -34,7 +34,7 @@ import { cellSelectionFeature } from '../../src/spreadsheet'
 import { getRowModelRevision } from '../../src/core/internalCache'
 import { aggregateColumnValue } from '../../src/static-functions'
 import { testFeatures } from '../fixtures/features'
-import type { ColumnDef, RowModel, TableFeature } from '../../src'
+import type { ColumnDef, Row, RowModel, TableFeature } from '../../src'
 
 function isLazyProtoProp(obj: object, key: string): boolean {
   if (Object.hasOwn(obj, key)) return false
@@ -6992,5 +6992,955 @@ describe('red-team audit regressions', () => {
     expect(c44Table.getFilteredRowModel().rows).toEqual([])
     expect(c44Table.getColumn('cat')!.getFacetedRowModel().rows).toEqual([])
     expect(c44Table.getGroupedRowModel().rows).toEqual([])
+  })
+
+  it('57. createSortedRowModel lazy deepest-group leaf sorting: lazy flatRows/rowsById/subRows, expand/getExpandedDepth, setter cleanup, single-leaf zero-clone, tree data parity, and red-team regressions', async () => {
+    const groupSortFeatures = testFeatures({
+      aggregationFns,
+      columnGroupingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      rowAggregationFeature,
+      rowExpandingFeature,
+      rowSortingFeature,
+      sortFns,
+      sortedRowModel: createSortedRowModel(),
+    })
+
+    const isLazyOwnGetter = (obj: object, prop: string): boolean =>
+      typeof Object.getOwnPropertyDescriptor(obj, prop)?.get === 'function'
+
+    const collectL2Groups = (
+      rootRows: ReadonlyArray<Row<typeof groupSortFeatures, AuditRow>>,
+    ): Array<Row<typeof groupSortFeatures, AuditRow>> => {
+      const out: Array<Row<typeof groupSortFeatures, AuditRow>> = []
+      for (const l0 of rootRows) {
+        for (const l1 of l0.subRows) {
+          for (const l2 of l1.subRows) {
+            out.push(l2)
+          }
+        }
+      }
+      return out
+    }
+
+    const makeGroupedSortRows = (count: number): Array<AuditRow> => {
+      const rows = new Array<AuditRow>(count)
+      for (let i = 0; i < count; i++) {
+        rows[i] = {
+          id: `item-${String(i).padStart(4, '0')}`,
+          groupA: i % 2 === 0 ? 'X' : 'Y',
+          groupB: i % 6 < 2 ? 'P' : i % 6 < 4 ? 'Q' : 'R',
+          score:
+            ((i * 13 + Math.floor(i / 24) * 7) % 17) * 10 +
+            (i % 2) * 5 +
+            (Math.floor(i / 6) % 4),
+          tag: `tag-${Math.floor(i / 6) % 4}`,
+        }
+      }
+      return rows
+    }
+
+    const scoreOracleSort = (
+      rowA: Row<typeof groupSortFeatures, AuditRow>,
+      rowB: Row<typeof groupSortFeatures, AuditRow>,
+      colId: string,
+    ) => {
+      const a = Number(rowA.getValue(colId))
+      const b = Number(rowB.getValue(colId))
+      return a === b ? 0 : a > b ? 1 : -1
+    }
+
+    const idOracleSort = (
+      rowA: Row<typeof groupSortFeatures, AuditRow>,
+      rowB: Row<typeof groupSortFeatures, AuditRow>,
+      colId: string,
+    ) => {
+      const a = String(rowA.getValue(colId))
+      const b = String(rowB.getValue(colId))
+      return a === b ? 0 : a > b ? 1 : -1
+    }
+
+    const customModSort = (
+      rowA: Row<typeof groupSortFeatures, AuditRow>,
+      rowB: Row<typeof groupSortFeatures, AuditRow>,
+      colId: string,
+    ) => {
+      const a = Number(rowA.getValue(colId)) % 73
+      const b = Number(rowB.getValue(colId)) % 73
+      return a === b ? 0 : a > b ? 1 : -1
+    }
+
+    // 1) 3-level grouped table (1,500 rows) sorted by score desc, score asc, multi-col score asc + id desc, and custom sortFn
+    const rows1500 = makeGroupedSortRows(1500)
+    const lazyTable = constructTable({
+      features: groupSortFeatures,
+      data: rows1500,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+        { id: 'id', accessorKey: 'id', sortFn: 'basic' },
+      ],
+    })
+    const oracleTable = constructTable({
+      features: groupSortFeatures,
+      data: rows1500,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: scoreOracleSort,
+        },
+        { id: 'id', accessorKey: 'id', sortFn: idOracleSort },
+      ],
+    })
+
+    lazyTable.setGrouping(['groupA', 'groupB', 'tag'])
+    oracleTable.setGrouping(['groupA', 'groupB', 'tag'])
+    const groupedModel = lazyTable.getGroupedRowModel()
+    // Pre-materialize oracle's grouped model so oracle takes the eager non-lazy sort path
+    void oracleTable.getGroupedRowModel().flatRows
+
+    lazyTable.setSorting([{ id: 'score', desc: true }])
+    oracleTable.setSorting([{ id: 'score', desc: true }])
+    const sortedDesc = lazyTable.getSortedRowModel()
+    const oracleDesc = oracleTable.getSortedRowModel()
+
+    expect(isLazyOwnGetter(sortedDesc, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(sortedDesc, 'rowsById')).toBe(true)
+
+    const descL2s = collectL2Groups(sortedDesc.rows)
+    expect(descL2s.length).toBe(24)
+    for (const l2 of descL2s) {
+      expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+      expect(l2.getCanExpand()).toBe(true)
+    }
+
+    // Expanding the LAST L0 + LAST L1 makes getExpandedDepth() traverse all earlier L2s
+    // without materializing any deepest group's lazy subRows
+    const lastL0 = sortedDesc.rows[sortedDesc.rows.length - 1]!
+    const lastL1 = lastL0.subRows[lastL0.subRows.length - 1]!
+    lazyTable.setExpanded({ [lastL0.id]: true, [lastL1.id]: true })
+    expect(lazyTable.getExpandedDepth()).toBe(2)
+    for (const l2 of descL2s) {
+      expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+    }
+
+    // Expand ONLY ONE deepest group (l2_0)
+    const firstL0 = sortedDesc.rows[0]!
+    const firstL1 = firstL0.subRows[0]!
+    const l2_0 = firstL1.subRows[0]!
+    lazyTable.setExpanded({
+      [firstL0.id]: true,
+      [firstL1.id]: true,
+      [l2_0.id]: true,
+    })
+    expect(lazyTable.getExpandedDepth()).toBe(3)
+    const expandedDesc = lazyTable.getRowModel()
+    expect(Object.hasOwn(l2_0, 'subRows')).toBe(true)
+    for (const l2 of descL2s) {
+      if (l2 !== l2_0) {
+        expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+      }
+    }
+    expect(isLazyOwnGetter(sortedDesc, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(sortedDesc, 'rowsById')).toBe(true)
+
+    const oracleL2_0 = collectL2Groups(oracleDesc.rows).find(
+      (g) => g.id === l2_0.id,
+    )!
+    const l2_0SubRowsFirst = l2_0.subRows
+    const l2_0SubRowsRepeat = l2_0.subRows
+    expect(l2_0SubRowsRepeat).toBe(l2_0SubRowsFirst)
+    expect(l2_0SubRowsFirst.map((r) => r.id)).toEqual(
+      oracleL2_0.subRows.map((r) => r.id),
+    )
+    const l2_0ExpandedIdx = expandedDesc.rows.indexOf(l2_0)
+    expect(l2_0ExpandedIdx).toBeGreaterThanOrEqual(0)
+    expect(
+      expandedDesc.rows
+        .slice(l2_0ExpandedIdx + 1, l2_0ExpandedIdx + 1 + l2_0SubRowsFirst.length)
+        .map((r) => r.id),
+    ).toEqual(oracleL2_0.subRows.map((r) => r.id))
+
+    // Upstream groupedRowModel untouched groups stay lazy
+    const groupedL2s = collectL2Groups(groupedModel.rows)
+    for (const gL2 of groupedL2s) {
+      if (gL2.id !== l2_0.id) {
+        expect(Object.hasOwn(gL2, 'subRows')).toBe(false)
+      }
+    }
+    const groupedL2_0 = groupedL2s.find((g) => g.id === l2_0.id)!
+
+    // Flip sort direction (score asc) and verify full flatRows & rowsById parity
+    lazyTable.setExpanded({})
+    lazyTable.setSorting([{ id: 'score', desc: false }])
+    oracleTable.setSorting([{ id: 'score', desc: false }])
+    const sortedAsc = lazyTable.getSortedRowModel()
+    const oracleAsc = oracleTable.getSortedRowModel()
+    expect(isLazyOwnGetter(sortedAsc, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(sortedAsc, 'rowsById')).toBe(true)
+    const ascL2s = collectL2Groups(sortedAsc.rows)
+    for (const l2 of ascL2s) {
+      if (l2.id !== l2_0.id) {
+        expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+      }
+    }
+
+    const ascFlat = sortedAsc.flatRows
+    const ascById = sortedAsc.rowsById
+    expect(ascFlat.map((r) => r.id)).toEqual(
+      oracleAsc.flatRows.map((r) => r.id),
+    )
+    expect(Object.keys(ascById).length).toBe(oracleAsc.flatRows.length)
+    for (const l2 of ascL2s) {
+      expect(ascById[l2.id]).toBe(l2)
+      for (const leaf of l2.subRows) {
+        expect(ascById[leaf.id]).toBe(leaf)
+      }
+    }
+
+    // Upstream groupedL2_0 was never mutated into sorted order
+    const expectedUnsortedL2_0Ids = rows1500
+      .filter(
+        (r) =>
+          `groupA:${r.groupA}>groupB:${r.groupB}>tag:${r.tag}` === l2_0.id,
+      )
+      .map((r) => r.id)
+    expect(groupedL2_0.subRows.map((r) => r.id)).toEqual(expectedUnsortedL2_0Ids)
+    expect(groupedL2_0.subRows.map((r) => r.id)).not.toEqual(
+      l2_0SubRowsFirst.map((r) => r.id),
+    )
+
+    // Multi-col sort (score asc + id desc) on a fresh grouped table: read rowsById BEFORE flatRows
+    const multiLazyTable = constructTable({
+      features: groupSortFeatures,
+      data: rows1500,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+        { id: 'id', accessorKey: 'id', sortFn: 'basic' },
+      ],
+    })
+    multiLazyTable.setGrouping(['groupA', 'groupB', 'tag'])
+    multiLazyTable.setSorting([
+      { id: 'score', desc: false },
+      { id: 'id', desc: true },
+    ])
+    oracleTable.setSorting([
+      { id: 'score', desc: false },
+      { id: 'id', desc: true },
+    ])
+    const sortedMulti = multiLazyTable.getSortedRowModel()
+    const oracleMulti = oracleTable.getSortedRowModel()
+    expect(isLazyOwnGetter(sortedMulti, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(sortedMulti, 'rowsById')).toBe(true)
+    for (const l2 of collectL2Groups(sortedMulti.rows)) {
+      expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+    }
+    const multiById = sortedMulti.rowsById
+    const multiFlat = sortedMulti.flatRows
+    expect(multiFlat.map((r) => r.id)).toEqual(
+      oracleMulti.flatRows.map((r) => r.id),
+    )
+    expect(multiFlat.map((r) => r.id)).not.toEqual(
+      oracleAsc.flatRows.map((r) => r.id),
+    )
+    for (const r of multiFlat) {
+      expect(multiById[r.id]).toBe(r)
+    }
+
+    // Custom sortFn on a fresh 3-level grouped table
+    const customLazyTable = constructTable({
+      features: groupSortFeatures,
+      data: rows1500,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'customScore',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: customModSort,
+        },
+      ],
+    })
+    const customOracleTable = constructTable({
+      features: groupSortFeatures,
+      data: rows1500,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'customScore',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: customModSort,
+        },
+      ],
+    })
+    customLazyTable.setGrouping(['groupA', 'groupB', 'tag'])
+    customOracleTable.setGrouping(['groupA', 'groupB', 'tag'])
+    void customOracleTable.getGroupedRowModel().flatRows
+    customLazyTable.setSorting([{ id: 'customScore', desc: true }])
+    customOracleTable.setSorting([{ id: 'customScore', desc: true }])
+    const customSorted = customLazyTable.getSortedRowModel()
+    const customOracle = customOracleTable.getSortedRowModel()
+    expect(isLazyOwnGetter(customSorted, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(customSorted, 'rowsById')).toBe(true)
+    const customL2s = collectL2Groups(customSorted.rows)
+    for (const l2 of customL2s) {
+      expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+    }
+    const cL0 = customSorted.rows[0]!
+    const cL1 = cL0.subRows[0]!
+    const cL2_0 = cL1.subRows[0]!
+    customLazyTable.setExpanded({
+      [cL0.id]: true,
+      [cL1.id]: true,
+      [cL2_0.id]: true,
+    })
+    void customLazyTable.getRowModel()
+    expect(Object.hasOwn(cL2_0, 'subRows')).toBe(true)
+    for (const l2 of customL2s) {
+      if (l2 !== cL2_0) {
+        expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+      }
+    }
+    expect(customSorted.flatRows.map((r) => r.id)).toEqual(
+      customOracle.flatRows.map((r) => r.id),
+    )
+    const customById = customSorted.rowsById
+    for (const r of customSorted.flatRows) {
+      expect(customById[r.id]).toBe(r)
+    }
+
+    // 2) Direct clonedL2.subRows = [] setter clears getGroupedRowRawRows cleanly
+    const setterTable = constructTable({
+      features: groupSortFeatures,
+      data: makeGroupedSortRows(120),
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+    })
+    setterTable.setGrouping(['groupA', 'groupB', 'tag'])
+    const setterGrouped = setterTable.getGroupedRowModel()
+    setterTable.setSorting([{ id: 'score', desc: true }])
+    const setterSorted = setterTable.getSortedRowModel()
+    const clonedL2 = setterSorted.rows[0]!.subRows[0]!.subRows[0]!
+    const upstreamL2 = collectL2Groups(setterGrouped.rows).find(
+      (g) => g.id === clonedL2.id,
+    )!
+    expect(clonedL2).not.toBe(upstreamL2)
+    expect(Object.hasOwn(clonedL2, 'subRows')).toBe(false)
+    expect(clonedL2.getCanExpand()).toBe(true)
+    clonedL2.subRows = []
+    expect(Object.hasOwn(clonedL2, 'subRows')).toBe(true)
+    expect(clonedL2.subRows).toEqual([])
+    expect(clonedL2.getCanExpand()).toBe(false)
+    expect(Object.hasOwn(upstreamL2, 'subRows')).toBe(false)
+    expect(upstreamL2.getCanExpand()).toBe(true)
+
+    // 3) Single-leaf deepest groups (1 row per group, no nested subRows): zero extra clone
+    const singleLeafRows: Array<AuditRow> = [
+      { id: 's-0', groupA: 'X', groupB: 'P', tag: 'tag-0', score: 10 },
+      { id: 's-1', groupA: 'X', groupB: 'P', tag: 'tag-1', score: 20 },
+      { id: 's-2', groupA: 'X', groupB: 'Q', tag: 'tag-0', score: 30 },
+      { id: 's-3', groupA: 'X', groupB: 'Q', tag: 'tag-1', score: 40 },
+      { id: 's-4', groupA: 'Y', groupB: 'P', tag: 'tag-0', score: 50 },
+      { id: 's-5', groupA: 'Y', groupB: 'P', tag: 'tag-1', score: 60 },
+      { id: 's-6', groupA: 'Y', groupB: 'Q', tag: 'tag-0', score: 70 },
+      { id: 's-7', groupA: 'Y', groupB: 'Q', tag: 'tag-1', score: 80 },
+    ]
+    const singleLeafTable = constructTable({
+      features: groupSortFeatures,
+      data: singleLeafRows,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'id', accessorKey: 'id' },
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        { id: 'tag', accessorKey: 'tag' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+    })
+    singleLeafTable.setGrouping(['groupA', 'groupB', 'tag'])
+    const slGrouped = singleLeafTable.getGroupedRowModel()
+    const slGroupedL2ById = new Map(
+      collectL2Groups(slGrouped.rows).map((g) => [g.id, g] as const),
+    )
+
+    // Order unchanged -> preserves exact references at every level and stays lazy
+    singleLeafTable.setSorting([{ id: 'score', desc: false }])
+    const slSortedAsc = singleLeafTable.getSortedRowModel()
+    expect(slSortedAsc.rows.length).toBe(slGrouped.rows.length)
+    for (let i = 0; i < slSortedAsc.rows.length; i++) {
+      expect(slSortedAsc.rows[i]).toBe(slGrouped.rows[i])
+    }
+    for (const l2 of collectL2Groups(slSortedAsc.rows)) {
+      expect(l2).toBe(slGroupedL2ById.get(l2.id))
+      expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+    }
+
+    // Order reversed -> parent groups reorder, but single-leaf deepest groups are NOT cloned
+    singleLeafTable.setSorting([{ id: 'score', desc: true }])
+    const slSortedDesc = singleLeafTable.getSortedRowModel()
+    for (const l2 of collectL2Groups(slSortedDesc.rows)) {
+      expect(l2).toBe(slGroupedL2ById.get(l2.id))
+      expect(Object.hasOwn(l2, 'subRows')).toBe(false)
+    }
+
+    // 1-level single-leaf grouping by id
+    singleLeafTable.setGrouping(['id'])
+    const sl1Grouped = singleLeafTable.getGroupedRowModel()
+    singleLeafTable.setSorting([{ id: 'score', desc: false }])
+    const sl1Asc = singleLeafTable.getSortedRowModel()
+    for (let i = 0; i < sl1Grouped.rows.length; i++) {
+      expect(sl1Asc.rows[i]).toBe(sl1Grouped.rows[i])
+      expect(Object.hasOwn(sl1Asc.rows[i]!, 'subRows')).toBe(false)
+    }
+    singleLeafTable.setSorting([{ id: 'score', desc: true }])
+    const sl1Desc = singleLeafTable.getSortedRowModel()
+    for (let i = 0; i < sl1Grouped.rows.length; i++) {
+      expect(sl1Desc.rows[i]).toBe(
+        sl1Grouped.rows[sl1Grouped.rows.length - 1 - i],
+      )
+      expect(Object.hasOwn(sl1Desc.rows[i]!, 'subRows')).toBe(false)
+    }
+
+    // 4) Tree data (rows with nested subRows) grouped and sorted: subRows, flatRows, rowsById match oracle
+    const treeData: Array<AuditRow> = [
+      {
+        id: 't-x-p-1',
+        groupA: 'X',
+        groupB: 'P',
+        score: 20,
+        tag: 't1',
+        subRows: [
+          {
+            id: 't-x-p-1-c1',
+            groupA: 'X',
+            groupB: 'P',
+            score: 50,
+            tag: 't1',
+            subRows: [
+              {
+                id: 't-x-p-1-c1-g1',
+                groupA: 'X',
+                groupB: 'P',
+                score: 15,
+                tag: 't1',
+              },
+              {
+                id: 't-x-p-1-c1-g2',
+                groupA: 'X',
+                groupB: 'P',
+                score: 95,
+                tag: 't1',
+              },
+              {
+                id: 't-x-p-1-c1-g3',
+                groupA: 'X',
+                groupB: 'P',
+                score: 45,
+                tag: 't1',
+              },
+            ],
+          },
+          { id: 't-x-p-1-c2', groupA: 'X', groupB: 'P', score: 10, tag: 't1' },
+          { id: 't-x-p-1-c3', groupA: 'X', groupB: 'P', score: 80, tag: 't1' },
+        ],
+      },
+      {
+        id: 't-x-p-2',
+        groupA: 'X',
+        groupB: 'P',
+        score: 70,
+        tag: 't2',
+        subRows: [
+          { id: 't-x-p-2-c1', groupA: 'X', groupB: 'P', score: 25, tag: 't2' },
+          { id: 't-x-p-2-c2', groupA: 'X', groupB: 'P', score: 65, tag: 't2' },
+        ],
+      },
+      // Single-row deepest group whose single row has unsorted nested subRows
+      {
+        id: 't-y-q-1',
+        groupA: 'Y',
+        groupB: 'Q',
+        score: 40,
+        tag: 't3',
+        subRows: [
+          { id: 't-y-q-1-c1', groupA: 'Y', groupB: 'Q', score: 30, tag: 't3' },
+          { id: 't-y-q-1-c2', groupA: 'Y', groupB: 'Q', score: 90, tag: 't3' },
+          { id: 't-y-q-1-c3', groupA: 'Y', groupB: 'Q', score: 12, tag: 't3' },
+        ],
+      },
+    ]
+
+    interface RowTreeSnapshot {
+      id: string
+      depth: number
+      parentId: string | undefined
+      score: unknown
+      subRows: Array<RowTreeSnapshot>
+    }
+    const dumpTree = (
+      rows: ReadonlyArray<Row<typeof groupSortFeatures, AuditRow>>,
+    ): Array<RowTreeSnapshot> =>
+      rows.map((r) => ({
+        id: r.id,
+        depth: r.depth,
+        parentId: r.parentId,
+        score: r.getValue('score'),
+        subRows: dumpTree(r.subRows),
+      }))
+
+    const treeTable = constructTable({
+      features: groupSortFeatures,
+      data: treeData,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+    })
+    const treeOracleTable = constructTable({
+      features: groupSortFeatures,
+      data: treeData,
+      getRowId: (row) => row.id,
+      getSubRows: (row) => row.subRows,
+      columns: [
+        { id: 'groupA', accessorKey: 'groupA' },
+        { id: 'groupB', accessorKey: 'groupB' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: scoreOracleSort,
+        },
+      ],
+    })
+    treeTable.setGrouping(['groupA', 'groupB'])
+    treeOracleTable.setGrouping(['groupA', 'groupB'])
+    void treeOracleTable.getGroupedRowModel().flatRows
+
+    // Tree score desc: read rowsById BEFORE flatRows
+    treeTable.setSorting([{ id: 'score', desc: true }])
+    treeOracleTable.setSorting([{ id: 'score', desc: true }])
+    const treeSortedDesc = treeTable.getSortedRowModel()
+    const treeOracleDesc = treeOracleTable.getSortedRowModel()
+    const treeDescById = treeSortedDesc.rowsById
+    const treeDescFlat = treeSortedDesc.flatRows
+    expect(treeDescFlat.map((r) => [r.id, r.depth, r.parentId])).toEqual(
+      treeOracleDesc.flatRows.map((r) => [r.id, r.depth, r.parentId]),
+    )
+    expect(Object.keys(treeDescById).sort()).toEqual(
+      Object.keys(treeOracleDesc.rowsById).sort(),
+    )
+    for (const r of treeDescFlat) {
+      expect(treeDescById[r.id]).toBe(r)
+    }
+    expect(dumpTree(treeSortedDesc.rows)).toEqual(
+      dumpTree(treeOracleDesc.rows),
+    )
+    // Verify nested children under single-row group and grandchildren are genuinely sorted desc
+    expect(
+      treeDescById['t-y-q-1']!.subRows.map((r) => r.original.score),
+    ).toEqual([90, 30, 12])
+    expect(
+      treeDescById['t-x-p-1-c1']!.subRows.map((r) => r.original.score),
+    ).toEqual([95, 45, 15])
+
+    // Tree score asc: read flatRows BEFORE rowsById
+    treeTable.setSorting([{ id: 'score', desc: false }])
+    treeOracleTable.setSorting([{ id: 'score', desc: false }])
+    const treeSortedAsc = treeTable.getSortedRowModel()
+    const treeOracleAsc = treeOracleTable.getSortedRowModel()
+    const treeAscFlat = treeSortedAsc.flatRows
+    const treeAscById = treeSortedAsc.rowsById
+    expect(treeAscFlat.map((r) => [r.id, r.depth, r.parentId])).toEqual(
+      treeOracleAsc.flatRows.map((r) => [r.id, r.depth, r.parentId]),
+    )
+    expect(Object.keys(treeAscById).sort()).toEqual(
+      Object.keys(treeOracleAsc.rowsById).sort(),
+    )
+    for (const r of treeAscFlat) {
+      expect(treeAscById[r.id]).toBe(r)
+    }
+    expect(dumpTree(treeSortedAsc.rows)).toEqual(dumpTree(treeOracleAsc.rows))
+    expect(
+      treeAscById['t-y-q-1']!.subRows.map((r) => r.original.score),
+    ).toEqual([12, 30, 90])
+    expect(
+      treeAscById['t-x-p-1-c1']!.subRows.map((r) => r.original.score),
+    ).toEqual([15, 45, 95])
+
+    // 5) Blocking #1: >= 256-group 1-level grouped table sorted (enters tryFastFlatSort check)
+    interface HighCardGroupRow {
+      id: string
+      grp: string
+      score: number
+    }
+    const hcData: Array<HighCardGroupRow> = Array.from(
+      { length: 600 },
+      (_, i) => ({
+        id: `hc-${i}`,
+        grp: `G${i % 300}`,
+        score: ((i * 37) % 1000) + 1,
+      }),
+    )
+    const hcTable = constructTable({
+      features: groupSortFeatures,
+      data: hcData,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'grp', accessorKey: 'grp' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+    })
+    hcTable.setGrouping(['grp'])
+    const hcGrouped = hcTable.getGroupedRowModel()
+    expect(hcGrouped.rows.length).toBe(300)
+    hcTable.setSorting([{ id: 'score', desc: true }])
+    const hcSorted = hcTable.getSortedRowModel()
+    expect(hcSorted.rows.length).toBe(300)
+    expect(isLazyOwnGetter(hcSorted, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(hcSorted, 'rowsById')).toBe(true)
+    expect(Object.hasOwn(hcGrouped.rows[0]!, 'subRows')).toBe(false)
+    expect(Object.hasOwn(hcSorted.rows[0]!, 'subRows')).toBe(false)
+    for (let i = 0; i < 300; i++) {
+      expect(Object.hasOwn(hcGrouped.rows[i]!, 'subRows')).toBe(false)
+      expect(Object.hasOwn(hcSorted.rows[i]!, 'subRows')).toBe(false)
+    }
+    for (let i = 1; i < 300; i++) {
+      expect(Number(hcSorted.rows[i - 1]!.getValue('score'))).toBeGreaterThanOrEqual(
+        Number(hcSorted.rows[i]!.getValue('score')),
+      )
+    }
+
+    // Edge case: grouped.rows[0].subRows = [] while grouped.rows[1..299] are lazy
+    // Sorting MUST NOT materialize grouped.rows[1] (or any other lazy group row)
+    const hcEdgeTable = constructTable({
+      features: groupSortFeatures,
+      data: hcData,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'grp', accessorKey: 'grp' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+    })
+    hcEdgeTable.setGrouping(['grp'])
+    const hcEdgeGrouped = hcEdgeTable.getGroupedRowModel()
+    const clearedGroupId = hcEdgeGrouped.rows[0]!.id
+    hcEdgeGrouped.rows[0]!.subRows = []
+    expect(Object.hasOwn(hcEdgeGrouped.rows[0]!, 'subRows')).toBe(true)
+    expect(Object.hasOwn(hcEdgeGrouped.rows[1]!, 'subRows')).toBe(false)
+    hcEdgeTable.setSorting([{ id: 'score', desc: true }])
+    const hcEdgeSorted = hcEdgeTable.getSortedRowModel()
+    expect(hcEdgeSorted.rows.length).toBe(300)
+    expect(Object.hasOwn(hcEdgeGrouped.rows[1]!, 'subRows')).toBe(false)
+    for (let i = 1; i < 300; i++) {
+      expect(Object.hasOwn(hcEdgeGrouped.rows[i]!, 'subRows')).toBe(false)
+    }
+    for (const r of hcEdgeSorted.rows) {
+      if (r.id === clearedGroupId) {
+        expect(r.subRows).toEqual([])
+        expect(r.getCanExpand()).toBe(false)
+      } else {
+        expect(Object.hasOwn(r, 'subRows')).toBe(false)
+      }
+    }
+
+    // 6) Blocking #2: inline columns re-render + row._valuesCache version bump before expanding deferred deepest group
+    const verData: Array<AuditRow> = [
+      // Small group 'A' (3 rows -> comparator sort path)
+      { id: 'va-0', groupA: 'A', groupB: 'P', tag: 't', score: 10 },
+      { id: 'va-1', groupA: 'A', groupB: 'P', tag: 't', score: 20 },
+      { id: 'va-2', groupA: 'A', groupB: 'P', tag: 't', score: 30 },
+      // Large group 'B' (300 rows >= 256 -> tryFastFlatSort path)
+      ...Array.from({ length: 300 }, (_, i) => ({
+        id: `vb-${i}`,
+        groupA: 'B',
+        groupB: 'P',
+        tag: 't',
+        score: (i + 1) * 10,
+      })),
+    ]
+    const makeVerCols = (): Array<
+      ColumnDef<typeof groupSortFeatures, AuditRow, unknown>
+    > => [
+      { id: 'groupA', accessorKey: 'groupA' },
+      {
+        id: 'score',
+        accessorKey: 'score',
+        aggregationFn: 'sum',
+        sortFn: 'basic',
+      },
+    ]
+    const verTable = constructTable({
+      features: groupSortFeatures,
+      data: verData,
+      getRowId: (row) => row.id,
+      columns: makeVerCols(),
+    })
+    verTable.setGrouping(['groupA'])
+    verTable.setSorting([{ id: 'score', desc: false }])
+    const verSorted1 = verTable.getSortedRowModel()
+    const deferredVerA = verSorted1.rows.find((r) => r.id === 'groupA:A')!
+    const deferredVerB = verSorted1.rows.find((r) => r.id === 'groupA:B')!
+    expect(Object.hasOwn(deferredVerA, 'subRows')).toBe(false)
+    expect(Object.hasOwn(deferredVerB, 'subRows')).toBe(false)
+
+    // Equivalent inline columns update bumps columnsVersion 1 -> 2 while createSortedRowModel memo hits
+    verTable.setOptions((prev) => ({ ...prev, columns: makeVerCols() }))
+    const verSorted2 = verTable.getSortedRowModel()
+    expect(verSorted2).toBe(verSorted1)
+    expect(Object.hasOwn(deferredVerA, 'subRows')).toBe(false)
+    expect(Object.hasOwn(deferredVerB, 'subRows')).toBe(false)
+
+    // Write version-2 _valuesCache override on the smallest-score leaf inside each still-deferred group
+    const coreVerRows = verTable.getCoreRowModel().rows
+    const coreVerA0 = coreVerRows[0]!
+    const coreVerB0 = coreVerRows[3]!
+    coreVerA0._valuesCache.score = 999999
+    coreVerA0._valuesCacheVersion = 2
+    coreVerB0._valuesCache.score = 999999
+    coreVerB0._valuesCacheVersion = 2
+
+    // Materializing deferred subRows MUST read fresh columnsVersion = 2 so 999999 sorts last
+    const verASub = deferredVerA.subRows
+    expect(verASub.map((r) => r.id)).toEqual(['va-1', 'va-2', 'va-0'])
+    expect(verASub[verASub.length - 1]!.getValue('score')).toBe(999999)
+
+    const verBSub = deferredVerB.subRows
+    expect(verBSub.length).toBe(300)
+    expect(verBSub[verBSub.length - 1]!.id).toBe('vb-0')
+    expect(verBSub[verBSub.length - 1]!.getValue('score')).toBe(999999)
+
+    // 7) Blocking #3: invertSorting flip on grouped table bumps outputRevision and triggers autoResetPageIndex
+    const groupSortPagFeatures = testFeatures({
+      aggregationFns,
+      columnGroupingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      paginatedRowModel: createPaginatedRowModel(),
+      rowAggregationFeature,
+      rowExpandingFeature,
+      rowPaginationFeature,
+      rowSortingFeature,
+      sortFns,
+      sortedRowModel: createSortedRowModel(),
+    })
+    const invData: Array<AuditRow> = [10, 20, 30, 40, 50, 60].map(
+      (score, i) => ({
+        id: `inv-${i}`,
+        groupA: 'A',
+        groupB: 'P',
+        tag: 't',
+        score,
+      }),
+    )
+    const makeInvCols = (
+      invertSorting: boolean,
+    ): Array<ColumnDef<typeof groupSortPagFeatures, AuditRow, unknown>> => [
+      { id: 'groupA', accessorKey: 'groupA' },
+      {
+        id: 'score',
+        accessorKey: 'score',
+        aggregationFn: 'sum',
+        sortFn: 'basic',
+        invertSorting,
+      },
+    ]
+    const invTable = constructTable({
+      features: groupSortPagFeatures,
+      data: invData,
+      columns: makeInvCols(false),
+      autoResetPageIndex: true,
+      initialState: {
+        grouping: ['groupA'],
+        sorting: [{ id: 'score', desc: false }],
+        pagination: { pageIndex: 1, pageSize: 1 },
+      },
+    })
+
+    const invSorted1 = invTable.getSortedRowModel()
+    const invRev1 = getRowModelRevision(invSorted1)
+    expect(invRev1).toBeDefined()
+    expect(Object.hasOwn(invSorted1.rows[0]!, 'subRows')).toBe(false)
+    expect(invTable.store.state.pagination.pageIndex).toBe(1)
+
+    // Flip invertSorting: true -> revision bumps & autoResetPageIndex resets pageIndex to 0
+    invTable.setOptions((prev) => ({ ...prev, columns: makeInvCols(true) }))
+    const invSorted2 = invTable.getSortedRowModel()
+    const invRev2 = getRowModelRevision(invSorted2)
+    expect(invRev2).toBeDefined()
+    expect(invRev2).not.toBe(invRev1)
+    await flushMicrotasks()
+    expect(invTable.store.state.pagination.pageIndex).toBe(0)
+
+    // Re-passing equivalent inline columns keeps revision identical and does NOT reset pageIndex
+    invTable.setPageIndex(1)
+    expect(invTable.store.state.pagination.pageIndex).toBe(1)
+    invTable.setOptions((prev) => ({ ...prev, columns: makeInvCols(true) }))
+    const invSorted3 = invTable.getSortedRowModel()
+    expect(getRowModelRevision(invSorted3)).toBe(invRev2)
+    await flushMicrotasks()
+    expect(invTable.store.state.pagination.pageIndex).toBe(1)
+
+    // Deferred group leaves reflect inverted sort order [60, 50, 40, 30, 20, 10]
+    expect(invSorted2.rows[0]!.subRows.map((r) => r.original.score)).toEqual([
+      60, 50, 40, 30, 20, 10,
+    ])
+
+    // 8) [C1-3]: Throwing custom sortFn during deferred deepest subRows sort MUST NOT wipe metadata
+    interface ThrowSortRow {
+      id: string
+      dept: string
+      val: number
+    }
+    let shouldThrowSort = true
+    const throwSortTable = constructTable({
+      features: groupSortFeatures,
+      data: [
+        { id: 't0', dept: 'Eng', val: 30 },
+        { id: 't1', dept: 'Eng', val: 10 },
+        { id: 't2', dept: 'Eng', val: 20 },
+      ] satisfies Array<ThrowSortRow>,
+      getRowId: (row) => row.id,
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        {
+          id: 'val',
+          accessorKey: 'val',
+          aggregationFn: 'sum',
+          sortFn: (rowA, rowB, colId) => {
+            if (shouldThrowSort) {
+              throw new Error('deferred sort boom')
+            }
+            return Number(rowA.getValue(colId)) - Number(rowB.getValue(colId))
+          },
+        },
+      ],
+      initialState: {
+        grouping: ['dept'],
+        sorting: [{ id: 'val', desc: false }],
+      },
+    })
+    const throwSorted = throwSortTable.getSortedRowModel()
+    const sortedGroupRow = throwSorted.rows[0]!
+    expect(Object.hasOwn(sortedGroupRow, 'subRows')).toBe(false)
+    expect(sortedGroupRow.getCanExpand()).toBe(true)
+    expect(() => sortedGroupRow.subRows).toThrow('deferred sort boom')
+    expect(Object.hasOwn(sortedGroupRow, 'subRows')).toBe(false)
+    // Raw-row metadata stays intact after throw so getCanExpand() does not re-trigger/fail
+    expect(sortedGroupRow.getCanExpand()).toBe(true)
+    shouldThrowSort = false
+    const recoveredLeaves = sortedGroupRow.subRows
+    expect(recoveredLeaves.map((r) => r.original.val)).toEqual([10, 20, 30])
+    expect(recoveredLeaves.map((r) => r.id)).toEqual(['t1', 't2', 't0'])
+    expect(Object.hasOwn(sortedGroupRow, 'subRows')).toBe(true)
+    expect(sortedGroupRow.subRows).toBe(recoveredLeaves)
+
+    // 9) [C1-4]: Grouped + sorted table with enableMultiRowSelection: false selects last row in SORTED order
+    const groupSortSelectFeatures = testFeatures({
+      aggregationFns,
+      columnGroupingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      groupedRowModel: createGroupedRowModel(),
+      rowAggregationFeature,
+      rowExpandingFeature,
+      rowSelectionFeature,
+      rowSortingFeature,
+      sortFns,
+      sortedRowModel: createSortedRowModel(),
+    })
+    const selSortTable = constructTable({
+      features: groupSortSelectFeatures,
+      data: [
+        { dept: 'Eng', score: 10 },
+        { dept: 'Eng', score: 30 },
+        { dept: 'Eng', score: 20 },
+      ],
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        {
+          id: 'score',
+          accessorKey: 'score',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+      enableMultiRowSelection: false,
+      initialState: {
+        grouping: ['dept'],
+        sorting: [{ id: 'score', desc: false }],
+        expanded: {},
+      },
+    })
+    selSortTable.toggleAllPageRowsSelected(true)
+    expect(selSortTable.store.state.rowSelection).toEqual({ '1': true })
+    expect(selSortTable.store.state.rowSelection['2']).toBeUndefined()
+    expect(
+      selSortTable
+        .getSelectedRowModel()
+        .rows.map((r) => [r.id, r.original.score]),
+    ).toEqual([['1', 30]])
   })
 })
