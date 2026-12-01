@@ -78,10 +78,10 @@ export function column_pin<
 
   table_setColumnPinning(column.table, (old) => {
     const prev = old as Partial<ColumnPinningState> | undefined
-    const next = (list: ReadonlyArray<string> | undefined, add: boolean) => {
-      const kept = list ? list.filter((id) => !idSet.has(id)) : []
-      return add ? kept.concat(columnIds) : kept
-    }
+    const next = (list: ReadonlyArray<string> | undefined, add: boolean) => [
+      ...(list ? list.filter((id) => !idSet.has(id)) : []),
+      ...(add ? columnIds : []),
+    ]
     return {
       start: next(prev?.start, position === 'start'),
       end: next(prev?.end, position === 'end'),
@@ -105,11 +105,12 @@ export function column_getCanPin<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  if (!(column.table.options.enableColumnPinning ?? true)) return false
-  const leafColumns = column.getLeafColumns() as Array<
-    Column_Internal<TFeatures, TData, TValue>
-  >
-  return leafColumns.some((leafColumn) => leafColumn.columnDef.enablePinning ?? true)
+  return (
+    (column.table.options.enableColumnPinning ?? true) &&
+    (
+      column.getLeafColumns() as Array<Column_Internal<TFeatures, TData, TValue>>
+    ).some((c) => c.columnDef.enablePinning ?? true)
+  )
 }
 
 /**
@@ -136,15 +137,11 @@ export function column_getIsPinned<
 ): ColumnPinningPosition | false {
   const pinnedMap = getPinnedColumnMap(column.table.atoms.columnPinning?.get())
   if (!pinnedMap) return false
+  if (!column.columns.length) return pinnedMap[column.id] ?? false
 
-  if (!column.columns.length) {
-    return pinnedMap[column.id] ?? false
-  }
-
-  const leafColumns = column.getLeafColumns()
   let result: ColumnPinningPosition = false
-  for (let i = 0; i < leafColumns.length; i++) {
-    const pos = pinnedMap[leafColumns[i]!.id]
+  for (const leaf of column.getLeafColumns()) {
+    const pos = pinnedMap[leaf.id]
     if (pos === 'start') return 'start'
     if (pos === 'end') result = 'end'
   }
@@ -168,7 +165,6 @@ export function column_getPinnedIndex<
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
   const position = column_getIsPinned(column)
-
   if (!position) return 0
   const ids: ReadonlyArray<string> | undefined =
     column.table.atoms.columnPinning?.get()?.[position]
@@ -274,18 +270,15 @@ export function table_resetColumnPinning<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
-  const initial = table.initialState.columnPinning as
-    | Partial<ColumnPinningState>
-    | undefined
-  table_setColumnPinning(
-    table,
-    defaultState
-      ? getDefaultColumnPinningState()
-      : {
-          start: cloneState(initial?.start ?? []),
-          end: cloneState(initial?.end ?? []),
-        },
-  )
+  const initial = defaultState
+    ? undefined
+    : (table.initialState.columnPinning as
+        | Partial<ColumnPinningState>
+        | undefined)
+  table_setColumnPinning(table, {
+    start: cloneState(initial?.start ?? []),
+    end: cloneState(initial?.end ?? []),
+  })
 }
 
 /**
@@ -307,11 +300,9 @@ export function table_getIsSomeColumnsPinned<
     | Partial<ColumnPinningState>
     | undefined
 
-  return Boolean(
-    position
-      ? pinningState?.[position]?.length
-      : pinningState?.start?.length || pinningState?.end?.length,
-  )
+  return !!(position
+    ? pinningState?.[position]?.length
+    : pinningState?.start?.length || pinningState?.end?.length)
 }
 
 // header groups

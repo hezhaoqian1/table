@@ -63,7 +63,7 @@ export function column_getAutoFilterFn<
   // rather than changing filter behavior based on which row happens to lead.
   for (let i = 0; i < rows.length; i++) {
     const rowValue = rows[i]!.getValue(column.id)
-    if (rowValue !== null && rowValue !== undefined) {
+    if (rowValue != null) {
       value = rowValue
       break
     }
@@ -113,21 +113,20 @@ export function column_getFilterFn<
 >(
   column: Column_Internal<TFeatures, TData, TValue>,
 ): FilterFn<TFeatures, TData> | undefined {
-  const filterFns: Record<string, FilterFn<TFeatures, TData>> | undefined =
-    column.table._rowModelFns.filterFns
-  const filterFn = isFunction(column.columnDef.filterFn)
-    ? column.columnDef.filterFn
-    : column.columnDef.filterFn === 'auto'
+  const opt = column.columnDef.filterFn
+  const filterFn = isFunction(opt)
+    ? opt
+    : opt === 'auto'
       ? column_getAutoFilterFn(column)
-      : filterFns?.[column.columnDef.filterFn as string]
+      : column.table._rowModelFns.filterFns?.[opt as string]
 
   if (
     process.env.NODE_ENV === 'development' &&
     !filterFn &&
-    column.columnDef.filterFn !== 'auto' // the auto picker warns on its own
+    opt !== 'auto' // the auto picker warns on its own
   ) {
     console.warn(
-      `filterFn '${String(column.columnDef.filterFn)}' for column '${column.id}' is not registered`,
+      `filterFn '${String(opt)}' for column '${column.id}' is not registered`,
     )
   }
 
@@ -235,21 +234,20 @@ export function column_setFilterValue<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>, value: any) {
+  const id = column.id
   table_setColumnFilters(column.table, (old) => {
     const filterFn = column_getFilterFn(column)
-    const previousFilter = old.find((d) => d.id === column.id)
-
+    const previousFilter = old.find((d) => d.id === id)
     const newFilter = functionalUpdate(value, previousFilter?.value)
 
     if (shouldAutoRemoveFilter(filterFn, newFilter, column)) {
-      return old.filter((d) => d.id !== column.id)
+      return old.filter((d) => d.id !== id)
     }
 
-    const newFilterObj = { id: column.id, value: newFilter }
-
+    const next = { id, value: newFilter }
     return previousFilter
-      ? old.map((d) => (d.id === column.id ? newFilterObj : d))
-      : [...old, newFilterObj]
+      ? old.map((d) => (d.id === id ? next : d))
+      : [...old, next]
   })
 }
 
@@ -273,17 +271,15 @@ export function table_setColumnFilters<
   updater: Updater<ColumnFiltersState>,
 ) {
   const leafColumnsById = table.getAllLeafColumnsById()
-
-  const updateFn = (old: ColumnFiltersState) =>
+  setStateSlice(table, 'columnFilters', (old) =>
     functionalUpdate(updater, old).filter((filter) => {
       const column = leafColumnsById[filter.id]
       return (
         !column ||
         !shouldAutoRemoveFilter(column_getFilterFn(column), filter.value, column)
       )
-    })
-
-  setStateSlice(table, 'columnFilters', updateFn)
+    }),
+  )
 }
 
 /**
@@ -332,9 +328,10 @@ export function shouldAutoRemoveFilter<
   value?: any,
   column?: Column_Internal<TFeatures, TData, TValue>,
 ) {
-  return value === undefined
-    ? true
-    : filterFn?.autoRemove
+  return (
+    value === undefined ||
+    (filterFn?.autoRemove
       ? !!filterFn.autoRemove(value, column as any)
-      : value === ''
+      : value === '')
+  )
 }

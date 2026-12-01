@@ -147,24 +147,17 @@ export function column_getAutoSortFn<
   }
 
   if (sortFnName) {
-    let sortFn = sortFns?.[sortFnName]
-
-    if (!sortFn) {
-      if (process.env.NODE_ENV === 'development') {
-        console.warn(
-          `sortFn '${sortFnName}' (auto) for column '${column.id}' is not registered`,
-        )
-      }
-
-      // String columns degrade to a registered text sort before basic
-      if (sortFnName === 'alphanumeric') {
-        sortFn = sortFns?.text
-      }
+    const sortFn = sortFns?.[sortFnName]
+    if (process.env.NODE_ENV === 'development' && !sortFn) {
+      console.warn(
+        `sortFn '${sortFnName}' (auto) for column '${column.id}' is not registered`,
+      )
     }
-
-    if (sortFn) {
-      return sortFn
-    }
+    return (
+      sortFn ??
+      (sortFnName === 'alphanumeric' ? sortFns?.text : undefined) ??
+      sortFn_basic
+    )
   }
 
   return sortFn_basic
@@ -193,12 +186,7 @@ export function column_getAutoSortDir<
 
   for (let i = 0; i < firstRows.length && i < 10; i++) {
     const value = firstRows[i]!.getValue(column.id)
-
-    if (value == null) {
-      continue
-    }
-
-    return typeof value === 'string' ? 'asc' : 'desc'
+    if (value != null) return typeof value === 'string' ? 'asc' : 'desc'
   }
 
   return 'desc'
@@ -221,22 +209,15 @@ export function column_getSortFn<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): SortFn<TFeatures, TData> {
-  const sortFns: Record<string, SortFn<TFeatures, TData>> | undefined =
-    column.table._rowModelFns.sortFns
+  const opt = column.columnDef.sortFn
+  if (isFunction(opt)) return opt
+  if (opt === 'auto') return column_getAutoSortFn(column)
 
-  if (isFunction(column.columnDef.sortFn)) {
-    return column.columnDef.sortFn
-  }
-
-  if (column.columnDef.sortFn === 'auto') {
-    return column_getAutoSortFn(column)
-  }
-
-  const sortFn = sortFns?.[column.columnDef.sortFn as string]
+  const sortFn = column.table._rowModelFns.sortFns?.[opt as string]
 
   if (process.env.NODE_ENV === 'development' && !sortFn) {
     console.warn(
-      `sortFn '${String(column.columnDef.sortFn)}' for column '${column.id}' is not registered`,
+      `sortFn '${String(opt)}' for column '${column.id}' is not registered`,
     )
   }
 
@@ -265,23 +246,23 @@ export function column_toggleSorting<
   multi?: boolean,
 ) {
   // this needs to be outside of table.setSorting to be in sync with rerender
-  const canMulti = Boolean(multi && column_getCanMultiSort(column))
-  const nextSortingOrder = column_getNextSortingOrder(column, canMulti)
-  const hasManualValue = desc !== undefined
+  const canMulti = !!(multi && column_getCanMultiSort(column))
+  const nextOrder = column_getNextSortingOrder(column, canMulti)
+  const id = column.id
 
   table_setSorting(column.table, (old) => {
-    const nextDesc = hasManualValue ? desc : nextSortingOrder === 'desc'
-    const isMultiMode = Boolean(old.length && canMulti)
-    const exists = old.some((d) => d.id === column.id)
+    const nextDesc = desc ?? nextOrder === 'desc'
+    const isMulti = !!(old.length && canMulti)
+    const exists = old.some((d) => d.id === id)
 
-    if (exists && !hasManualValue && !nextSortingOrder) {
-      return isMultiMode ? old.filter((d) => d.id !== column.id) : []
+    if (exists && desc === undefined && !nextOrder) {
+      return isMulti ? old.filter((d) => d.id !== id) : []
     }
-    if (!isMultiMode) return [{ id: column.id, desc: nextDesc }]
+    if (!isMulti) return [{ id, desc: nextDesc }]
     if (exists) {
-      return old.map((d) => (d.id === column.id ? { ...d, desc: nextDesc } : d))
+      return old.map((d) => (d.id === id ? { ...d, desc: nextDesc } : d))
     }
-    const next = [...old, { id: column.id, desc: nextDesc }]
+    const next = [...old, { id, desc: nextDesc }]
     next.splice(
       0,
       next.length - (column.table.options.maxMultiSortColCount ?? Infinity),
@@ -306,11 +287,11 @@ export function column_getFirstSortDir<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  const sortDescFirst =
-    column.columnDef.sortDescFirst ??
+  return (column.columnDef.sortDescFirst ??
     column.table.options.sortDescFirst ??
-    column_getAutoSortDir(column) === 'desc'
-  return sortDescFirst ? 'desc' : 'asc'
+    column_getAutoSortDir(column) === 'desc')
+    ? 'desc'
+    : 'asc'
 }
 
 /**
@@ -329,21 +310,16 @@ export function column_getNextSortingOrder<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>, multi?: boolean) {
-  const firstSortDirection = column_getFirstSortDir(column)
-  const isSorted = column_getIsSorted(column)
-
-  if (!isSorted) {
-    return firstSortDirection
-  }
-
-  if (
-    isSorted !== firstSortDirection &&
-    (column.table.options.enableSortingRemoval ?? true) && // If enableSortRemove, enable in general
-    (!multi || (column.table.options.enableMultiRemove ?? true)) // If multi, don't allow if enableMultiRemove))
-  ) {
-    return false
-  }
-  return isSorted === 'desc' ? 'asc' : 'desc'
+  const first = column_getFirstSortDir(column)
+  const cur = column_getIsSorted(column)
+  if (!cur) return first
+  return cur !== first &&
+    (column.table.options.enableSortingRemoval ?? true) &&
+    (!multi || (column.table.options.enableMultiRemove ?? true))
+    ? false
+    : cur === 'desc'
+      ? 'asc'
+      : 'desc'
 }
 
 /**
@@ -408,10 +384,8 @@ export function column_getIsSorted<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): false | SortDirection {
-  const columnSort = column.table.atoms.sorting
-    ?.get()
-    ?.find((d) => d.id === column.id)
-  return !columnSort ? false : columnSort.desc ? 'desc' : 'asc'
+  const s = column.table.atoms.sorting?.get()?.find((d) => d.id === column.id)
+  return s ? (s.desc ? 'desc' : 'asc') : false
 }
 
 /**

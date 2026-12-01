@@ -22,25 +22,19 @@ export function row_getPinnedVisibleCells<
   const pinnedIds = row.table.atoms.columnPinning?.get()?.[position]
   if (!pinnedIds?.length) return []
 
-  const hasVisibilityFeature =
+  const columnVisibility =
     typeof (row as { getVisibleCellsByColumnId?: unknown })
       .getVisibleCellsByColumnId === 'function'
-  const columnVisibility = hasVisibilityFeature
-    ? row.table.atoms.columnVisibility?.get()
-    : undefined
+      ? row.table.atoms.columnVisibility?.get()
+      : undefined
   const hasVisibilityMap =
-    columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
+    !!columnVisibility && hasOwnCacheKey(columnVisibility)
 
-  const allCells = row.getAllCells()
   const cellsById = makeObjectMap<Cell<TFeatures, TData, unknown>>()
-  for (let j = 0; j < allCells.length; j++) {
-    const c = allCells[j]!
-    cellsById[c.column.id] = c
-  }
+  for (const c of row.getAllCells()) cellsById[c.column.id] = c
 
   const cells: Array<Cell<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < pinnedIds.length; i++) {
-    const columnId = pinnedIds[i]!
+  for (const columnId of pinnedIds) {
     if (
       hasVisibilityMap &&
       hasOwn(columnVisibility, columnId) &&
@@ -101,8 +95,8 @@ export function table_getRegionLeafColumns<
   if (!pinnedIds?.length) return []
   const leafColumnsById = table.getAllLeafColumnsById()
   const result: Array<Column<TFeatures, TData, unknown>> = []
-  for (let i = 0; i < pinnedIds.length; i++) {
-    const column = leafColumnsById[pinnedIds[i]!]
+  for (const id of pinnedIds) {
+    const column = leafColumnsById[id]
     if (column) result.push(column)
   }
   return result

@@ -4,7 +4,6 @@ import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
 import type { PaginationState } from './rowPaginationFeature.types'
 
-const defaultPageIndex = 0
 const defaultPageSize = 10
 
 /**
@@ -20,7 +19,7 @@ const defaultPageSize = 10
  */
 export function getDefaultPaginationState(): PaginationState {
   return {
-    pageIndex: defaultPageIndex,
+    pageIndex: 0,
     pageSize: defaultPageSize,
   }
 }
@@ -42,17 +41,15 @@ export function table_autoResetPageIndex<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
   if (
-    table.options.autoResetAll ??
-    table.options.autoResetPageIndex ??
-    !table.options.manualPagination
+    (table.options.autoResetAll ??
+      table.options.autoResetPageIndex ??
+      !table.options.manualPagination) &&
+    (table.atoms.pagination?.get()?.pageIndex ?? 0) !== 0
   ) {
     // Auto resets are fire-and-forget, so skip the reset entirely when
     // already on the default page. Routing a no-op through the pagination
     // handler would still run user `onPaginationChange` side effects (such
     // as refetching) on every data, filter, sort, or grouping change.
-    const currentPageIndex =
-      table.atoms.pagination?.get()?.pageIndex ?? defaultPageIndex
-    if (currentPageIndex === defaultPageIndex) return
     table_resetPageIndex(table, true)
   }
 }
@@ -119,21 +116,15 @@ export function table_setPageIndex<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, updater: Updater<number>) {
   table_setPagination(table, (old) => {
-    let pageIndex = functionalUpdate(updater, old.pageIndex)
-
-    const pageCount = table.options.pageCount
-    const maxPageIndex =
-      pageCount === undefined || pageCount === -1 || Number.isNaN(pageCount)
+    const raw = functionalUpdate(updater, old.pageIndex)
+    const pc = table.options.pageCount
+    const max =
+      pc === undefined || pc === -1 || Number.isNaN(pc)
         ? Number.MAX_SAFE_INTEGER
-        : pageCount - 1
-
-    pageIndex = Number.isNaN(pageIndex)
-      ? 0
-      : Math.max(0, Math.min(pageIndex, maxPageIndex))
-
+        : pc - 1
     return {
       ...old,
-      pageIndex,
+      pageIndex: Number.isNaN(raw) ? 0 : Math.max(0, Math.min(raw, max)),
     }
   })
 }
@@ -156,9 +147,7 @@ export function table_resetPageIndex<
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
   table_setPageIndex(
     table,
-    defaultState
-      ? defaultPageIndex
-      : (table.initialState.pagination?.pageIndex ?? defaultPageIndex),
+    defaultState ? 0 : (table.initialState.pagination?.pageIndex ?? 0),
   )
 }
 
@@ -203,19 +192,13 @@ export function table_setPageSize<
 >(table: Table_Internal<TFeatures, TData>, updater: Updater<number>) {
   table_setPagination(table, (old) => {
     const rawSize = functionalUpdate(updater, old.pageSize)
-    if (Number.isNaN(rawSize)) {
-      return old
-    }
+    if (Number.isNaN(rawSize)) return old
     const pageSize = Math.max(1, rawSize)
-    const topRowIndex =
+    const top =
       old.pageSize > 0 && old.pageIndex > 0 ? old.pageSize * old.pageIndex : 0
-    const pageIndex = Number.isFinite(topRowIndex)
-      ? Math.floor(topRowIndex / pageSize)
-      : 0
-
     return {
       ...old,
-      pageIndex,
+      pageIndex: Number.isFinite(top) ? Math.floor(top / pageSize) : 0,
       pageSize,
     }
   })
@@ -236,11 +219,10 @@ export function table_getPageOptions<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const pageCount = table_getPageCount(table)
-  if (!Number.isFinite(pageCount) || pageCount <= 0) {
-    return []
-  }
-  return Array.from({ length: Math.floor(pageCount) }, (_, i) => i)
+  const pc = table_getPageCount(table)
+  return Number.isFinite(pc) && pc > 0
+    ? Array.from({ length: Math.floor(pc) }, (_, i) => i)
+    : []
 }
 
 /**
@@ -276,11 +258,11 @@ export function table_getCanNextPage<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const pageIndex = table.atoms.pagination?.get()?.pageIndex ?? defaultPageIndex
-
-  const pageCount = table_getPageCount(table)
-
-  return pageCount === -1 || (pageCount !== 0 && pageIndex < pageCount - 1)
+  const pc = table_getPageCount(table)
+  return (
+    pc === -1 ||
+    (pc !== 0 && (table.atoms.pagination?.get()?.pageIndex ?? 0) < pc - 1)
+  )
 }
 
 /**
@@ -298,11 +280,11 @@ export function table_getCanLastPage<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const pageIndex = table.atoms.pagination?.get()?.pageIndex ?? defaultPageIndex
-  const pageCount = table_getPageCount(table)
-
+  const pc = table_getPageCount(table)
   return (
-    Number.isFinite(pageCount) && pageCount > 0 && pageIndex < pageCount - 1
+    Number.isFinite(pc) &&
+    pc > 0 &&
+    (table.atoms.pagination?.get()?.pageIndex ?? 0) < pc - 1
   )
 }
 
@@ -374,13 +356,8 @@ export function table_lastPage<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const pageCount = table_getPageCount(table)
-
-  if (!Number.isFinite(pageCount) || pageCount <= 0) {
-    return
-  }
-
-  return table_setPageIndex(table, pageCount - 1)
+  const pc = table_getPageCount(table)
+  if (Number.isFinite(pc) && pc > 0) table_setPageIndex(table, pc - 1)
 }
 
 /**
@@ -398,23 +375,17 @@ export function table_getPageCount<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const configuredPageCount = table.options.pageCount
-  if (configuredPageCount != null) {
-    return configuredPageCount
-  }
+  const configured = table.options.pageCount
+  if (configured != null) return configured
 
   const rowCount = table_getRowCount(table)
   const pageSize = table.atoms.pagination?.get()?.pageSize ?? defaultPageSize
 
-  if (Number.isNaN(pageSize) || pageSize <= 0) {
-    return 0
-  }
-
-  if (pageSize === Infinity && Number.isFinite(rowCount) && rowCount > 0) {
-    return 1
-  }
-
-  return Math.ceil(rowCount / pageSize)
+  return !(pageSize > 0)
+    ? 0
+    : pageSize === Infinity && Number.isFinite(rowCount) && rowCount > 0
+      ? 1
+      : Math.ceil(rowCount / pageSize)
 }
 
 /**

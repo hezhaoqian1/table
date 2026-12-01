@@ -5,6 +5,7 @@ import {
 } from '../../core/internalCache'
 import {
   copyInstancePropertiesWithoutMemos,
+  flattenBy,
   hasOwn,
   makeObjectMap,
 } from '../../utils'
@@ -19,12 +20,7 @@ export function sameArray(
   a: ReadonlyArray<unknown>,
   b: ReadonlyArray<unknown>,
 ): boolean {
-  const len = a.length
-  if (len !== b.length) return false
-  for (let i = 0; i < len; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
+  return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
 function cloneRowWithSubRows<
@@ -34,7 +30,6 @@ function cloneRowWithSubRows<
   row: Row<TFeatures, TData> & Partial<Row_ColumnFiltering<TFeatures, TData>>,
   subRows: Array<Row<TFeatures, TData>>,
   table: Table_Internal<TFeatures, TData>,
-  hasExtraInitFns: boolean,
 ): Row<TFeatures, TData> {
   const newRow = Object.create(
     Object.getPrototypeOf(row),
@@ -42,12 +37,7 @@ function cloneRowWithSubRows<
   copyInstancePropertiesWithoutMemos(newRow, row)
   newRow._displayIndexCache = -1
   newRow.subRows = subRows
-  if (hasExtraInitFns) {
-    const initFns = table._rowInstanceInitFns
-    for (let i = 0; i < initFns.length; i++) {
-      initFns[i]!(newRow)
-    }
-  }
+  for (const fn of table._rowInstanceInitFns) fn(newRow)
   if (!hasOwn(row, 'columnFilters')) copyLazyRowFilters(newRow, row)
   return newRow
 }
@@ -67,20 +57,13 @@ export function buildFilteredRowModel<
   sourceRowModel?: RowModel<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
   const out = { rows } as RowModel<TFeatures, TData>
-  defineLazyProp(out, 'flatRows', () => {
-    if (isFlat) return rows.slice()
-    const flat: Array<Row<TFeatures, TData>> = []
-    addSubRowsToFlatArray(rows, flat)
-    return flat
-  })
+  defineLazyProp(out, 'flatRows', () =>
+    isFlat ? rows.slice() : flattenBy(rows, (r) => r.subRows),
+  )
   defineLazyProp(out, 'rowsById', () => {
     if (sourceRowModel) return sourceRowModel.rowsById
-    const flat = isFlat ? rows : out.flatRows
     const map = makeObjectMap<Row<TFeatures, TData>>()
-    for (let i = 0; i < flat.length; i++) {
-      const r = flat[i]!
-      map[r.id] = r
-    }
+    for (const r of isFlat ? rows : out.flatRows) map[r.id] = r
     return map
   })
   if (isFlat) flatFilteredRowModels.add(out)
@@ -137,9 +120,8 @@ export function filterRows<
   filterRowImpl: (row: Row<TFeatures, TData>) => any,
   table: Table_Internal<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
-  const fromLeafs = Boolean(table.options.filterFromLeafRows)
+  const fromLeafs = !!table.options.filterFromLeafRows
   const maxDepth = table.options.maxLeafRowFilterDepth ?? 100
-  const hasExtraInitFns = table._rowInstanceInitFns.length > 0
   let hasSubRows = false
 
   const recurse = (
@@ -149,8 +131,7 @@ export function filterRows<
     depth = 0,
   ) => {
     const out: Array<Row<TFeatures, TData>> = []
-    for (let i = 0; i < list.length; i++) {
-      const row = list[i]!
+    for (const row of list) {
       if (!fromLeafs && !filterRowImpl(row)) continue
       if (row.subRows.length && depth < maxDepth) {
         const subRows = recurse(row.subRows, depth + 1)
@@ -159,7 +140,7 @@ export function filterRows<
           out.push(
             sameArray(row.subRows, subRows)
               ? row
-              : cloneRowWithSubRows(row, subRows, table, hasExtraInitFns),
+              : cloneRowWithSubRows(row, subRows, table),
           )
         }
       } else if (!fromLeafs || filterRowImpl(row)) {
@@ -171,20 +152,4 @@ export function filterRows<
   }
 
   return buildFilteredRowModel(recurse(rows), !hasSubRows)
-}
-
-function addSubRowsToFlatArray<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(
-  subRows: Array<Row<TFeatures, TData>>,
-  flatRows: Array<Row<TFeatures, TData>>,
-): void {
-  for (let i = 0; i < subRows.length; i++) {
-    const subRow = subRows[i]!
-    flatRows.push(subRow)
-    if (subRow.subRows.length) {
-      addSubRowsToFlatArray(subRow.subRows, flatRows)
-    }
-  }
 }

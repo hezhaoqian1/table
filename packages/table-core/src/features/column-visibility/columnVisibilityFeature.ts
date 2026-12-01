@@ -38,22 +38,26 @@ function getVisCached<
   const allCells = row.getAllCells()
   const pin = byId ? undefined : rowTable.atoms.columnPinning?.get()
   const vis = rowTable.atoms.columnVisibility?.get()
-  const entry = getRowCellCacheEntry(rowTable, row) as unknown as {
-    vc?: [unknown, unknown, unknown, unknown]
-    vb?: [unknown, unknown, unknown, unknown]
-  }
-  const slot = byId
-    ? (entry.vb ??= [undefined, undefined, undefined, undefined])
-    : (entry.vc ??= [undefined, undefined, undefined, undefined])
+  const entry = getRowCellCacheEntry(rowTable, row) as unknown as Record<
+    string,
+    [unknown, unknown, unknown, unknown] | undefined
+  >
+  const slot = (entry[byId ? 'vb' : 'vc'] ??= [
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ])
   if (slot[0] && slot[1] === allCells && slot[2] === pin && slot[3] === vis) {
     return slot[0] as T
   }
+  const res = byId
+    ? row_getVisibleCellsByColumnId(row)
+    : row_getVisibleCells(row)
   slot[1] = allCells
   slot[2] = pin
   slot[3] = vis
-  return (slot[0] = byId
-    ? row_getVisibleCellsByColumnId(row)
-    : row_getVisibleCells(row)) as T
+  return (slot[0] = res) as T
 }
 
 /**

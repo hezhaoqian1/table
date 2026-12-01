@@ -40,27 +40,27 @@ function getPinnedCellsCached<
   const allCells = mode === 2 || ids?.length ? row.getAllCells() : undefined
   const key = mode === 2 ? pin : allCells ? ids : 0
   const vis = allCells ? rowTable.atoms.columnVisibility?.get() : undefined
-  const entry = getRowCellCacheEntry(rowTable, row) as unknown as {
-    s?: [unknown, unknown, unknown, unknown]
-    e?: [unknown, unknown, unknown, unknown]
-    cc?: [unknown, unknown, unknown, unknown]
-  }
-  const slot =
-    mode === 2
-      ? (entry.cc ??= [undefined, undefined, undefined, undefined])
-      : mode === 1
-        ? (entry.e ??= [undefined, undefined, undefined, undefined])
-        : (entry.s ??= [undefined, undefined, undefined, undefined])
+  const entry = getRowCellCacheEntry(rowTable, row) as unknown as Record<
+    string,
+    [unknown, unknown, unknown, unknown] | undefined
+  >
+  const slot = (entry[mode === 2 ? 'cc' : mode ? 'e' : 's'] ??= [
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ])
   if (slot[0] && slot[1] === allCells && slot[2] === key && slot[3] === vis) {
     return slot[0] as Array<Cell<TFeatures, TData, unknown>>
   }
+  const res =
+    mode === 2
+      ? row_getCenterVisibleCells(row)
+      : row_getPinnedVisibleCells(row, mode ? 'end' : 'start')
   slot[1] = allCells
   slot[2] = key
   slot[3] = vis
-  return (slot[0] =
-    mode === 2
-      ? row_getCenterVisibleCells(row)
-      : row_getPinnedVisibleCells(row, mode ? 'end' : 'start'))
+  return (slot[0] = res)
 }
 
 /**
@@ -122,10 +122,10 @@ export const columnPinningFeature: TableFeature = {
     for (const pos of ['start', 'center', 'end'] as const) {
       const P = pos[0]!.toUpperCase() + pos.slice(1)
       const isCenter = pos === 'center'
-      const getPin = () =>
-        isCenter
-          ? table.atoms.columnPinning?.get()
-          : table.atoms.columnPinning?.get()?.[pos]
+      const getPin = () => {
+        const p = table.atoms.columnPinning?.get()
+        return isCenter ? p : p?.[pos]
+      }
       const hDeps = () => [t[`get${P}HeaderGroups`]!()]
       assignTableAPIs('columnPinningFeature', table, {
         [`table_get${P}HeaderGroups`]: {

@@ -23,16 +23,15 @@ export function createPaginatedRowModel<
       feature: 'rowPaginationFeature',
       table,
       fnName: 'table.getPaginatedRowModel',
-      memoDeps: () => [
-        table.getPrePaginatedRowModel(),
-        table.atoms.pagination?.get(),
-        !table.options.paginateExpandedRows
-          ? table.atoms.expanded?.get()
-          : undefined,
-        !table.options.paginateExpandedRows
-          ? table.options.getIsRowExpanded
-          : undefined,
-      ],
+      memoDeps: () => {
+        const unpaginated = !table.options.paginateExpandedRows
+        return [
+          table.getPrePaginatedRowModel(),
+          table.atoms.pagination?.get(),
+          unpaginated ? table.atoms.expanded?.get() : undefined,
+          unpaginated ? table.options.getIsRowExpanded : undefined,
+        ]
+      },
       fn: () => _createPaginatedRowModel(table),
     })
   }
@@ -53,12 +52,7 @@ function _createPaginatedRowModel<
   const rows = prePaginatedRowModel.rows
   let paginatedRows = rows
 
-  if (
-    Number.isNaN(pageIndex) ||
-    pageIndex < 0 ||
-    Number.isNaN(pageSize) ||
-    pageSize <= 0
-  ) {
+  if (!(pageIndex >= 0) || !(pageSize > 0)) {
     paginatedRows = []
   } else if (pageSize !== Infinity || pageIndex !== 0) {
     const pageStart = pageSize * pageIndex
@@ -67,27 +61,16 @@ function _createPaginatedRowModel<
     paginatedRows = rows.slice(pageStart, pageEnd)
   }
 
-  let paginatedRowModel: RowModel<TFeatures, TData>
-  let expandedUnchanged = true
+  const pageModel = { rows: paginatedRows } as RowModel<TFeatures, TData>
+  defineLazyProp(pageModel, 'rowsById', () => prePaginatedRowModel.rowsById)
+  let paginatedRowModel = pageModel
 
   if (!table.options.paginateExpandedRows) {
-    const pageInput = { rows: paginatedRows } as RowModel<TFeatures, TData>
-    defineLazyProp(pageInput, 'flatRows', () => prePaginatedRowModel.flatRows)
-    defineLazyProp(pageInput, 'rowsById', () => prePaginatedRowModel.rowsById)
-    paginatedRowModel = expandRowModel(table, pageInput)
-    expandedUnchanged = paginatedRowModel === pageInput
-  } else {
-    paginatedRowModel = {
-      rows: paginatedRows,
-    } as RowModel<TFeatures, TData>
-    defineLazyProp(
-      paginatedRowModel,
-      'rowsById',
-      () => prePaginatedRowModel.rowsById,
-    )
+    defineLazyProp(pageModel, 'flatRows', () => prePaginatedRowModel.flatRows)
+    paginatedRowModel = expandRowModel(table, pageModel)
   }
 
-  if (expandedUnchanged && paginatedRows === rows) {
+  if (paginatedRowModel === pageModel && paginatedRows === rows) {
     defineLazyProp(
       paginatedRowModel,
       'flatRows',
@@ -96,14 +79,7 @@ function _createPaginatedRowModel<
   } else {
     defineLazyProp(paginatedRowModel, 'flatRows', () => {
       const pageRows = paginatedRowModel.rows
-      let hasSubRows = false
-      for (let i = 0; i < pageRows.length; i++) {
-        if (pageRows[i]!.subRows.length) {
-          hasSubRows = true
-          break
-        }
-      }
-      if (!hasSubRows) return pageRows.slice()
+      if (!pageRows.some((r) => r.subRows.length)) return pageRows.slice()
 
       const flatRows: Array<Row<TFeatures, TData>> = []
 
@@ -115,15 +91,10 @@ function _createPaginatedRowModel<
         if (seenFlatRows.has(row.id)) return
         seenFlatRows.add(row.id)
         flatRows.push(row)
-        const subRows = row.subRows
-        for (let i = 0; i < subRows.length; i++) {
-          handleRow(subRows[i]!)
-        }
+        for (const sub of row.subRows) handleRow(sub)
       }
 
-      for (let i = 0; i < pageRows.length; i++) {
-        handleRow(pageRows[i]!)
-      }
+      for (const r of pageRows) handleRow(r)
       return flatRows
     })
   }

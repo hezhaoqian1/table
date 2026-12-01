@@ -5,11 +5,10 @@ import {
   makeObjectMap,
   setStateSlice,
 } from '../../utils'
-import type { GroupingState } from '../column-grouping/columnGroupingFeature.types'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
-import type { Column, Column_Internal } from '../../types/Column'
+import type { Column_Internal } from '../../types/Column'
 import type { ColumnPinningPosition } from '../column-pinning/columnPinningFeature.types'
 import type {
   ColumnIndexes,
@@ -46,24 +45,18 @@ export function table_getColumnIndexes<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>): ColumnIndexes {
-  const buildIndexes = (
-    columns: ReadonlyArray<
-      | Column<TFeatures, TData, unknown>
-      | Column_Internal<TFeatures, TData, unknown>
-    >,
-  ): Record<string, number> => {
+  const build = (pos?: ColumnPinningPosition | 'center') => {
     const indexes = makeObjectMap<number>()
-    for (let i = 0; i < columns.length; i++) {
-      indexes[columns[i]!.id] = i
-    }
+    const cols = getPinnedVisibleLeafColumns(table, pos)
+    for (let i = 0; i < cols.length; i++) indexes[cols[i]!.id] = i
     return indexes
   }
 
   return {
-    all: buildIndexes(getPinnedVisibleLeafColumns(table)),
-    center: buildIndexes(getPinnedVisibleLeafColumns(table, 'center')),
-    start: buildIndexes(getPinnedVisibleLeafColumns(table, 'start')),
-    end: buildIndexes(getPinnedVisibleLeafColumns(table, 'end')),
+    all: build(),
+    center: build('center'),
+    start: build('start'),
+    end: build('end'),
   }
 }
 
@@ -112,8 +105,9 @@ export function column_getIsFirstColumn<
   column: Column_Internal<TFeatures, TData, TValue>,
   position?: ColumnPinningPosition | 'center',
 ) {
-  const columns = getPinnedVisibleLeafColumns(column.table, position)
-  return columns[0]?.id === column.id
+  return (
+    getPinnedVisibleLeafColumns(column.table, position)[0]?.id === column.id
+  )
 }
 
 /**
@@ -134,8 +128,9 @@ export function column_getIsLastColumn<
   column: Column_Internal<TFeatures, TData, TValue>,
   position?: ColumnPinningPosition | 'center',
 ) {
-  const columns = getPinnedVisibleLeafColumns(column.table, position)
-  return columns[columns.length - 1]?.id === column.id
+  return (
+    getPinnedVisibleLeafColumns(column.table, position).at(-1)?.id === column.id
+  )
 }
 
 /**
@@ -188,12 +183,9 @@ function reorderColumns<
 ): Array<Column_Internal<TFeatures, TData, unknown>> {
   const ordered: Array<Column_Internal<TFeatures, TData, unknown>> = []
   const rem = columns.slice()
-  for (let i = 0; i < orderIds.length; i++) {
-    const id = orderIds[i]!
+  for (const id of orderIds) {
     const idx = rem.findIndex((c) => c.id === id)
-    if (idx !== -1) {
-      ordered.push(dedupe ? rem.splice(idx, 1)[0]! : rem[idx]!)
-    }
+    if (idx !== -1) ordered.push(dedupe ? rem.splice(idx, 1)[0]! : rem[idx]!)
   }
   return ordered.concat(
     dedupe ? rem : rem.filter((c) => !orderIds.includes(c.id)),
@@ -243,16 +235,12 @@ export function orderColumns<
   table: Table_Internal<TFeatures, TData>,
   leafColumns: Array<Column_Internal<TFeatures, TData, unknown>>,
 ) {
-  const grouping = table.atoms.grouping?.get() ?? ([] as GroupingState)
-  const { groupedColumnMode } = table.options
+  const grouping = table.atoms.grouping?.get()
+  const mode = table.options.groupedColumnMode
 
-  if (!grouping.length || !groupedColumnMode) {
-    return leafColumns
-  }
+  if (!grouping?.length || !mode) return leafColumns
 
-  if (groupedColumnMode === 'remove') {
-    return leafColumns.filter((col) => !grouping.includes(col.id))
-  }
-
-  return reorderColumns(leafColumns, grouping, false)
+  return mode === 'remove'
+    ? leafColumns.filter((col) => !grouping.includes(col.id))
+    : reorderColumns(leafColumns, grouping, false)
 }

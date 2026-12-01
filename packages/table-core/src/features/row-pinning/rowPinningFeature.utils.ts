@@ -37,7 +37,7 @@ function getPinnedRowMap(
     ['bottom', bottom],
     ['top', top],
   ] as const) {
-    if (ids) for (let i = 0; i < ids.length; i++) map[ids[i]!] = pos
+    if (ids) for (const id of ids) map[id] = pos
   }
   pinnedRowMapCache.set(rowPinning, map)
   return map
@@ -135,19 +135,9 @@ export function table_getIsSomeRowsPinned<
     | Partial<RowPinningState>
     | undefined
 
-  return Boolean(
-    position
-      ? rowPinning?.[position]?.length
-      : rowPinning?.top?.length || rowPinning?.bottom?.length,
-  )
-}
-
-function stockRowIndex<TFeatures extends TableFeatures, TData extends RowData>(
-  rows: ReadonlyArray<Row<TFeatures, TData>>,
-  id: string,
-): number {
-  const idx = +id
-  return idx >= 0 && rows[idx]?.id === id ? idx : -1
+  return !!(position
+    ? rowPinning?.[position]?.length
+    : rowPinning?.top?.length || rowPinning?.bottom?.length)
 }
 
 function table_getPinnedRows<
@@ -161,11 +151,6 @@ function table_getPinnedRows<
   if (!pinnedRowIds?.length) return []
 
   const result: Array<Row<TFeatures, TData>> = []
-  const pushPinned = (row: Row<TFeatures, TData>) => {
-    ;(row as Row<TFeatures, TData> & { position?: RowPinningPosition }).position =
-      position
-    result.push(row)
-  }
 
   if (table.options.keepPinnedRows ?? true) {
     // get all rows that are pinned even if they would not be otherwise
@@ -173,47 +158,52 @@ function table_getPinnedRows<
     const prePaginated = table.getPrePaginatedRowModel()
     const core = table.getCoreRowModel()
     const flatStock = prePaginated === core && isStockFlatRowModel(core, true)
-    let preById: Record<string, Row<TFeatures, TData>> | undefined
+    const preById = flatStock ? undefined : prePaginated.rowsById
     let coreById: Record<string, Row<TFeatures, TData>> | undefined
 
-    for (let i = 0; i < pinnedRowIds.length; i++) {
-      const rowId = pinnedRowIds[i]!
+    for (const rowId of pinnedRowIds) {
+      const idx = +rowId
       const fullRow = flatStock
-        ? core.rows[stockRowIndex(core.rows, rowId)]
-        : hasOwn((preById ??= prePaginated.rowsById), rowId)
-          ? preById[rowId]
+        ? idx >= 0 && core.rows[idx]?.id === rowId
+          ? core.rows[idx]
+          : undefined
+        : hasOwn(preById!, rowId)
+          ? preById![rowId]
           : core !== prePaginated &&
               hasOwn((coreById ??= core.rowsById), rowId)
             ? coreById[rowId]
             : undefined
-      if (fullRow && getIsAllParentsExpanded(fullRow)) pushPinned(fullRow)
+      if (fullRow && getIsAllParentsExpanded(fullRow)) result.push(fullRow)
     }
-    return result
+  } else {
+    // else get only visible rows that are pinned (O(N + P), preserves order & duplicates)
+    const visibleRows = table.getRowModel().rows
+    const wanted = makeObjectMap<Row<TFeatures, TData> | null>()
+    let remaining = 0
+    for (const rowId of pinnedRowIds) {
+      if (!(rowId in wanted)) {
+        wanted[rowId] = null
+        remaining++
+      }
+    }
+
+    for (let i = 0; i < visibleRows.length; i++) {
+      const row = visibleRows[i]!
+      if (wanted[row.id] === null) {
+        wanted[row.id] = row
+        if (!--remaining) break
+      }
+    }
+
+    for (const rowId of pinnedRowIds) {
+      const row = wanted[rowId]
+      if (row) result.push(row)
+    }
   }
 
-  // else get only visible rows that are pinned (O(N + P), preserves order & duplicates)
-  const visibleRows = table.getRowModel().rows
-  const wanted = makeObjectMap<Row<TFeatures, TData> | null>()
-  let remaining = 0
-  for (let i = 0; i < pinnedRowIds.length; i++) {
-    const rowId = pinnedRowIds[i]!
-    if (!(rowId in wanted)) {
-      wanted[rowId] = null
-      remaining++
-    }
-  }
-
-  for (let i = 0; i < visibleRows.length; i++) {
-    const row = visibleRows[i]!
-    if (wanted[row.id] === null) {
-      wanted[row.id] = row
-      if (--remaining === 0) break
-    }
-  }
-
-  for (let i = 0; i < pinnedRowIds.length; i++) {
-    const row = wanted[pinnedRowIds[i]!]
-    if (row) pushPinned(row)
+  for (const row of result) {
+    ;(row as Row<TFeatures, TData> & { position?: RowPinningPosition }).position =
+      position
   }
   return result
 }
@@ -367,11 +357,10 @@ export function row_pin<TFeatures extends TableFeatures, TData extends RowData>(
 
   table_setRowPinning(row.table, (old) => {
     const prev = old as Partial<RowPinningState> | undefined
-    const next = (list: ReadonlyArray<string> | undefined, add: boolean) => {
-      const kept = list ? list.filter((id) => !rowIds.has(id)) : []
-      if (add) for (const id of rowIds) kept.push(id)
-      return kept
-    }
+    const next = (list: ReadonlyArray<string> | undefined, add: boolean) => [
+      ...(list ? list.filter((id) => !rowIds.has(id)) : []),
+      ...(add ? rowIds : []),
+    ]
     return {
       top: next(prev?.top, position === 'top'),
       bottom: next(prev?.bottom, position === 'bottom'),

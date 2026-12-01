@@ -37,9 +37,7 @@ function isColIdVisible(
   columnVisibility: ColumnVisibilityState,
   id: string,
 ): boolean {
-  return (
-    (hasOwn(columnVisibility, id) ? columnVisibility[id] : undefined) ?? true
-  )
+  return !hasOwn(columnVisibility, id) || (columnVisibility[id] ?? true)
 }
 
 function isColVis<
@@ -68,22 +66,15 @@ export function column_toggleVisibility<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>, visible?: boolean): void {
-  if (column_getCanHide(column)) {
-    table_setColumnVisibility(column.table, (old) => {
-      const next = Object.assign(makeObjectMap<boolean>(), old)
-      const nextVisible = visible ?? !isColVis(column)
-
-      const leafColumns = column.getLeafColumns()
-      for (let i = 0; i < leafColumns.length; i++) {
-        const leafColumn = leafColumns[i]!
-        if (column_getCanHide(leafColumn)) {
-          next[leafColumn.id] = nextVisible
-        }
-      }
-
-      return next
-    })
-  }
+  if (!column_getCanHide(column)) return
+  table_setColumnVisibility(column.table, (old) => {
+    const next = Object.assign(makeObjectMap<boolean>(), old)
+    const nextVisible = visible ?? !isColVis(column)
+    for (const leaf of column.getLeafColumns()) {
+      if (column_getCanHide(leaf)) next[leaf.id] = nextVisible
+    }
+    return next
+  })
 }
 
 /**
@@ -103,15 +94,12 @@ export function column_getIsVisible<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): boolean {
-  const columnVisibility = column.table.atoms.columnVisibility?.get()
-  if (!columnVisibility) return true
-
-  const childColumns = column.columns
-  if (childColumns.length) {
-    return childColumns.some(isColVis)
-  }
-
-  return isColIdVisible(columnVisibility, column.id)
+  const vis = column.table.atoms.columnVisibility?.get()
+  return !vis
+    ? true
+    : column.columns.length
+      ? column.columns.some(isColVis)
+      : isColIdVisible(vis, column.id)
 }
 
 /**
@@ -159,11 +147,11 @@ export function column_getToggleVisibilityHandler<
   }
 }
 
-interface VisibleCellsPlan {
-  vis: unknown
-  pin: unknown
-  order: ReadonlyArray<number> | null
-}
+type VisibleCellsPlan = readonly [
+  unknown,
+  unknown,
+  ReadonlyArray<number> | null,
+]
 
 const visibleCellsPlanCache = /* @__PURE__ */ new WeakMap<
   object,
@@ -177,15 +165,11 @@ function getVisibleCellsPlan<
   table: Table_Internal<TFeatures, TData>,
   leafColumns: ReadonlyArray<{ readonly id: string }>,
   columnVisibility: ColumnVisibilityState | undefined,
-): VisibleCellsPlan {
+): ReadonlyArray<number> | null {
   const columnPinning = table.atoms.columnPinning?.get()
   const cached = visibleCellsPlanCache.get(leafColumns)
-  if (
-    cached &&
-    cached.vis === columnVisibility &&
-    cached.pin === columnPinning
-  ) {
-    return cached
+  if (cached && cached[0] === columnVisibility && cached[1] === columnPinning) {
+    return cached[2]
   }
 
   const len = leafColumns.length
@@ -203,17 +187,14 @@ function getVisibleCellsPlan<
     visibleIndices,
     (idx) => leafColumns[idx]!.id,
   )
-
-  const isIdentity =
-    ordered.length === len && ordered.every((v, i) => v === i)
-
-  const plan: VisibleCellsPlan = {
-    vis: columnVisibility,
-    pin: columnPinning,
-    order: isIdentity ? null : ordered,
-  }
-  visibleCellsPlanCache.set(leafColumns, plan)
-  return plan
+  const order =
+    ordered.length === len && ordered.every((v, i) => v === i) ? null : ordered
+  visibleCellsPlanCache.set(leafColumns, [
+    columnVisibility,
+    columnPinning,
+    order,
+  ])
+  return order
 }
 
 /**
@@ -242,14 +223,8 @@ export function row_getVisibleCells<
       allCells.every((c, i) => c.column === leafColumns[i]))
 
   if (aligned) {
-    const order = getVisibleCellsPlan(
-      table,
-      leafColumns,
-      columnVisibility,
-    ).order
-    if (!order) {
-      return allCells
-    }
+    const order = getVisibleCellsPlan(table, leafColumns, columnVisibility)
+    if (!order) return allCells
     const len = order.length
     const result = new Array<Cell<TFeatures, TData, unknown>>(len)
     for (let i = 0; i < len; i++) {
@@ -281,12 +256,10 @@ export function row_getVisibleCellsByColumnId<
   TData extends RowData,
 >(row: Row<TFeatures, TData>): Record<string, Cell<TFeatures, TData, unknown>> {
   const result = makeObjectMap<Cell<TFeatures, TData, unknown>>()
-  const allCells = row.getAllCells()
   const columnVisibility = row.table.atoms.columnVisibility?.get()
   const hasVisibility =
     columnVisibility !== undefined && hasOwnCacheKey(columnVisibility)
-  for (let i = 0; i < allCells.length; i++) {
-    const cell = allCells[i]!
+  for (const cell of row.getAllCells()) {
     const colId = cell.column.id
     if (!hasVisibility || isColIdVisible(columnVisibility, colId)) {
       result[colId] = cell
@@ -393,15 +366,11 @@ export function table_toggleAllColumnsVisible<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>, value?: boolean) {
-  value = value ?? !table_getIsAllColumnsVisible(table)
-
+  value ??= !table_getIsAllColumnsVisible(table)
   const visibility = makeObjectMap<boolean>()
-  const leafColumns = table.getAllLeafColumns()
-  for (let i = 0; i < leafColumns.length; i++) {
-    const column = leafColumns[i]!
+  for (const column of table.getAllLeafColumns()) {
     visibility[column.id] = value || !column_getCanHide(column)
   }
-
   table_setColumnVisibility(table, visibility)
 }
 

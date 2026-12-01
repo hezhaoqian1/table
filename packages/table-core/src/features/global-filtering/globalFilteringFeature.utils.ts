@@ -23,11 +23,11 @@ export function column_getCanGlobalFilter<
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>): boolean {
   return (
+    !!column.accessorFn &&
     (column.columnDef.enableGlobalFilter ?? true) &&
     (column.table.options.enableGlobalFilter ?? true) &&
     (column.table.options.enableFilters ?? true) &&
-    (column.table.options.getColumnCanGlobalFilter?.(column as any) ?? true) &&
-    !!column.accessorFn
+    (column.table.options.getColumnCanGlobalFilter?.(column as any) ?? true)
   )
 }
 
@@ -64,22 +64,15 @@ export function table_getGlobalFilterFn<
 >(
   table: Table_Internal<TFeatures, TData>,
 ): FilterFn<TFeatures, TData> | undefined {
-  const { globalFilterFn: globalFilterFn } = table.options
-  const filterFns: Record<string, FilterFn<TFeatures, TData>> | undefined =
-    table._rowModelFns.filterFns
-
-  const filterFn = isFunction(globalFilterFn)
-    ? globalFilterFn
-    : globalFilterFn === 'auto'
+  const opt = table.options.globalFilterFn
+  const filterFn = isFunction(opt)
+    ? opt
+    : opt === 'auto'
       ? table_getGlobalAutoFilterFn()
-      : filterFns?.[globalFilterFn as string]
+      : table._rowModelFns.filterFns?.[opt as string]
 
-  if (
-    process.env.NODE_ENV === 'development' &&
-    !filterFn &&
-    globalFilterFn != null
-  ) {
-    console.warn(`globalFilterFn '${String(globalFilterFn)}' is not registered`)
+  if (process.env.NODE_ENV === 'development' && !filterFn && opt != null) {
+    console.warn(`globalFilterFn '${String(opt)}' is not registered`)
   }
 
   return filterFn

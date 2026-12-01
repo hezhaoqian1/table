@@ -53,7 +53,7 @@ type CompiledColumnFilter<
   ),
 ]
 
-/** Module-private narrowing state tuple: `[rows, columnsVersion, cols, globalFilterFn, query, usedBitset, allMatched, matchedIndices]`. */
+/** Module-private narrowing state tuple: `[rows, columnsVersion, cols, globalFilterFn, query, usedBitset, matchedIndices]`. */
 type GlobalNarrowingState = readonly [
   ReadonlyArray<unknown>,
   number,
@@ -61,7 +61,6 @@ type GlobalNarrowingState = readonly [
   unknown,
   string,
   boolean,
-  boolean | undefined,
   Array<number> | undefined,
 ]
 
@@ -152,38 +151,34 @@ function makeFastColMatcher<
     }
   }
 
-  if (kind === 1 || kind === 2 || kind === 6 || kind === 7) {
-    if (typeof rv !== 'string') return undefined
-    const matcher = makeStrMatcher(
-      kind === 2 || kind === 7,
-      kind === 6 || kind === 7,
-      rv,
-    )
-    const re = matcher instanceof RegExp ? matcher : undefined
-    return (row, orig) => {
-      const raw = pk !== undefined && orig != null ? orig[pk] : readSlow(row)
-      if (raw == null) return false
-      const str = typeof raw === 'string' ? raw : String(raw)
-      return re ? re.test(str) : (matcher as (s: string) => boolean)(str)
-    }
-  }
-
   if (kind === 5) {
     return (row, orig) =>
       (pk !== undefined && orig != null ? orig[pk] : readSlow(row)) === rv
   }
 
-  if (!Array.isArray(rv)) return undefined
-  // arrHas uses strict `===` (NaN never matches); arrIncludesSome uses SameValueZero.
-  const vs = new Set<unknown>(rv)
-  if (kind === 4) vs.delete(NaN)
+  if (kind === 4 || kind === 8) {
+    if (!Array.isArray(rv)) return undefined
+    // arrHas uses strict `===` (NaN never matches); arrIncludesSome uses SameValueZero.
+    const vs = new Set<unknown>(rv)
+    if (kind === 4) vs.delete(NaN)
 
+    return (row, orig) => {
+      const raw = pk !== undefined && orig != null ? orig[pk] : readSlow(row)
+      if (kind === 4) return vs.has(raw)
+      if (!Array.isArray(raw)) return false
+      for (let k = 0; k < raw.length; k++) if (vs.has(raw[k])) return true
+      return false
+    }
+  }
+
+  if (typeof rv !== 'string') return undefined
+  const matcher = makeStrMatcher(kind === 2 || kind === 7, kind > 2, rv)
+  const re = matcher instanceof RegExp ? matcher : undefined
   return (row, orig) => {
     const raw = pk !== undefined && orig != null ? orig[pk] : readSlow(row)
-    if (kind === 4) return vs.has(raw)
-    if (!Array.isArray(raw)) return false
-    for (let k = 0; k < raw.length; k++) if (vs.has(raw[k])) return true
-    return false
+    if (raw == null) return false
+    const str = typeof raw === 'string' ? raw : String(raw)
+    return re ? re.test(str) : (matcher as (s: string) => boolean)(str)
   }
 }
 
@@ -210,13 +205,13 @@ function makeFastGlobalMatcher<
     : undefined
   const sizes = useDict ? new Uint32Array(n) : undefined
   const hits = useDict ? new Uint32Array(n) : undefined
-  const [k0, k1, k2, k3, k4, k5, k6, k7] = globalPlainKeys
+  const [k0, k1, k2, k3] = globalPlainKeys
 
   const matcher = makeStrMatcher(caseSensitive, false, query)
   const re = matcher instanceof RegExp ? matcher : undefined
   const qLen = re ? query.length : 0
 
-  // Keep fast hit path tiny so V8 TurboFan inlines all 8 unrolled column slots
+  // Keep fast hit path tiny so V8 TurboFan inlines all 4 unrolled column slots
   const chk = (raw: unknown, c: number): boolean => {
     if (raw == null || (typeof raw === 'number' && !canMatchNum)) return false
     const norm = typeof raw === 'string' ? raw : String(raw)
@@ -242,15 +237,11 @@ function makeFastGlobalMatcher<
         chk(orig[k0!], 0) ||
         (1 < n && chk(orig[k1!], 1)) ||
         (2 < n && chk(orig[k2!], 2)) ||
-        (3 < n && chk(orig[k3!], 3)) ||
-        (4 < n && chk(orig[k4!], 4)) ||
-        (5 < n && chk(orig[k5!], 5)) ||
-        (6 < n && chk(orig[k6!], 6)) ||
-        (7 < n && chk(orig[k7!], 7))
+        (3 < n && chk(orig[k3!], 3))
       ) {
         return true
       }
-      for (let c = 8; c < n; c++) {
+      for (let c = 4; c < n; c++) {
         if (chk(orig[globalPlainKeys[c]!], c)) return true
       }
       return false
@@ -307,18 +298,19 @@ export function createFilteredRowModel<
         if (!columnFilters?.length && !hasGlobalFilter) {
           return [pre, columnFilters, globalFilter]
         }
+        const o = table.options
         const deps: Array<unknown> = [
           pre,
           columnFilters,
           globalFilter,
-          table.options.filterFromLeafRows,
-          table.options.maxLeafRowFilterDepth,
-          hasGlobalFilter ? table.options.enableGlobalFilter : undefined,
-          hasGlobalFilter ? table.options.enableFilters : undefined,
+          o.filterFromLeafRows,
+          o.maxLeafRowFilterDepth,
+          hasGlobalFilter ? o.enableGlobalFilter : undefined,
+          hasGlobalFilter ? o.enableFilters : undefined,
         ]
         if (columnFilters) {
-          for (let i = 0; i < columnFilters.length; i++) {
-            const col = table.getColumn(columnFilters[i]!.id)
+          for (const f of columnFilters) {
+            const col = table.getColumn(f.id)
             if (col) {
               deps.push(
                 col.id,
@@ -332,9 +324,7 @@ export function createFilteredRowModel<
           const gFn = getGlobalFilterFn(table)
           deps.push(-1, gFn)
           if (gFn) {
-            const cols = table.getAllLeafColumns()
-            for (let i = 0; i < cols.length; i++) {
-              const col = cols[i]!
+            for (const col of table.getAllLeafColumns()) {
               if (getCanGlobalFilter(col)) {
                 deps.push(col.id, getPlainAccessorKey(col) ?? col.accessorFn)
               }
@@ -408,28 +398,20 @@ function _createFilteredRowModel<
   let hasCustomColFilter = false
 
   if (columnFilters) {
-    for (let i = 0; i < columnFilters.length; i++) {
-      const columnFilter = columnFilters[i]!
-      const column = table.getColumn(columnFilter.id)
-
-      if (!column) {
-        continue
-      }
-
-      const filterFn = column_getFilterFn(column)
+    for (const cf of columnFilters) {
+      const column = table.getColumn(cf.id)
+      const filterFn = column && column_getFilterFn(column)
 
       // A dev warning has already fired in column_getFilterFn; ignore the
       // filter instead of crashing when its filter fn is not registered.
-      if (!filterFn) {
-        continue
-      }
+      if (!filterFn) continue
 
       const resolvedValue: unknown =
-        filterFn.resolveFilterValue?.(columnFilter.value) ?? columnFilter.value
+        filterFn.resolveFilterValue?.(cf.value) ?? cf.value
       const plainKey = getPlainAccessorKey(column)
-      if (plainKey !== undefined) plainIds.push(columnFilter.id)
+      if (plainKey !== undefined) plainIds.push(cf.id)
       const fastMatcher = makeFastColMatcher<TFeatures, TData>(
-        columnFilter.id,
+        cf.id,
         getTrustedFilterKind(filterFn),
         resolvedValue,
         plainKey,
@@ -438,13 +420,8 @@ function _createFilteredRowModel<
       )
       if (!fastMatcher) hasCustomColFilter = true
 
-      resolvedColumnFilters.push([
-        columnFilter.id,
-        filterFn,
-        resolvedValue,
-        fastMatcher,
-      ])
-      activeFilterKeys.push(columnFilter.id)
+      resolvedColumnFilters.push([cf.id, filterFn, resolvedValue, fastMatcher])
+      activeFilterKeys.push(cf.id)
     }
   }
 
@@ -464,44 +441,41 @@ function _createFilteredRowModel<
   // registered, so its global filter fn is resolved only when one is set
   if (hasGlobalFilter) {
     const globalFilterFn = getGlobalFilterFn(table)
-    if (globalFilterFn) {
-      const globallyFilterableColumns = table
-        .getAllLeafColumns()
-        .filter(getCanGlobalFilter)
-      if (globallyFilterableColumns.length) {
-        activeGlobalFilterFn = globalFilterFn
-        globalCols = globallyFilterableColumns
-        activeFilterKeys.push('__global__')
+    const globallyFilterableColumns =
+      globalFilterFn && table.getAllLeafColumns().filter(getCanGlobalFilter)
+    if (globallyFilterableColumns?.length) {
+      activeGlobalFilterFn = globalFilterFn!
+      globalCols = globallyFilterableColumns
+      activeFilterKeys.push('__global__')
 
-        resolvedGlobalValue =
-          globalFilterFn.resolveFilterValue?.(globalFilter) ?? globalFilter
-        const globalKind = getTrustedFilterKind(globalFilterFn)
+      resolvedGlobalValue =
+        globalFilterFn!.resolveFilterValue?.(globalFilter) ?? globalFilter
+      const globalKind = getTrustedFilterKind(globalFilterFn!)
 
-        if (
-          (globalKind === 1 || globalKind === 2) &&
-          typeof resolvedGlobalValue === 'string' &&
-          resolvedGlobalValue.length > 0
-        ) {
-          fastGlobalQuery = resolvedGlobalValue
-          allGlobalPlain = true
-          const globalPlainKeys = globallyFilterableColumns.map((col) => {
-            const pk = getPlainAccessorKey(col)
-            if (pk !== undefined) plainIds.push(col.id)
-            else allGlobalPlain = false
-            return pk
-          })
-          fastGlobalMatch = makeFastGlobalMatcher<TFeatures, TData>(
-            globalKind === 2,
-            NUM_QUERY_RE.test(fastGlobalQuery),
-            globallyFilterableColumns,
-            globalPlainKeys,
-            allGlobalPlain,
-            fastGlobalQuery,
-            columnsVersion,
-            protoGetValue,
-            flatRows.length >= 256,
-          )
-        }
+      if (
+        (globalKind === 1 || globalKind === 2) &&
+        typeof resolvedGlobalValue === 'string' &&
+        resolvedGlobalValue.length > 0
+      ) {
+        fastGlobalQuery = resolvedGlobalValue
+        allGlobalPlain = true
+        const globalPlainKeys = globallyFilterableColumns.map((col) => {
+          const pk = getPlainAccessorKey(col)
+          if (pk !== undefined) plainIds.push(col.id)
+          else allGlobalPlain = false
+          return pk
+        })
+        fastGlobalMatch = makeFastGlobalMatcher<TFeatures, TData>(
+          globalKind === 2,
+          NUM_QUERY_RE.test(fastGlobalQuery),
+          globallyFilterableColumns,
+          globalPlainKeys,
+          allGlobalPlain,
+          fastGlobalQuery,
+          columnsVersion,
+          protoGetValue,
+          flatRows.length >= 256,
+        )
       }
     }
   }
@@ -551,8 +525,7 @@ function _createFilteredRowModel<
     )
 
   const trackNarrowing = !!(canFuseFlat && isGlobalOnly && fastGlobalMatch)
-  const prevMatched =
-    isNarrowing && !prevNarrowing[6] ? prevNarrowing[7] : undefined
+  const prevMatched = isNarrowing ? prevNarrowing[6] : undefined
   let fusedRows: Array<Row<TFeatures, TData>> | undefined = prevMatched
     ? []
     : undefined
@@ -709,7 +682,6 @@ function _createFilteredRowModel<
         activeGlobalFilterFn,
         fastGlobalQuery,
         !!filterBits,
-        !matchedIndices,
         matchedIndices,
       ]
     }

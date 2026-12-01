@@ -33,15 +33,11 @@ export function getPinnedColumnMap(
   if (cached) return cached
 
   const map = makeObjectMap<ColumnPinningPosition>()
-  if (end) {
-    for (let i = 0; i < end.length; i++) {
-      map[end[i]!] = 'end'
-    }
-  }
-  if (start) {
-    for (let i = 0; i < start.length; i++) {
-      map[start[i]!] = 'start'
-    }
+  for (const [pos, ids] of [
+    ['end', end],
+    ['start', start],
+  ] as const) {
+    if (ids) for (const id of ids) map[id] = pos
   }
   pinnedColumnMapCache.set(columnPinning, map)
   return map
@@ -68,18 +64,13 @@ export function orderByColumnPinning<
 ): Array<TItem> {
   const columnPinning = table.atoms.columnPinning?.get()
   const pinnedMap = getPinnedColumnMap(columnPinning)
-  if (!pinnedMap || !columnPinning) {
-    return items
-  }
-  const start = columnPinning.start as ReadonlyArray<string> | undefined
-  const end = columnPinning.end as ReadonlyArray<string> | undefined
+  if (!pinnedMap || !columnPinning) return items
 
   const providedById = getItemsByColumnId?.()
   const pinnedItems = providedById ? undefined : makeObjectMap<TItem>()
   const center: Array<TItem> = []
 
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!
+  for (const item of items) {
     const colId = getColumnId(item)
     if (pinnedMap[colId]) {
       if (pinnedItems) pinnedItems[colId] = item
@@ -92,20 +83,15 @@ export function orderByColumnPinning<
   const ordered: Array<TItem> = []
   const pushPinned = (ids: ReadonlyArray<string> | undefined) => {
     if (!ids) return
-    for (let i = 0; i < ids.length; i++) {
-      const colId = ids[i]!
-      const item = providedById
-        ? hasOwn(lookup, colId)
-          ? lookup[colId]
-          : undefined
-        : lookup[colId]
-      if (item !== undefined) ordered.push(item)
+    for (const colId of ids) {
+      if (!providedById || hasOwn(lookup, colId)) {
+        const item = lookup[colId]
+        if (item !== undefined) ordered.push(item)
+      }
     }
   }
-  pushPinned(start)
-  for (let i = 0; i < center.length; i++) {
-    ordered.push(center[i]!)
-  }
-  pushPinned(end)
+  pushPinned(columnPinning.start)
+  for (const c of center) ordered.push(c)
+  pushPinned(columnPinning.end)
   return ordered
 }

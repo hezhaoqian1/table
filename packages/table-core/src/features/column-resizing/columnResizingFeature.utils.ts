@@ -84,10 +84,7 @@ function applyColumnSizing(
 ): ColumnSizingState {
   const len = columnSizingStart.length
   let target: ColumnSizingState | undefined
-  for (let i = 0; i < len; i++) {
-    const entry = columnSizingStart[i]!
-    const id = entry[0]
-    const headerSize = entry[1]
+  for (const [id, headerSize] of columnSizingStart) {
     const nextSize =
       Math.round(
         Math.max(
@@ -162,7 +159,9 @@ export function header_getResizeHandler<
       }
 
       const isCommit = table.options.columnResizeMode === 'onChange' || isEnd
-      const isRtl = table.options.columnResizeDirection === 'rtl'
+      const dir = table.options.columnResizeDirection === 'rtl' ? -1 : 1
+      const calcPct = (dOff: number, base: number) =>
+        Math.max(base > 0 ? dOff / base : 0, -0.999999)
 
       // one notification flush per tick instead of two
       table._reactivity.batch(() => {
@@ -172,13 +171,8 @@ export function header_getResizeHandler<
         let isSync = true
 
         table_setColumnResizing(table, (old) => {
-          const deltaOffset =
-            (clientXPos - (old.startOffset ?? 0)) * (isRtl ? -1 : 1)
-          const oldStartSize = old.startSize ?? 0
-          const deltaPercentage = Math.max(
-            oldStartSize > 0 ? deltaOffset / oldStartSize : 0,
-            -0.999999,
-          )
+          const deltaOffset = (clientXPos - (old.startOffset ?? 0)) * dir
+          const deltaPercentage = calcPct(deltaOffset, old.startSize ?? 0)
 
           // Capture the delta primitives without allocating an intermediate map
           if (isCommit && isSync) {
@@ -206,11 +200,8 @@ export function header_getResizeHandler<
                 ? currentResizing
                 : undefined
               start = activeStart?.columnSizingStart ?? columnSizingStart
-              dOff =
-                (clientXPos - (activeStart?.startOffset ?? clientX)) *
-                (isRtl ? -1 : 1)
-              const baseSize = activeStart?.startSize ?? startSize
-              dPct = Math.max(baseSize > 0 ? dOff / baseSize : 0, -0.999999)
+              dOff = (clientXPos - (activeStart?.startOffset ?? clientX)) * dir
+              dPct = calcPct(dOff, activeStart?.startSize ?? startSize)
             }
             return applyColumnSizing(old, start, dOff, dPct)
           })
@@ -228,14 +219,17 @@ export function header_getResizeHandler<
     let lastAppliedX = clientX
 
     const flushMove = () => {
+      const pending = hasPendingMove
+      hasPendingMove = false
       const x = latestMoveX
-      if (hasPendingMove && x !== lastAppliedX) {
-        hasPendingMove = false
+      if (pending && x !== lastAppliedX) {
         lastAppliedX = x!
         updateOffset(false, x)
-        moveRafId = requestAnimationFrame(flushMove)
+        moveRafId =
+          typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame(flushMove)
+            : null
       } else {
-        hasPendingMove = false
         moveRafId = null
       }
     }
@@ -243,15 +237,8 @@ export function header_getResizeHandler<
     const onMove = (clientXPos?: number) => {
       if (typeof clientXPos !== 'number') return
       latestMoveX = clientXPos
-      if (moveRafId !== null) {
-        hasPendingMove = true
-      } else if (clientXPos !== lastAppliedX) {
-        lastAppliedX = clientXPos
-        updateOffset(false, clientXPos)
-        if (typeof requestAnimationFrame === 'function') {
-          moveRafId = requestAnimationFrame(flushMove)
-        }
-      }
+      hasPendingMove = true
+      if (moveRafId === null) flushMove()
     }
 
     const contextDocument =
@@ -261,11 +248,9 @@ export function header_getResizeHandler<
       for (const [type, fn] of listeners) {
         contextDocument?.removeEventListener(type, fn)
       }
-      if (moveRafId !== null) {
-        cancelAnimationFrame(moveRafId)
-        moveRafId = null
-        hasPendingMove = false
-      }
+      if (moveRafId !== null) cancelAnimationFrame(moveRafId)
+      moveRafId = null
+      hasPendingMove = false
 
       // batch the 'end' commit and the reset into one notification flush
       table._reactivity.batch(() => {
@@ -283,15 +268,17 @@ export function header_getResizeHandler<
     const wrap =
       (fn: (x?: number) => void): EventListener =>
       (e) => {
-        if (isTouch) {
-          if (e.cancelable) {
-            e.preventDefault()
-            e.stopPropagation()
-          }
-          fn((e as TouchEvent).touches[0]?.clientX)
-        } else {
-          fn((e as MouseEvent).clientX)
+        if (isTouch && e.cancelable) {
+          e.preventDefault()
+          e.stopPropagation()
         }
+        fn(
+          isTouch
+            ? fn === onEnd
+              ? undefined
+              : (e as Partial<TouchEvent>).touches?.[0]?.clientX
+            : (e as MouseEvent).clientX,
+        )
       }
     const listeners: Array<[string, EventListener]> = isTouch
       ? [
@@ -402,9 +389,7 @@ export function passiveEventSupported() {
         },
       })
       window.removeEventListener('test', noop)
-    } catch {
-      passiveSupported = false
-    }
+    } catch {}
   }
   return passiveSupported
 }
