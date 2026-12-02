@@ -1,11 +1,13 @@
 import React from 'react'
 import {
   getCanonicalStockSources,
-  getStockCellGetContext,
-  getStockHeaderGetContext,
+  getTableStockTracker,
   tryFnSource,
 } from './stockDefaultsProbe'
-import type { CanonicalStockSources } from './stockDefaultsProbe'
+import type {
+  CanonicalStockSources,
+  TableStockTracker,
+} from './stockDefaultsProbe'
 import type {
   Cell,
   CellData,
@@ -17,14 +19,17 @@ import type { ComponentType, JSX, ReactNode } from 'react'
 
 export type Renderable<TProps> = ReactNode | ComponentType<TProps>
 
+const hasOwn = Object.prototype.hasOwnProperty
+
 const REACT_MEMO_TYPE = /* @__PURE__ */ Symbol.for('react.memo')
 const REACT_FORWARD_REF_TYPE = /* @__PURE__ */ Symbol.for('react.forward_ref')
 
 const FN_CUSTOM = 0
 const FN_STOCK_CELL = 1
 const FN_STOCK_HEADER = 2
+const FN_STOCK_PLAIN_ACCESSOR = 3
 
-type StockFnKind = 0 | 1 | 2
+type StockFnKind = 0 | 1 | 2 | 3
 type UnknownFn = (...args: ReadonlyArray<never>) => unknown
 
 const stockFnCache = /* @__PURE__ */ new WeakMap<UnknownFn, StockFnKind>()
@@ -46,6 +51,11 @@ function classifyFn(fn: UnknownFn, sources: CanonicalStockSources): StockFnKind 
     } else if (sources.header !== undefined && src === sources.header) {
       kind = FN_STOCK_HEADER
       lastStockHeader = fn
+    } else if (
+      sources.plainAccessor !== undefined &&
+      src === sources.plainAccessor
+    ) {
+      kind = FN_STOCK_PLAIN_ACCESSOR
     } else {
       kind = FN_CUSTOM
     }
@@ -70,20 +80,15 @@ function isStockHeaderFn(fn: UnknownFn): boolean {
   return sources !== undefined && classifyFn(fn, sources) === FN_STOCK_HEADER
 }
 
-function canSkipCellGetContext(table: unknown, getContextFn: unknown): boolean {
+function isStockPlainAccessorFn(fn: UnknownFn): boolean {
+  const cached = stockFnCache.get(fn)
+  if (cached !== undefined) {
+    return cached === FN_STOCK_PLAIN_ACCESSOR
+  }
+  const sources = getCanonicalStockSources()
   return (
-    typeof getContextFn === 'function' &&
-    getStockCellGetContext(table) === getContextFn
-  )
-}
-
-function canSkipHeaderGetContext(
-  table: unknown,
-  getContextFn: unknown,
-): boolean {
-  return (
-    typeof getContextFn === 'function' &&
-    getStockHeaderGetContext(table) === getContextFn
+    sources !== undefined &&
+    classifyFn(fn, sources) === FN_STOCK_PLAIN_ACCESSOR
   )
 }
 
@@ -131,6 +136,39 @@ function renderStockDefaultHeader(resolvedColumnDef: {
     return resolvedColumnDef.id as ReactNode
   }
   return null
+}
+
+function computePlainAccessorKey(
+  tracker: TableStockTracker,
+  table: {
+    getColumn: (id: string) => unknown
+  },
+  col: {
+    id: string
+    accessorFn?: unknown
+    columnDef: { accessorKey?: unknown; accessorFn?: unknown }
+  },
+): string | undefined {
+  const isCanonical = table.getColumn(col.id) === col
+  if (!isCanonical) {
+    return undefined
+  }
+  const def = col.columnDef
+  const key = def.accessorKey
+  const fn = col.accessorFn
+  if (
+    typeof key === 'string' &&
+    !key.includes('.') &&
+    !def.accessorFn &&
+    typeof fn === 'function' &&
+    isStockPlainAccessorFn(fn as UnknownFn)
+  ) {
+    tracker.plainColumns.set(col, { fn, key, id: col.id })
+    return key
+  }
+
+  tracker.plainColumns.set(col, null)
+  return undefined
 }
 
 /**
@@ -184,13 +222,84 @@ function renderCellTemplate<
 >(
   comp: unknown,
   cell: Cell<TFeatures, TData, TValue>,
+  tracker: TableStockTracker | undefined,
 ): ReactNode {
   if (comp === null || comp === undefined) {
     return null
   }
   if (typeof comp === 'function') {
     if (isStockCellFn(comp as UnknownFn)) {
-      if (canSkipCellGetContext(cell.table, cell.getContext)) {
+      if (tracker !== undefined && tracker.cellGetContext === cell.getContext) {
+        const row = cell.row as unknown as {
+          original?: unknown
+          getValue?: unknown
+          _valuesCache?: Record<string, unknown> | null
+        }
+        const table = cell.table as unknown as {
+          options: {
+            columns?: unknown
+            defaultColumn?: unknown
+            renderFallbackValue?: unknown
+          }
+          getColumn: (id: string) => unknown
+        }
+        if (
+          tracker.cellRenderValue === cell.renderValue &&
+          tracker.cellGetValue === cell.getValue &&
+          tracker.rowGetValue === row.getValue &&
+          tracker.tableGetColumn === table.getColumn
+        ) {
+          const col = cell.column as unknown as {
+            id: string
+            accessorFn?: unknown
+            columnDef: { accessorKey?: unknown; accessorFn?: unknown }
+          }
+          const curColumns = table.options.columns
+          const curDefaultColumn = table.options.defaultColumn
+          let plainKey: string | undefined
+          if (
+            tracker.cachedColumns === curColumns &&
+            tracker.cachedDefaultColumn === curDefaultColumn
+          ) {
+            const cached = tracker.plainColumns.get(col)
+            if (cached !== undefined) {
+              if (cached !== null) {
+                if (
+                  cached.fn === col.accessorFn &&
+                  cached.key === col.columnDef.accessorKey &&
+                  cached.id === col.id
+                ) {
+                  plainKey = cached.key
+                } else {
+                  plainKey = computePlainAccessorKey(tracker, table, col)
+                }
+              }
+            } else {
+              plainKey = computePlainAccessorKey(tracker, table, col)
+            }
+          } else {
+            tracker.cachedColumns = curColumns
+            tracker.cachedDefaultColumn = curDefaultColumn
+            tracker.plainColumns.clear()
+            plainKey = computePlainAccessorKey(tracker, table, col)
+          }
+          if (plainKey !== undefined) {
+            const vc = hasOwn.call(row, '_valuesCache')
+              ? row._valuesCache
+              : undefined
+            if (!vc || !hasOwn.call(vc, col.id)) {
+              const raw = (
+                row.original as Record<string, unknown> | null | undefined
+              )?.[plainKey]
+              if (typeof raw === 'string') {
+                return raw
+              }
+              return formatDefaultCellValue(
+                raw ?? table.options.renderFallbackValue,
+              )
+            }
+          }
+        }
         return formatDefaultCellValue(cell.renderValue())
       }
       return formatDefaultCellValue(cell.getContext().renderValue())
@@ -205,28 +314,15 @@ function renderCellTemplate<
   return comp as ReactNode
 }
 
-/**
- * Simplified component wrapper of `flexRender`. Use this utility component to render headers, cells, or footers with custom markup.
- * Only one prop (`cell`, `header`, or `footer`) may be passed.
- * @example
- * ```tsx
- * <FlexRender cell={cell} />
- * <FlexRender header={header} />
- * <FlexRender footer={footer} />
- * ```
- *
- * This replaces calling `flexRender` directly like this:
- * ```tsx
- * flexRender(cell.column.columnDef.cell, cell.getContext())
- * flexRender(header.column.columnDef.header, header.getContext())
- * flexRender(footer.column.columnDef.footer, footer.getContext())
- * ```
- */
-export function FlexRender<
+function renderFlexRenderWithTracker<
   TFeatures extends TableFeatures,
   TData extends RowData,
   TValue extends CellData = CellData,
->(props: FlexRenderProps<TFeatures, TData, TValue>) {
+>(
+  props: FlexRenderProps<TFeatures, TData, TValue>,
+  boundTable: unknown,
+  boundTracker: TableStockTracker | undefined,
+): ReactNode {
   const cell = props.cell
   if (cell) {
     const def = cell.column.columnDef
@@ -237,13 +333,21 @@ export function FlexRender<
     const groupingDef = def as typeof def & {
       aggregatedCell?: typeof def.cell
     }
+    const tracker =
+      boundTracker !== undefined && cell.table === boundTable
+        ? boundTracker
+        : getTableStockTracker(cell.table)
     if (groupingCell.getIsAggregated?.()) {
-      return renderCellTemplate(groupingDef.aggregatedCell ?? def.cell, cell)
+      return renderCellTemplate(
+        groupingDef.aggregatedCell ?? def.cell,
+        cell,
+        tracker,
+      )
     }
     if (groupingCell.getIsPlaceholder?.()) {
       return null
     }
-    return renderCellTemplate(def.cell, cell)
+    return renderCellTemplate(def.cell, cell, tracker)
   }
 
   const header = props.header
@@ -254,7 +358,15 @@ export function FlexRender<
     }
     if (typeof comp === 'function') {
       if (isStockHeaderFn(comp as UnknownFn)) {
-        if (canSkipHeaderGetContext(header.column.table, header.getContext)) {
+        const headerTable = header.column.table
+        const tracker =
+          boundTracker !== undefined && headerTable === boundTable
+            ? boundTracker
+            : getTableStockTracker(headerTable)
+        if (
+          tracker !== undefined &&
+          tracker.headerGetContext === header.getContext
+        ) {
           return renderStockDefaultHeader(header.column.columnDef)
         }
         return renderStockDefaultHeader(
@@ -287,4 +399,50 @@ export function FlexRender<
   }
 
   return null
+}
+
+/**
+ * Internal factory used by `useTable` to bind a per-table `table.FlexRender`
+ * component directly to its `TableStockTracker`, avoiding per-cell WeakMap
+ * lookups while keeping `table` lifetime tightly coupled to `table.FlexRender`.
+ */
+export function createTableFlexRender<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  boundTable: unknown,
+  boundTracker: TableStockTracker,
+): <TValue extends CellData = CellData>(
+  props: FlexRenderProps<TFeatures, TData, TValue>,
+) => ReactNode {
+  return function TableFlexRender<TValue extends CellData = CellData>(
+    props: FlexRenderProps<TFeatures, TData, TValue>,
+  ) {
+    return renderFlexRenderWithTracker(props, boundTable, boundTracker)
+  }
+}
+
+/**
+ * Simplified component wrapper of `flexRender`. Use this utility component to render headers, cells, or footers with custom markup.
+ * Only one prop (`cell`, `header`, or `footer`) may be passed.
+ * @example
+ * ```tsx
+ * <FlexRender cell={cell} />
+ * <FlexRender header={header} />
+ * <FlexRender footer={footer} />
+ * ```
+ *
+ * This replaces calling `flexRender` directly like this:
+ * ```tsx
+ * flexRender(cell.column.columnDef.cell, cell.getContext())
+ * flexRender(header.column.columnDef.header, header.getContext())
+ * flexRender(footer.column.columnDef.footer, footer.getContext())
+ * ```
+ */
+export function FlexRender<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData = CellData,
+>(props: FlexRenderProps<TFeatures, TData, TValue>) {
+  return renderFlexRenderWithTracker(props, undefined, undefined)
 }

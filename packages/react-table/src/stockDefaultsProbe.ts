@@ -1,18 +1,40 @@
 export type StockDefaultsProbeResult = {
   cell: unknown
   header: unknown
+  plainAccessor?: unknown
 }
 
 export type CanonicalStockSources = {
   cell: string | undefined
   header: string | undefined
+  plainAccessor: string | undefined
+}
+
+export type PlainColumnCacheEntry = {
+  fn: unknown
+  key: string
+  id: string
+}
+
+export type TableStockTracker = {
+  cellGetContext: unknown
+  cellRenderValue: unknown
+  cellGetValue: unknown
+  headerGetContext: unknown
+  rowGetValue: unknown
+  tableGetColumn: unknown
+  cachedColumns: unknown
+  cachedDefaultColumn: unknown
+  plainColumns: Map<object, PlainColumnCacheEntry | null>
 }
 
 let stockDefaultsProbe: (() => StockDefaultsProbeResult) | undefined
 let canonicalSources: CanonicalStockSources | undefined
 
-const stockCellGetContextMap = /* @__PURE__ */ new WeakMap<object, unknown>()
-const stockHeaderGetContextMap = /* @__PURE__ */ new WeakMap<object, unknown>()
+const tableStockTrackers = /* @__PURE__ */ new WeakMap<
+  object,
+  TableStockTracker
+>()
 
 export function tryFnSource(fn: unknown): string | undefined {
   if (typeof fn !== 'function') {
@@ -48,87 +70,39 @@ export function getCanonicalStockSources(): CanonicalStockSources | undefined {
     canonicalSources = {
       cell: tryFnSource(probed.cell),
       header: tryFnSource(probed.header),
+      plainAccessor: tryFnSource(probed.plainAccessor),
     }
   }
   return canonicalSources
 }
 
-function trackStockProtoGetContext(
-  table: object,
-  propKey: '_cellPrototype' | '_headerPrototype',
-  targetMap: WeakMap<object, unknown>,
-): void {
-  if (propKey in table) {
-    return
+export const UNSET_STOCK_METHOD = /* @__PURE__ */ Symbol()
+
+export function createTableStockTracker(): TableStockTracker {
+  return {
+    cellGetContext: UNSET_STOCK_METHOD,
+    cellRenderValue: UNSET_STOCK_METHOD,
+    cellGetValue: UNSET_STOCK_METHOD,
+    headerGetContext: UNSET_STOCK_METHOD,
+    rowGetValue: UNSET_STOCK_METHOD,
+    tableGetColumn: UNSET_STOCK_METHOD,
+    cachedColumns: undefined,
+    cachedDefaultColumn: undefined,
+    plainColumns: new Map(),
   }
-
-  Object.defineProperty(table, propKey, {
-    configurable: true,
-    enumerable: false,
-    get: () => undefined,
-    set(proto: unknown) {
-      Object.defineProperty(table, propKey, {
-        value: proto,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      })
-
-      if (
-        !proto ||
-        typeof proto !== 'object' ||
-        'getContext' in proto
-      ) {
-        return
-      }
-
-      let stockFn: unknown
-      let latestVal: unknown
-      let writes = 0
-
-      Object.defineProperty(proto, 'getContext', {
-        configurable: true,
-        enumerable: true,
-        get() {
-          Object.defineProperty(proto, 'getContext', {
-            value: latestVal,
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          })
-          if (writes === 1 && typeof stockFn === 'function') {
-            targetMap.set(table, stockFn)
-          }
-          return latestVal
-        },
-        set(val: unknown) {
-          writes++
-          if (writes === 1) {
-            stockFn = val
-          }
-          latestVal = val
-        },
-      })
-    },
-  })
 }
 
-export function trackStockCellGetContext(table: object): void {
-  trackStockProtoGetContext(table, '_cellPrototype', stockCellGetContextMap)
+export function bindTableStockTracker(
+  table: object,
+  tracker: TableStockTracker,
+): void {
+  tableStockTrackers.set(table, tracker)
 }
 
-export function trackStockHeaderGetContext(table: object): void {
-  trackStockProtoGetContext(table, '_headerPrototype', stockHeaderGetContextMap)
-}
-
-export function getStockCellGetContext(table: unknown): unknown {
+export function getTableStockTracker(
+  table: unknown,
+): TableStockTracker | undefined {
   return table && typeof table === 'object'
-    ? stockCellGetContextMap.get(table)
-    : undefined
-}
-
-export function getStockHeaderGetContext(table: unknown): unknown {
-  return table && typeof table === 'object'
-    ? stockHeaderGetContextMap.get(table)
+    ? tableStockTrackers.get(table)
     : undefined
 }

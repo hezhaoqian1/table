@@ -3,8 +3,10 @@
 import * as React from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
+  aggregationFns,
   assignPrototypeAPIs,
   coreColumnsFeature,
+  createGroupedRowModel,
   stockFeatures,
   tableFeatures,
 } from '@tanstack/table-core'
@@ -869,5 +871,269 @@ describe('FlexRender and flexRender fast paths & component semantics', () => {
     expect(screen.getByTestId('api-hdr').textContent).toBe('API_HEADER')
     expect(screen.getByTestId('api-cell').textContent).toBe('API:Ada')
     expect(screen.getByTestId('wrap-cell').textContent).toBe('WRAP:Grace')
+  })
+
+  test('plain-accessor cell fast path honors renderFallbackValue, _valuesCache, grouped rows, column swaps, and method overrides', () => {
+    // 1. Plain keys, falsy values, renderFallbackValue, nested dot key, accessorFn, _valuesCache override, dynamic column swap, cross-table cell
+    type RowItem = {
+      a: string
+      b: string
+      num: number
+      nil: string | null
+      nested: { x: string }
+    }
+    const items: Array<RowItem> = [
+      { a: 'Alpha', b: 'Beta', num: 0, nil: null, nested: { x: 'Deep' } },
+      { a: 'Gamma', b: 'Delta', num: 42, nil: 'Present', nested: { x: 'D2' } },
+    ]
+
+    function BasicHarness() {
+      const [useB, setUseB] = React.useState(false)
+      const [overrideCache, setOverrideCache] = React.useState(false)
+      const columns = React.useMemo(
+        () => [
+          { id: 'main', accessorKey: useB ? ('b' as const) : ('a' as const) },
+          { id: 'num', accessorKey: 'num' as const },
+          { id: 'nil', accessorKey: 'nil' as const },
+          { id: 'deep', accessorKey: 'nested.x' as const },
+          {
+            id: 'computed',
+            accessorFn: (r: RowItem) => `${r.a}+${r.b}`,
+          },
+        ],
+        [useB],
+      )
+
+      const tableA = useTable({
+        features: stockFeatures,
+        data: items,
+        columns,
+        renderFallbackValue: 'FALLBACK',
+      })
+      const tableB = useTable({
+        features: stockFeatures,
+        data: [{ a: 'FromB' }],
+        columns: [{ id: 'a', accessorKey: 'a' as const }],
+      })
+
+      const row0 = tableA.getRowModel().rows[0]!
+      if (overrideCache) {
+        ;(row0 as unknown as { _valuesCache: Record<string, unknown> })._valuesCache.main =
+          'CACHED_MAIN'
+      }
+      const cells = row0.getAllCells()
+      const cellB = tableB.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <>
+          <div data-testid="c-main">
+            <tableA.FlexRender cell={cells[0]!} />
+          </div>
+          <div data-testid="c-num">
+            <tableA.FlexRender cell={cells[1]!} />
+          </div>
+          <div data-testid="c-nil">
+            <tableA.FlexRender cell={cells[2]!} />
+          </div>
+          <div data-testid="c-deep">
+            <tableA.FlexRender cell={cells[3]!} />
+          </div>
+          <div data-testid="c-comp">
+            <tableA.FlexRender cell={cells[4]!} />
+          </div>
+          <div data-testid="c-cross">
+            <tableA.FlexRender cell={cellB as never} />
+          </div>
+          <button onClick={() => setUseB(true)}>SwapCol</button>
+          <button onClick={() => setOverrideCache(true)}>CacheMain</button>
+        </>
+      )
+    }
+
+    render(<BasicHarness />)
+    expect(screen.getByTestId('c-main').textContent).toBe('Alpha')
+    expect(screen.getByTestId('c-num').textContent).toBe('0')
+    expect(screen.getByTestId('c-nil').textContent).toBe('FALLBACK')
+    expect(screen.getByTestId('c-deep').textContent).toBe('Deep')
+    expect(screen.getByTestId('c-comp').textContent).toBe('Alpha+Beta')
+    expect(screen.getByTestId('c-cross').textContent).toBe('FromB')
+
+    fireEvent.click(screen.getByText('CacheMain'))
+    expect(screen.getByTestId('c-main').textContent).toBe('CACHED_MAIN')
+
+    fireEvent.click(screen.getByText('SwapCol'))
+    expect(screen.getByTestId('c-main').textContent).toBe('Beta')
+    cleanup()
+
+    // 2. Grouped rows must NEVER read raw row.original instead of grouped/aggregated values
+    const groupedFeatures = tableFeatures({
+      ...stockFeatures,
+      groupedRowModel: createGroupedRowModel(),
+      aggregationFns,
+    })
+    function GroupedHarness() {
+      const table = useTable({
+        features: groupedFeatures,
+        data: [
+          { dept: 'Eng', salary: 100 },
+          { dept: 'Eng', salary: 250 },
+        ],
+        columns: [
+          { id: 'dept', accessorKey: 'dept' as const },
+          {
+            id: 'salary',
+            accessorKey: 'salary' as const,
+            aggregationFn: 'sum',
+          },
+        ],
+        initialState: { grouping: ['dept'] },
+      })
+      const gRow = table.getGroupedRowModel().rows[0]!
+      const gCells = gRow.getAllCells()
+      return (
+        <>
+          <div data-testid="g-dept">
+            <table.FlexRender cell={gCells[0]!} />
+          </div>
+          <div data-testid="g-salary">
+            <table.FlexRender cell={gCells[1]!} />
+          </div>
+        </>
+      )
+    }
+
+    render(<GroupedHarness />)
+    expect(screen.getByTestId('g-dept').textContent).toBe('Eng')
+    expect(screen.getByTestId('g-salary').textContent).toBe('350')
+    cleanup()
+
+    // 3. Custom feature overrides of cell.renderValue, cell.getValue, row.getValue, and table.getColumn
+    const overrideRenderValueFeature: TableFeature = {
+      assignCellPrototype: (prototype, table) => {
+        assignPrototypeAPIs(
+          'overrideRenderValueFeature' as never,
+          prototype,
+          table,
+          {
+            cell_renderValue: {
+              fn: (cell) => `RV:${String(cell.getValue())}`,
+            },
+          },
+        )
+      },
+    }
+    const overrideCellGetValueFeature: TableFeature = {
+      assignCellPrototype: (prototype, table) => {
+        assignPrototypeAPIs(
+          'overrideCellGetValueFeature' as never,
+          prototype,
+          table,
+          {
+            cell_getValue: {
+              fn: (cell) => `CGV:${String(cell.row.original)}`,
+            },
+          },
+        )
+      },
+    }
+    const overrideRowGetValueFeature: TableFeature = {
+      assignRowPrototype: (prototype, table) => {
+        assignPrototypeAPIs(
+          'overrideRowGetValueFeature' as never,
+          prototype,
+          table,
+          {
+            row_getValue: {
+              fn: (_row, colId) => `RGV:${colId}`,
+            },
+          },
+        )
+      },
+    }
+    const overrideGetColumnFeature: TableFeature = {
+      constructTableAPIs: (table) => {
+        const orig = table.getColumn
+        table.getColumn = (id) => orig(id === 'a' ? 'b' : id)
+      },
+    }
+
+    const fRV = tableFeatures({ ...stockFeatures, overrideRenderValueFeature })
+    const fCGV = tableFeatures({
+      ...stockFeatures,
+      overrideCellGetValueFeature,
+    })
+    const fRGV = tableFeatures({ ...stockFeatures, overrideRowGetValueFeature })
+    const fGC = tableFeatures({ ...stockFeatures, overrideGetColumnFeature })
+
+    function OverridesHarness() {
+      const tRV = useTable({
+        features: fRV,
+        data: [{ a: 'Ada' }],
+        columns: [{ id: 'a', accessorKey: 'a' as const }],
+      })
+      const tCGV = useTable({
+        features: fCGV,
+        data: [{ a: 'Ada' }],
+        columns: [{ id: 'a', accessorKey: 'a' as const }],
+      })
+      const tRGV = useTable({
+        features: fRGV,
+        data: [{ a: 'Ada' }],
+        columns: [{ id: 'a', accessorKey: 'a' as const }],
+      })
+      const tGC = useTable({
+        features: fGC,
+        data: [{ a: 'AVal', b: 'BVal' }],
+        columns: [
+          { id: 'a', accessorKey: 'a' as const },
+          { id: 'b', accessorKey: 'b' as const },
+        ],
+      })
+      const tSpy = useTable({
+        features: stockFeatures,
+        data: [{ a: 'Orig' }],
+        columns: [{ id: 'a', accessorKey: 'a' as const }],
+      })
+
+      const spyCell = tSpy.getRowModel().rows[0]!.getAllCells()[0]!
+      vi.spyOn(spyCell, 'renderValue').mockReturnValue('SPIED_RV' as never)
+
+      return (
+        <>
+          <div data-testid="ov-rv">
+            <tRV.FlexRender
+              cell={tRV.getRowModel().rows[0]!.getAllCells()[0]!}
+            />
+          </div>
+          <div data-testid="ov-cgv">
+            <tCGV.FlexRender
+              cell={tCGV.getRowModel().rows[0]!.getAllCells()[0]!}
+            />
+          </div>
+          <div data-testid="ov-rgv">
+            <tRGV.FlexRender
+              cell={tRGV.getRowModel().rows[0]!.getAllCells()[0]!}
+            />
+          </div>
+          <div data-testid="ov-gc">
+            <tGC.FlexRender
+              cell={tGC.getRowModel().rows[0]!.getAllCells()[0]!}
+            />
+          </div>
+          <div data-testid="ov-spy">
+            <tSpy.FlexRender cell={spyCell} />
+          </div>
+        </>
+      )
+    }
+
+    render(<OverridesHarness />)
+    expect(screen.getByTestId('ov-rv').textContent).toBe('RV:Ada')
+    expect(screen.getByTestId('ov-cgv').textContent).toBe(
+      'CGV:[object Object]',
+    )
+    expect(screen.getByTestId('ov-rgv').textContent).toBe('RGV:a')
+    expect(screen.getByTestId('ov-gc').textContent).toBe('BVal')
+    expect(screen.getByTestId('ov-spy').textContent).toBe('SPIED_RV')
   })
 })
