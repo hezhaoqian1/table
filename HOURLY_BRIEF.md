@@ -1,4 +1,25 @@
-# Milestone Brief — Commit 7 (`47409095`): `useTable` 快克隆、挂载期 setup-key 身份稳定与顶层 `TableSubscribe` 工厂落盘（`scroll_flex` 跳滚 `1.06×` / 平滚 `1.05×`，`resize_100c_sub` Commit `1.20×` 6胜2平0负）（`2026-12-02 16:22 +08:00`）
+# Milestone Brief — Commit 8 (`c1df0308`): `reactivity.ts` 双向链表 + `dirtySub` 免逐项 `reactiveAtom.get()` + `useShallowSelector` 单参零 rest 数组推式监听落盘（`resize_100c_sub` Commit `1.10×` 7/8 胜、`scroll_flex` 跳滚 p95 `1.08×`）（`2026-12-02 16:48 +08:00`）
+
+> **Commit 8（`c1df0308`）单主题落盘，仅改 `packages/react-table` 3 个文件（`reactivity.ts`、`useShallowSelector.ts`、`tests/adapterReactivity.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）首轮 `APPROVE`（对照 `@tanstack/store@0.11.2` `atom.js`/`alien.js` 逐条核验全部重入与游标不变量）**：
+> - **为何切入这块（`resize_100c_sub` 2,620 订阅岛推式分发微基准驱动）**：
+>   - `resize_100c_sub` 每帧有 2,620 个 `<table.Subscribe>` 监听 `columnSizing`（45 帧合计 117,900 次回调）；原 `dispatch` 每次回调后都调用一次 `reactiveAtom.get()` 检测重入写（117,900 次 signal 脏检查）并迭代 `Set`，且 `useShallowSelector` 每次回调都分配 `(...args)` rest 数组并无条件覆写 5 个 `pushed*` 字段。Node 2,620×45 实测从 `6.57 ms` 降至 **`2.67 ms` (`2.46×`)**。
+> - **核心改动（`c1df0308`）**：
+>   - [reactivity.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/reactivity.ts)：用 O(1) FIFO 双向链表（`head`/`tail`/`cursor`/`listenerCount`）替换 `Set` 并在退订时清空 `prev`/`nextEntry`（零悬空引用链、支持回调内逆序/自退订安全游标推进）；在 `upstreamSub` 之前注册轻量 `dirtySub` 跟踪单调 `reentrant.seq` 与 `reentrant.value`，正常分发路径用单次整数比较替代 2,620 次 `reactiveAtom.get()`；以 `upstreamSub !== activeUpstream` 守卫回调内全退订再同步重挂并重入写；以内部 `/* @__PURE__ */ new WeakSet()`（`isSingleArgSource`，零公共导出泄漏）标记 `reactReactivity` 只读原子。
+>   - [useShallowSelector.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/useShallowSelector.ts)：在被动订阅阶段通过 `isSingleArgSource` 为 `reactReactivity` 只读原子挂载直连 1-arg `(nextSnap) => void` 监听器（零 `(...args)` rest 数组分配、零渲染期额外开销），对外部自定义/0-arg 源保留安全 `(...args)` 回退；`clearPushed(state)` 加 `if (state.hasPushed)` 守卫省去 589,500 次无效写。
+>   - [adapterReactivity.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/adapterReactivity.test.tsx)：新增对抗测试覆盖逆序退订（`C→B→自退订A` 同时 `D` 正常触发）、全退订+同步重订+同回调重入写、重入写后回滚原值、外部 `createAtom` 重入写检测、以及监听抛错后的游标/状态恢复。
+> - **门禁全绿（单 worker 定向，低内存）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0、`tsdown --no-publint` + `publint --strict --pack npm` PASS（`dist/index.d.ts` 零内部导出泄漏）、定向单 worker Vitest（`adapterReactivity`/`subscribe`/`useTable`）**3/3 文件 `39/39` PASS**。
+
+### Commit 8 平衡 4 轮（`AB/BA/AB/BA`）及 8 轮合并真 Chromium A/B（`c7_head` vs `c8_sub2`，**100% `parity = OK`**）
+
+| 场景 | Paint p50 / p95（提速） | Commit p50 / p95（提速） | 跳滚 / Mount & 胜负 | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_sub`**（8 轮合并） | **`10.2 → 9.6 ms` (`1.06×`, 6/8 胜)** / **`14.35 → 13.4 ms` (`1.07×`, 5/8 胜)** | **`1.65 → 1.50 ms` (`1.10×`, 7/8 胜)** / `2.30 → 2.25 ms` | Mount `129.35 → 126.5 ms`（7/8 胜）；最终 4 轮 `c8_sub2` p95 `12.65 → 11.9 ms (1.06×)`、Commit `1.60 → 1.45 ms (1.10×)` | `OK` |
+| **`scroll_flex`**（最终 4 轮 `c8_sub2`） | **`8.70 → 8.40 ms` (`1.04×`)** / `12.30 → 12.25 ms` (`1.00×`) | **`3.35 → 3.30 ms` (`1.02×`)** / **`4.85 → 4.75 ms` (`1.02×`)** | `jumpP95` **`20.55 → 19.10 ms` (`1.08×`)**（8 轮合并 `22.5 → 19.65 ms`, **`1.15×`**） | `OK` |
+| **`resize_100c_std`**（最终 4 轮 `c8_sub2`） | **`9.95 → 9.65 ms` (`1.03×`, 3/4 胜)** / `13.55 → 15.05 ms` | **`2.65 → 2.35 ms` (`1.13×`, 3/4 胜)** / **`4.15 → 3.80 ms` (`1.09×`, 4/4 胜)** | 8 轮合并 Commit `3.00 → 2.75 ms (1.09×)`、p95 Commit **8/8 全胜** | `OK` |
+
+---
+
+## Previous Milestone — Commit 7 (`47409095`): `useTable` 快克隆、挂载期 setup-key 身份稳定与顶层 `TableSubscribe` 工厂落盘（`scroll_flex` 跳滚 `1.06×` / 平滚 `1.05×`，`resize_100c_sub` Commit `1.20×` 6胜2平0负）（`2026-12-02 16:22 +08:00`）
 
 > **Commit 7（`47409095`）单主题落盘，仅改 `packages/react-table` 2 个文件（`useTable.ts` + `tests/useTable.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）首轮 `APPROVE`**：
 > - **为何切入这块（`scroll_flex` 30 次冷跳滚 CDP V8 CPU Profile 实测驱动）**：
