@@ -45,6 +45,7 @@ import { Resize100cBench } from './Resize100cBench'
 import { Select1mBench } from './Select1mBench'
 import { Facet1mBench } from './Facet1mBench'
 import { Group1mBench } from './Group1mBench'
+import { Combo1mBench } from './Combo1mBench'
 import type { EmployeeRow, Scroll1mRow } from './dataset'
 
 export interface BenchPerfMarks {
@@ -196,6 +197,7 @@ function parseQueryConfig(): {
     | 'select1m_audit'
     | 'facet1m'
     | 'group1m'
+    | 'combo1m'
     | 'sort1m'
     | 'filter1m'
     | 'resize100c'
@@ -219,7 +221,9 @@ function parseQueryConfig(): {
               ? 'facet1m'
               : rawMode === 'group1m'
                 ? 'group1m'
-                : rawMode === 'sort1m'
+                : rawMode === 'combo1m'
+                  ? 'combo1m'
+                  : rawMode === 'sort1m'
               ? 'sort1m'
               : rawMode === 'filter1m'
                 ? 'filter1m'
@@ -2100,6 +2104,9 @@ export function App() {
   }
   if (mode === 'group1m') {
     return <Group1mBench rowCount={rowCount} />
+  }
+  if (mode === 'combo1m') {
+    return <Combo1mBench rowCount={rowCount} />
   }
 
   if (
