@@ -1,5 +1,4 @@
 import { cloneState, isFunction, setStateSlice } from '../../utils'
-import { isStockFlatRowModel } from '../../core/internalCache'
 import { sortFn_basic } from './sortFns'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -102,7 +101,10 @@ function getAutoSampleRows<
   TValue extends CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
   const rowModel = column.table.getFilteredRowModel()
-  return isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows
+  const rows = rowModel.rows.slice(0, 10)
+  return rows.length && !rows.some((r) => r.subRows.length)
+    ? rows
+    : rowModel.flatRows.slice(0, 10)
 }
 
 /**
@@ -126,7 +128,7 @@ export function column_getAutoSortFn<
     column.table._rowModelFns.sortFns
 
   let sortFnName: string | undefined
-  for (const row of getAutoSampleRows(column).slice(0, 10)) {
+  for (const row of getAutoSampleRows(column)) {
     const value = row.getValue(column.id)
 
     if (Object.prototype.toString.call(value) === '[object Date]') {
@@ -179,7 +181,7 @@ export function column_getAutoSortDir<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
-  for (const row of getAutoSampleRows(column).slice(0, 10)) {
+  for (const row of getAutoSampleRows(column)) {
     const value = row.getValue(column.id)
     if (value != null) return typeof value === 'string' ? 'asc' : 'desc'
   }

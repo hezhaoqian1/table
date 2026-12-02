@@ -10138,4 +10138,304 @@ describe('red-team audit regressions', () => {
       medianTable.getColumn('v')!.getAggregationValue({ rows: [] }),
     ).toBeUndefined()
   })
+
+  it('60. Cross-feature lazy invariants: keepPinnedRows grouped/filtered/edge-ID pinning and auto-sort sampling on flat filtered models', () => {
+    interface PinSortRow {
+      region: string
+      dept: string
+      status: string
+      name: string
+      salary: number
+      createdAt: Date
+    }
+
+    const pinSortFeatures = testFeatures({
+      aggregationFns,
+      columnFilteringFeature,
+      columnGroupingFeature,
+      expandedRowModel: createExpandedRowModel(),
+      filterFns,
+      filteredRowModel: createFilteredRowModel(),
+      globalFilteringFeature,
+      groupedRowModel: createGroupedRowModel(),
+      rowAggregationFeature,
+      rowExpandingFeature,
+      rowPinningFeature,
+      rowSortingFeature,
+      sortFns,
+      sortedRowModel: createSortedRowModel(),
+    })
+
+    const isLazyOwnGetter = (obj: object, prop: string): boolean =>
+      typeof Object.getOwnPropertyDescriptor(obj, prop)?.get === 'function'
+
+    const pinRegions = ['NA', 'EU', 'APAC'] as const
+    const pinStatuses = ['Active', 'Leave'] as const
+    const makePinSortRows = (count: number): Array<PinSortRow> =>
+      Array.from({ length: count }, (_, i) => ({
+        region: pinRegions[i % 3]!,
+        dept: i % 2 === 0 ? 'Eng' : 'Ops',
+        status: pinStatuses[Math.floor(i / 3) % 2]!,
+        name: `User-${String((count - i) % 100).padStart(2, '0')}`,
+        // Give APAC > EU > NA sums so salary desc reorders top-level groups
+        salary: (i % 3) * 1000 + ((i * 37) % 500) + 100,
+        createdAt: new Date(Date.UTC(2024, 0, 1 + ((i * 7) % 30))),
+      }))
+
+    // Section A: Grouped + sorted + expanded table with keepPinnedRows: true pinning top-level group row
+    const tableA = constructTable({
+      features: pinSortFeatures,
+      data: makePinSortRows(24),
+      columns: [
+        { id: 'region', accessorKey: 'region', filterFn: 'equalsString' },
+        { id: 'dept', accessorKey: 'dept', filterFn: 'equalsString' },
+        { id: 'status', accessorKey: 'status', filterFn: 'equalsString' },
+        {
+          id: 'salary',
+          accessorKey: 'salary',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+      keepPinnedRows: true,
+      initialState: {
+        grouping: ['region', 'status'],
+        sorting: [{ id: 'salary', desc: true }],
+      },
+    })
+    const coreA = tableA.getCoreRowModel()
+    const groupedA = tableA.getGroupedRowModel()
+    const sortedA = tableA.getSortedRowModel()
+    const topGroupA = sortedA.rows[0]!
+    expect(topGroupA.id).toBe('region:APAC')
+
+    // Expand only the top-level group (deepest status groups stay collapsed) and pin it to top
+    tableA.setExpanded({ [topGroupA.id]: true })
+    tableA.setRowPinning({ top: [topGroupA.id], bottom: [] })
+
+    const topRowsA = tableA.getTopRows()
+    const centerRowsA = tableA.getCenterRows()
+    expect(topRowsA.length).toBe(1)
+    expect(topRowsA[0]).toBe(topGroupA)
+    expect(topRowsA[0]!.getIsPinned()).toBe('top')
+    expect(
+      (topRowsA[0] as unknown as { position?: string }).position,
+    ).toBe('top')
+    expect(centerRowsA.some((r) => r.id === topGroupA.id)).toBe(false)
+    // Expanded depth-1 children of the pinned top group remain in centerRows
+    expect(centerRowsA.some((r) => r.parentId === topGroupA.id)).toBe(true)
+
+    // ALL lazy invariants stay intact
+    expect(isLazyOwnGetter(coreA, 'rowsById')).toBe(true)
+    expect(isLazyOwnGetter(coreA, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(groupedA, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(sortedA, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(sortedA, 'rowsById')).toBe(true)
+    for (const l0 of sortedA.rows) {
+      for (const l1 of l0.subRows) {
+        expect(Object.hasOwn(l1, 'subRows')).toBe(false)
+      }
+    }
+
+    // Section B: Stale/filtered-out group ID pinned under keepPinnedRows: true keeps core lazy
+    const tableB = constructTable({
+      features: pinSortFeatures,
+      data: makePinSortRows(24),
+      columns: [
+        { id: 'region', accessorKey: 'region', filterFn: 'equalsString' },
+        { id: 'status', accessorKey: 'status', filterFn: 'equalsString' },
+        {
+          id: 'salary',
+          accessorKey: 'salary',
+          aggregationFn: 'sum',
+          sortFn: 'basic',
+        },
+      ],
+      keepPinnedRows: true,
+      initialState: {
+        grouping: ['region', 'status'],
+        rowPinning: { top: ['region:EU'], bottom: [] },
+      },
+    })
+    const coreB = tableB.getCoreRowModel()
+    expect(tableB.getTopRows().map((r) => r.id)).toEqual(['region:EU'])
+    // Apply global filter 'APAC' -> 'region:EU' is now filtered out / stale
+    tableB.setGlobalFilter('APAC')
+    expect(tableB.getTopRows()).toEqual([])
+    expect(isLazyOwnGetter(coreB, 'rowsById')).toBe(true)
+    expect(isLazyOwnGetter(coreB, 'flatRows')).toBe(true)
+
+    // Also verify a completely non-existent group ID ('region:MEA') stays lazy
+    tableB.setRowPinning({ top: ['region:MEA'], bottom: [] })
+    expect(tableB.getTopRows()).toEqual([])
+    expect(isLazyOwnGetter(coreB, 'rowsById')).toBe(true)
+    expect(isLazyOwnGetter(coreB, 'flatRows')).toBe(true)
+
+    // Section C: Filtered-out core row ID ('0') pinned under keepPinnedRows: true is kept & core stays lazy
+    const tableC = constructTable({
+      features: pinSortFeatures,
+      data: makePinSortRows(12),
+      columns: [
+        { id: 'region', accessorKey: 'region', filterFn: 'equalsString' },
+        { id: 'salary', accessorKey: 'salary' },
+      ],
+      keepPinnedRows: true,
+      initialState: {
+        columnFilters: [{ id: 'region', value: 'APAC' }],
+        rowPinning: { top: ['0'], bottom: [] },
+      },
+    })
+    const coreC = tableC.getCoreRowModel()
+    expect(coreC.rows[0]!.original.region).toBe('NA')
+    const topRowsC = tableC.getTopRows()
+    expect(topRowsC.length).toBe(1)
+    expect(topRowsC[0]).toBe(coreC.rows[0])
+    expect(
+      (topRowsC[0] as unknown as { position?: string }).position,
+    ).toBe('top')
+    expect(isLazyOwnGetter(coreC, 'rowsById')).toBe(true)
+    expect(isLazyOwnGetter(coreC, 'flatRows')).toBe(true)
+
+    // Section D: Leaf row ID ('2') inside a collapsed deepest group excluded until parents expand
+    const tableD = constructTable({
+      features: pinSortFeatures,
+      data: makePinSortRows(12),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'status', accessorKey: 'status' },
+        { id: 'salary', accessorKey: 'salary', aggregationFn: 'sum' },
+      ],
+      keepPinnedRows: true,
+      initialState: {
+        grouping: ['region', 'status'],
+        expanded: {},
+        rowPinning: { top: ['2'], bottom: [] },
+      },
+    })
+    // Row '2' belongs to region:APAC > status:Active (both collapsed)
+    expect(tableD.getTopRows()).toEqual([])
+    // Expanding only L0 (leaving L1 deepest group collapsed) still excludes leaf '2'
+    tableD.setExpanded({ 'region:APAC': true })
+    expect(tableD.getTopRows()).toEqual([])
+    // Expanding both ancestor groups surfaces leaf '2' in getTopRows() and excludes it from centerRows
+    tableD.setExpanded({
+      'region:APAC': true,
+      'region:APAC>status:Active': true,
+    })
+    const topRowsD = tableD.getTopRows()
+    expect(topRowsD.length).toBe(1)
+    expect(topRowsD[0]!.id).toBe('2')
+    expect(topRowsD[0]!.parentId).toBe('region:APAC>status:Active')
+    expect(tableD.getCenterRows().some((r) => r.id === '2')).toBe(false)
+
+    // Section E: Edge IDs ('-1', '00', ' 0 ', '1e0', 'toString', 'constructor') never mis-match or materialize core.rowsById
+    const edgeIds = ['-1', '00', ' 0 ', '1e0', 'toString', 'constructor']
+    const tableEFlat = constructTable({
+      features: pinSortFeatures,
+      data: makePinSortRows(6),
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'salary', accessorKey: 'salary' },
+      ],
+      keepPinnedRows: true,
+      initialState: {
+        rowPinning: { top: edgeIds, bottom: [] },
+      },
+    })
+    const coreEFlat = tableEFlat.getCoreRowModel()
+    expect(tableEFlat.getTopRows()).toEqual([])
+    expect(isLazyOwnGetter(coreEFlat, 'rowsById')).toBe(true)
+    expect(isLazyOwnGetter(coreEFlat, 'flatRows')).toBe(true)
+
+    const tableEGrouped = constructTable({
+      features: pinSortFeatures,
+      data: makePinSortRows(12),
+      columns: [
+        { id: 'region', accessorKey: 'region', filterFn: 'equalsString' },
+        { id: 'status', accessorKey: 'status' },
+        { id: 'salary', accessorKey: 'salary', aggregationFn: 'sum' },
+      ],
+      keepPinnedRows: true,
+      initialState: {
+        columnFilters: [{ id: 'region', value: 'APAC' }],
+        grouping: ['region', 'status'],
+        rowPinning: { top: edgeIds, bottom: [] },
+      },
+    })
+    const coreEGrouped = tableEGrouped.getCoreRowModel()
+    expect(tableEGrouped.getTopRows()).toEqual([])
+    expect(isLazyOwnGetter(coreEGrouped, 'rowsById')).toBe(true)
+    expect(isLazyOwnGetter(coreEGrouped, 'flatRows')).toBe(true)
+
+    // Section F: Auto-sorting on a filtered flat table keeps filtered.flatRows lazy & produces exact sorted order
+    const rowsF = makePinSortRows(20)
+    const tableF = constructTable({
+      features: pinSortFeatures,
+      data: rowsF,
+      columns: [
+        { id: 'dept', accessorKey: 'dept', filterFn: 'equalsString' },
+        // Deliberately omit explicit sortFn so column_getAutoSortFn / column_getAutoSortDir run
+        { id: 'salary', accessorKey: 'salary' },
+        { id: 'name', accessorKey: 'name' },
+        { id: 'createdAt', accessorKey: 'createdAt' },
+      ],
+      initialState: {
+        columnFilters: [{ id: 'dept', value: 'Eng' }],
+      },
+    })
+    const coreF = tableF.getCoreRowModel()
+    const filteredF = tableF.getFilteredRowModel()
+    expect(filteredF !== coreF).toBe(true)
+    expect(filteredF.rows.length).toBe(10)
+    expect(isLazyOwnGetter(coreF, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(filteredF, 'flatRows')).toBe(true)
+
+    // Direct auto-sort resolution helpers must keep filtered.flatRows lazy
+    const salaryColF = tableF.getColumn('salary')!
+    const nameColF = tableF.getColumn('name')!
+    const createdAtColF = tableF.getColumn('createdAt')!
+    expect(salaryColF.getAutoSortDir()).toBe('desc')
+    expect(typeof salaryColF.getAutoSortFn()).toBe('function')
+    expect(nameColF.getAutoSortDir()).toBe('asc')
+    expect(typeof nameColF.getAutoSortFn()).toBe('function')
+    expect(typeof createdAtColF.getAutoSortFn()).toBe('function')
+    expect(isLazyOwnGetter(filteredF, 'flatRows')).toBe(true)
+
+    // Sorting by salary desc without explicit sortFn
+    tableF.setSorting([{ id: 'salary', desc: true }])
+    const sortedFSalary = tableF.getSortedRowModel()
+    const expectedEngSalariesDesc = rowsF
+      .filter((r) => r.dept === 'Eng')
+      .map((r) => r.salary)
+      .sort((a, b) => b - a)
+    expect(sortedFSalary.rows.map((r) => r.original.salary)).toEqual(
+      expectedEngSalariesDesc,
+    )
+    expect(isLazyOwnGetter(filteredF, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(coreF, 'flatRows')).toBe(true)
+
+    // Sorting by Date (createdAt asc) and string (name asc) without explicit sortFn also stays lazy
+    tableF.setSorting([{ id: 'createdAt', desc: false }])
+    const sortedFDate = tableF.getSortedRowModel()
+    const expectedEngDatesAsc = rowsF
+      .filter((r) => r.dept === 'Eng')
+      .map((r) => r.createdAt.getTime())
+      .sort((a, b) => a - b)
+    expect(
+      sortedFDate.rows.map((r) => r.original.createdAt.getTime()),
+    ).toEqual(expectedEngDatesAsc)
+    expect(isLazyOwnGetter(filteredF, 'flatRows')).toBe(true)
+
+    tableF.setSorting([{ id: 'name', desc: false }])
+    const sortedFName = tableF.getSortedRowModel()
+    const expectedEngNamesAsc = rowsF
+      .filter((r) => r.dept === 'Eng')
+      .map((r) => r.name)
+      .sort()
+    expect(sortedFName.rows.map((r) => r.original.name)).toEqual(
+      expectedEngNamesAsc,
+    )
+    expect(isLazyOwnGetter(filteredF, 'flatRows')).toBe(true)
+    expect(isLazyOwnGetter(coreF, 'flatRows')).toBe(true)
+  })
 })

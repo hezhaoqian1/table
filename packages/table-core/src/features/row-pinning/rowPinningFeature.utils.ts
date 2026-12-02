@@ -132,8 +132,7 @@ export function table_getIsSomeRowsPinned<
   position?: RowPinningPosition,
 ): boolean {
   const rowPinning = table.atoms.rowPinning?.get() as
-    | Partial<RowPinningState>
-    | undefined
+    Partial<RowPinningState> | undefined
 
   return !!(position
     ? rowPinning?.[position]?.length
@@ -151,34 +150,20 @@ function table_getPinnedRows<
   if (!pinnedRowIds?.length) return []
 
   const result: Array<Row<TFeatures, TData>> = []
+  const keep = table.options.keepPinnedRows ?? true
+  const prePaginated = keep ? table.getPrePaginatedRowModel() : undefined
+  const core = keep ? table.getCoreRowModel() : undefined
+  const coreFlat = !!core && isStockFlatRowModel(core, true)
+  const scanRows = keep
+    ? coreFlat && prePaginated !== core
+      ? prePaginated!.rows
+      : undefined
+    : table.getRowModel().rows
 
-  if (table.options.keepPinnedRows ?? true) {
-    // get all rows that are pinned even if they would not be otherwise
-    // visible; account for expanded parent rows, but not pagination/filtering
-    const prePaginated = table.getPrePaginatedRowModel()
-    const core = table.getCoreRowModel()
-    const flatStock = prePaginated === core && isStockFlatRowModel(core, true)
-    const preById = flatStock ? undefined : prePaginated.rowsById
-    let coreById: Record<string, Row<TFeatures, TData>> | undefined
-
-    for (const rowId of pinnedRowIds) {
-      const idx = +rowId
-      const fullRow = flatStock
-        ? idx >= 0 && core.rows[idx]?.id === rowId
-          ? core.rows[idx]
-          : undefined
-        : hasOwn(preById!, rowId)
-          ? preById![rowId]
-          : core !== prePaginated &&
-              hasOwn((coreById ??= core.rowsById), rowId)
-            ? coreById[rowId]
-            : undefined
-      if (fullRow && getIsAllParentsExpanded(fullRow)) result.push(fullRow)
-    }
-  } else {
-    // else get only visible rows that are pinned (O(N + P), preserves order & duplicates)
-    const visibleRows = table.getRowModel().rows
-    const wanted = makeObjectMap<Row<TFeatures, TData> | null>()
+  const wanted = scanRows
+    ? makeObjectMap<Row<TFeatures, TData> | null>()
+    : undefined
+  if (wanted) {
     let remaining = 0
     for (const rowId of pinnedRowIds) {
       if (!(rowId in wanted)) {
@@ -186,24 +171,43 @@ function table_getPinnedRows<
         remaining++
       }
     }
-
-    for (let i = 0; i < visibleRows.length; i++) {
-      const row = visibleRows[i]!
+    for (const row of scanRows!) {
       if (wanted[row.id] === null) {
         wanted[row.id] = row
         if (!--remaining) break
       }
     }
+  }
 
+  if (keep) {
+    let preById: Record<string, Row<TFeatures, TData>> | undefined
+    let coreById: Record<string, Row<TFeatures, TData>> | undefined
     for (const rowId of pinnedRowIds) {
-      const row = wanted[rowId]
+      const fullRow =
+        wanted?.[rowId] ??
+        (prePaginated !== core &&
+        hasOwn((preById ??= prePaginated!.rowsById), rowId)
+          ? preById[rowId]
+          : coreFlat
+            ? core.rows[+rowId]?.id === rowId
+              ? core.rows[+rowId]
+              : undefined
+            : hasOwn((coreById ??= core!.rowsById), rowId)
+              ? coreById[rowId]
+              : undefined)
+      if (fullRow && getIsAllParentsExpanded(fullRow)) result.push(fullRow)
+    }
+  } else {
+    for (const rowId of pinnedRowIds) {
+      const row = wanted![rowId]
       if (row) result.push(row)
     }
   }
 
   for (const row of result) {
-    ;(row as Row<TFeatures, TData> & { position?: RowPinningPosition }).position =
-      position
+    ;(
+      row as Row<TFeatures, TData> & { position?: RowPinningPosition }
+    ).position = position
   }
   return result
 }
