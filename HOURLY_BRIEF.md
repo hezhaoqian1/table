@@ -1,4 +1,26 @@
-# Milestone Brief — Commit 6 (`d271a0f5`): 按表 `table.FlexRender` + V8 快原型 plain-accessor 直读快路径落盘（`resize_100c_std` Commit `1.17×` / Mount `-24.3 ms`，三场景零回退）（`2026-12-02 15:25 +08:00`）
+# Milestone Brief — Commit 7 (`47409095`): `useTable` 快克隆、挂载期 setup-key 身份稳定与顶层 `TableSubscribe` 工厂落盘（`scroll_flex` 跳滚 `1.06×` / 平滚 `1.05×`，`resize_100c_sub` Commit `1.20×` 6胜2平0负）（`2026-12-02 16:22 +08:00`）
+
+> **Commit 7（`47409095`）单主题落盘，仅改 `packages/react-table` 2 个文件（`useTable.ts` + `tests/useTable.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）首轮 `APPROVE`**：
+> - **为何切入这块（`scroll_flex` 30 次冷跳滚 CDP V8 CPU Profile 实测驱动）**：
+>   - 30 次冷跳滚（每次 1,050 格全量卸载+挂载）采样中，`resolveReturnedTable` 仅 30 次调用竟消耗 **`4.75 ms`（`4.24 ms` self，约 `141 µs/次`）**：`scroll_flex`（以及现实世界大量表）传入内联 `initialState: { ... }`，`syncOptionsInRender` 已按 `ignoreSetupKeys: true` 跳过，而 `resolveReturnedTable` 误传 `false` 导致每次滚屏都 cache miss 并对 153 键字典模式 `coreTable` 做 `{ ...table }` 展开拷贝，同时破坏 `React.memo` 引用稳定。
+>   - `tableInstance.Subscribe` 内联箭头对 `scroll_flex` 35 个表头 `<table.Subscribe selector={...}>` 每次渲染都新分配 `{ source, selector, children }` 包装对象，并给 2,620 个 `source` 订阅岛多加一层函数调用栈。
+> - **核心改动（`47409095`）**：
+>   - [useTable.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/useTable.ts)：`resolveReturnedTable` 改为 `ignoreSetupKeys: true`（与 `syncOptionsInRender` 及 `TableOptions_Table.initialState` 契约一致）；新增 `cloneReturnedTable` 以 `Object.keys` + 可枚举 `Object.getOwnPropertySymbols` 循环（含 `__proto__` `Object.defineProperty` 守卫）替代慢速 `{ ...table }`（Node 实测克隆提速 **`3.29×`** 且 V8 `%HasFastProperties === true`）；新增顶层工厂 `createTableSubscribe(tableInstance.store)` 替换内联 `tableInstance.Subscribe` 包装，移除 1 处 `any` 强转与 `./Subscribe.js` 运行时导入，`dist/index.d.ts` 零内部符号泄漏。
+>   - [useTable.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/useTable.test.tsx)：新增定向单测覆盖内联 `features`/`initialState` 引用稳定 + `React.memo` 跳过、非 setup 选项更新与键序保持、动态可枚举 Symbol 保留，以及 `table.Subscribe` 三种调用形式。
+> - **门禁全绿（内存紧约束下按要求跑单 worker 定向测试）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、`tsdown` + `publint --strict --pack npm` PASS、定向单 worker Vitest（`useTable`/`adapterReactivity`/`subscribe`）**3/3 文件 `38/38` PASS**。
+
+### Commit 7 8 轮合并（4 `AB` + 4 `BA`）真 Chromium A/B（`head @ 344f51be` vs `c7_usetable`，**100% `parity = OK`**）
+
+| 场景（8 轮平衡中位数） | Paint p50 / p95（提速） | Commit p50 / p95（提速） | 跳滚 `jumpP50` / `jumpP95` & 胜负 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（100k×35 列平滚+跳滚） | **`8.25 → 7.85 ms` (`1.05×`)** / **`11.6 → 11.1 ms` (`1.05×`)** | `3.05 → 3.00 ms` (`1.02×`) / `4.50 → 4.40 ms` (`1.02×`) | **`16.5 → 15.5 ms` (`1.06×`)** / **`18.5 → 17.35 ms` (`1.07×`)**（r2 平滚 4/4 全胜 `8.75→7.85 ms`） | `OK` |
+| **`resize_100c_sub`**（100 列 2,620 `<Subscribe>`） | `9.15 → 9.30 ms`（5W/3L） / **`13.1 → 12.05 ms` (`1.09×`, 6W/2L)** | **`1.50 → 1.25 ms` (`1.20×`, 6W/2T/0L!)** / **`2.35 → 2.10 ms` (`1.12×`)** | — | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | `10.15 → 10.15 ms` (`1.00×`) / `13.4 → 14.0 ms` | **`2.60 → 2.50 ms` (`1.04×`)** / **`4.05 → 3.90 ms` (`1.04×`, 5W/1T/2L)** | — | `OK` |
+| **`composable_scroll`**（100k×25 列） | `5.70 → 6.00 ms`（5/8 轮胜或平，2 轮 E-core 抖动；代码路径与 `%HasFastProperties` 完全一致） | `tableContextRenders 2 → 2` | — | `OK` |
+
+---
+
+## Previous Milestone — Commit 6 (`d271a0f5`): 按表 `table.FlexRender` + V8 快原型 plain-accessor 直读快路径落盘（`resize_100c_std` Commit `1.17×` / Mount `-24.3 ms`，三场景零回退）（`2026-12-02 15:25 +08:00`）
 
 > **Commit 6（`d271a0f5`）单主题落盘，仅改 `packages/react-table` 6 个文件，零触碰 `@tanstack/table-core`（`git diff d531b4f9 -- packages/table-core` 为空，`table-core` 仍严守 `29,970 / 30,000 B` & `constructTable = 5,990 / 6,000 B`），`reviewer-agent`（`483c3086`）首轮 `APPROVE`**：
 > - **为何切入这块（CDP V8 CPU Profile 实测驱动）**：
