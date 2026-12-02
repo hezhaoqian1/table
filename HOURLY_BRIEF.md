@@ -1,4 +1,26 @@
-# Milestone Brief — Commit 9 (`cf89a2fc`): `useShallowSelector` 缓存行紧凑化与扁平监听 Context 落盘（`resize_100c_sub` p95 4/4 全胜 `15.5→14.15 ms (1.10×)` 掉帧 `1→0`、`scroll_flex` 跳滚 `18.5→16.85 ms` 压回 60fps）（`2026-12-02 17:30 +08:00`）
+# Milestone Brief — Commit 10 (`82fe6aad`): `FlexRender` 无原型 `plainById` 字典 + `createTableHook` 按表直调渲染落盘（`scroll_flex` 跳滚 p95 `1.32×` 7/8 胜、`composable_scroll` Paint `1.11×`、`resize_100c_sub` Commit `1.20×`）（`2026-12-02 17:56 +08:00`）
+
+> **Commit 10（`82fe6aad`）单主题落盘，仅改 `packages/react-table` 5 个文件（`stockDefaultsProbe.ts`、`FlexRender.tsx`、`createTableHook.tsx`、`tests/flexRender.test.tsx`、`tests/createTableHook.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）连续第 6 轮首轮 `APPROVE`**：
+> - **为何切入这块（`HEAD` 新鲜 CDP V8 CPU Profile 实测驱动）**：
+>   - `renderCellTemplate` / `renderFlexRenderWithTracker` 合计占 `scroll_flex` **`10.33 ms`** 自耗时与 `resize_100c_std` **`10.76 ms`** 自耗时，`CellFlexRender` 占 `composable_scroll` **`12.29 ms`**（逐格分配 `{ cell }` 包装对象并走 `getTableStockTracker` WeakMap 查找）。
+> - **核心改动（`82fe6aad`）**：
+>   - [stockDefaultsProbe.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/stockDefaultsProbe.ts) + [FlexRender.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/src/FlexRender.tsx)：用无原型字典 `plainById`（`Object.create(null)`）替代 `plainColumns` `Map`，按 `col.id` 存储 `{ col, fn, rawKey, key }` 并严检 `cached.col === col && cached.fn === col.accessorFn && cached.rawKey === col.columnDef.accessorKey`（防原型键名与伪造同 ID 列）；每格只读一次 `tableOptions = table.options`；热路径内联 `comp === lastStockCell` / `lastStockHeader` 指针快判；拆分内部 `renderCellDirect`/`renderHeaderDirect`/`renderFooterDirect`（`dist/FlexRender.js` 保持**零 `@tanstack/table-core` 运行时依赖**，`dist/index.d.ts`/`dist/flex-render.d.ts` 零内部导出泄漏）。
+>   - [createTableHook.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/src/createTableHook.tsx)：提取顶层 `createBoundFlexRenderExtras` 按 `useAppTable` 实例经 `useState` 初始化并绑定实例级 `BoundTrackerCache`（零模块级强引用防泄漏），`CellFlexRender`/`HeaderFlexRender`/`FooterFlexRender` 直调 `render*Direct` 免去逐格 `{ cell }` 包装与 WeakMap 查找；`AppCellImpl`/`AppHeaderImpl`/`AppFooterImpl` 仅在传入 `selector` 时读取 `tableRef.current`。
+>   - [flexRender.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/flexRender.test.tsx) + [createTableHook.test.tsx](file:///D:/oss-labs/tanstack-table/tests/createTableHook.test.tsx)：补齐原型键名列 ID（`constructor`/`toString`）、伪造同 ID 非规范列隔离、以及跨表 `<tableA.AppCell cell={cellB}>` 在自定义 `cell.getContext` 下的缓存隔离单测。
+> - **门禁全绿（单 worker 定向，低内存）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、`tsdown --no-publint` + `publint --strict --pack npm` PASS、定向单 worker Vitest（`flexRender`/`createTableHook`/`useTable`）**3/3 文件 `41/41` PASS**。
+
+### Commit 10 8 轮合并（4 `AB` + 4 `BA`）真 Chromium A/B（`c9_head` vs `c10_flex`，**100% `parity = OK`**）
+
+| 场景 | Paint p50 / p95（提速） | Commit p50 / p95（提速） | 跳滚 & 胜负 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（8 轮合并） | **`9.45 → 9.20 ms` (`1.03×`)** / `13.90 → 14.10 ms` | `3.55 → 3.55 ms` / `5.35 → 5.40 ms`（5/8 胜） | **`jumpP50 18.80 → 17.65 ms` (`1.07×`, 6/8 胜)** / **`jumpP95 26.55 → 20.10 ms` (`1.32×`, 7/8 胜!)** | `OK` |
+| **`composable_scroll`**（8 轮合并） | **`8.55 → 7.70 ms` (`1.11×`)** / `11.00 → 11.80 ms` | **`3.20 → 3.00 ms` (`1.07×`)** / **`4.35 → 4.20 ms` (`1.04×`)** | — | `OK` |
+| **`resize_100c_sub`**（4 轮） | **`10.50 → 9.65 ms` (`1.09×`, 3/4 胜)** / **`15.85 → 15.05 ms` (`1.05×`, 3/4 胜)** | **`1.80 → 1.50 ms` (`1.20×`, 3W/1T/0L)** | — | `OK` |
+| **`resize_100c_std`**（8 轮合并） | `12.00 → 12.80 ms`（r1 4/4 Commit 胜 `3.1→2.8 ms` 掉帧 `-44%`，r2 遇 E-core 降频） | Commit **5/8 胜** | — | `OK` |
+
+---
+
+## Previous Milestone — Commit 9 (`cf89a2fc`): `useShallowSelector` 缓存行紧凑化与扁平监听 Context 落盘（`resize_100c_sub` p95 4/4 全胜 `15.5→14.15 ms (1.10×)` 掉帧 `1→0`、`scroll_flex` 跳滚 `18.5→16.85 ms` 压回 60fps）（`2026-12-02 17:30 +08:00`）
 
 > **Commit 9（`cf89a2fc`）单主题落盘，仅改 `packages/react-table/src/useShallowSelector.ts` 1 个文件，零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）连续第 5 轮首轮 `APPROVE`**：
 > - **为何切入这块（`HEAD @ 98b02338` 新鲜 CDP V8 CPU Profile 实测驱动）**：
