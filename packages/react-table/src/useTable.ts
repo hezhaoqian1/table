@@ -442,6 +442,10 @@ export type ReactTable<
   readonly state: Readonly<TSelected>
 }
 
+function identitySelector<T>(state: T): T {
+  return state
+}
+
 /**
  * Creates a React table instance backed by TanStack Store atoms.
  *
@@ -465,10 +469,6 @@ export type ReactTable<
  * table.state.pagination
  * ```
  */
-function identitySelector<T>(state: T): T {
-  return state
-}
-
 export function useTable<
   TFeatures extends TableFeatures,
   TData extends RowData,

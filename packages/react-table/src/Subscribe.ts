@@ -72,6 +72,14 @@ export type SubscribeProps<
   | SubscribePropsWithSourceIdentity<TSourceValue>
   | SubscribePropsWithSourceWithSelector<TSourceValue, TSelected>
 
+const SHALLOW_COMPARE_OPTIONS = {
+  compare: shallow,
+} as const
+
+function identitySelector<T>(state: T): T {
+  return state
+}
+
 /**
  * A React component that allows you to subscribe to the table state.
  *
@@ -119,14 +127,6 @@ export type SubscribeProps<
  * </table.Subscribe>
  * ```
  */
-const SHALLOW_COMPARE_OPTIONS = {
-  compare: shallow,
-} as const
-
-function identitySelector<T>(state: T): T {
-  return state
-}
-
 export function Subscribe<TSourceValue>(
   props: SubscribePropsWithSourceIdentity<TSourceValue>,
 ): ReturnType<FunctionComponent>

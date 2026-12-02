@@ -368,6 +368,10 @@ export function legacyCreateColumnHelper<TData extends RowData>(): ColumnHelper<
 // useLegacyTable hook
 // =============================================================================
 
+function identitySelector<T>(state: T): T {
+  return state
+}
+
 /**
  * @deprecated This hook is provided as a compatibility layer for migrating from TanStack Table v8.
  *
@@ -476,7 +480,7 @@ export function useLegacyTable<TData extends RowData>(
       ...restOptions,
       features,
     },
-    (state) => state,
+    identitySelector,
   )
 
   const getState = useCallback(() => {

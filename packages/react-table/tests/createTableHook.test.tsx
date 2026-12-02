@@ -374,4 +374,84 @@ describe('createTableHook runtime', () => {
       '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component',
     )
   })
+
+  test('keeps AppTable context stable across inline options re-renders and reuses pre-bound AppCell/AppHeader/AppFooter extras cleanly', () => {
+    const contextConsumerCaptor = vi.fn()
+    const stableData = [{ id: '1', name: 'Ada' }]
+
+    function ContextConsumer() {
+      const table = appTable.useTableContext<Person>()
+      contextConsumerCaptor()
+      return (
+        <output aria-label="Consumer row">
+          {table.getRowModel().rows[0]?.original.name}
+        </output>
+      )
+    }
+
+    const MemoConsumer = React.memo(ContextConsumer)
+
+    function InlineAppTableHarness() {
+      const [tick, setTick] = React.useState(0)
+      const table = appTable.useAppTable(
+        {
+          data: stableData,
+          columns,
+        },
+        () => null,
+      )
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <table.AppTable>
+          <MemoConsumer />
+          <output aria-label="Owner tick">{tick}</output>
+          <table.AppHeader header={header}>
+            {(h) => (
+              <output aria-label="Header out">
+                <h.FlexRender />
+              </output>
+            )}
+          </table.AppHeader>
+          <table.AppCell cell={cell}>
+            {(c) => (
+              <output aria-label="Cell out">
+                <c.FlexRender />
+              </output>
+            )}
+          </table.AppCell>
+          <table.AppFooter header={header}>
+            {(f) => (
+              <output aria-label="Footer out">
+                <f.FlexRender />
+              </output>
+            )}
+          </table.AppFooter>
+          <button onClick={() => setTick((t) => t + 1)}>Tick owner</button>
+        </table.AppTable>
+      )
+    }
+
+    render(<InlineAppTableHarness />)
+
+    expect(text('Consumer row')).toBe('Ada')
+    expect(text('Header out')).toBe('Header name')
+    expect(text('Cell out')).toBe('ADA')
+    expect(text('Footer out')).toBe('Name footer')
+    expect(contextConsumerCaptor).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      click('Tick owner')
+    })
+    act(() => {
+      click('Tick owner')
+    })
+
+    expect(text('Owner tick')).toBe('2')
+    expect(text('Header out')).toBe('Header name')
+    expect(text('Cell out')).toBe('ADA')
+    expect(text('Footer out')).toBe('Name footer')
+    expect(contextConsumerCaptor).toHaveBeenCalledTimes(1)
+  })
 })

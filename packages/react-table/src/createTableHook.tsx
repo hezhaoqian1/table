@@ -916,7 +916,7 @@ export function createTableHook<
    */
   function CellFlexRender() {
     const cell = useCellContext()
-    return <FlexRender cell={cell} />
+    return FlexRender({ cell })
   }
 
   /**
@@ -925,7 +925,7 @@ export function createTableHook<
    */
   function HeaderFlexRender() {
     const header = useHeaderContext()
-    return <FlexRender header={header} />
+    return FlexRender({ header })
   }
 
   /**
@@ -934,8 +934,28 @@ export function createTableHook<
    */
   function FooterFlexRender() {
     const header = useHeaderContext()
-    return <FlexRender footer={header} />
+    return FlexRender({ footer: header })
   }
+
+  const cellExtras = {
+    FlexRender: CellFlexRender,
+    ...cellComponents,
+  }
+  const hasUniqueCellFlexRender = cellExtras.FlexRender === CellFlexRender
+
+  const headerExtras = {
+    FlexRender: HeaderFlexRender,
+    ...headerComponents,
+  }
+  const hasUniqueHeaderFlexRender =
+    headerExtras.FlexRender === HeaderFlexRender
+
+  const footerExtras = {
+    FlexRender: FooterFlexRender,
+    ...headerComponents,
+  }
+  const hasUniqueFooterFlexRender =
+    footerExtras.FlexRender === FooterFlexRender
 
   /**
    * Enhanced useTable hook that returns a table with App wrapper components
@@ -1000,6 +1020,7 @@ export function createTableHook<
 
     // AppTable - Root wrapper that provides table context with optional Subscribe
     const AppTable = useMemo(() => {
+      const getTable = () => tableRef.current
       function AppTableImpl(props: AppTablePropsWithoutSelector): ReactNode
       function AppTableImpl<TAppTableSelected>(
         props: AppTablePropsWithSelector<TFeatures, TAppTableSelected>,
@@ -1010,7 +1031,6 @@ export function createTableHook<
           | AppTablePropsWithSelector<TFeatures, TAppTableSelected>,
       ): ReactNode {
         const { children, selector: appTableSelector } = props
-        const getTable = () => tableRef.current
         const currentTable = useSyncExternalStore(
           subscribeToTable,
           getTable,
@@ -1077,10 +1097,10 @@ export function createTableHook<
       ): ReactNode {
         const { cell, children, selector: appCellSelector } = props as any
         const currentTable = tableRef.current
-        const extendedCell = Object.assign(cell, {
-          FlexRender: CellFlexRender,
-          ...cellComponents,
-        })
+        const extendedCell =
+          hasUniqueCellFlexRender && cell.FlexRender === CellFlexRender
+            ? cell
+            : Object.assign(cell, cellExtras)
 
         return (
           <CellContext.Provider value={cell}>
@@ -1153,10 +1173,10 @@ export function createTableHook<
       ): ReactNode {
         const { header, children, selector: appHeaderSelector } = props as any
         const currentTable = tableRef.current
-        const extendedHeader = Object.assign(header, {
-          FlexRender: HeaderFlexRender,
-          ...headerComponents,
-        })
+        const extendedHeader =
+          hasUniqueHeaderFlexRender && header.FlexRender === HeaderFlexRender
+            ? header
+            : Object.assign(header, headerExtras)
 
         return (
           <HeaderContext.Provider value={header}>
@@ -1233,10 +1253,10 @@ export function createTableHook<
       ): ReactNode {
         const { header, children, selector: appFooterSelector } = props as any
         const currentTable = tableRef.current
-        const extendedHeader = Object.assign(header, {
-          FlexRender: FooterFlexRender,
-          ...headerComponents,
-        })
+        const extendedHeader =
+          hasUniqueFooterFlexRender && header.FlexRender === FooterFlexRender
+            ? header
+            : Object.assign(header, footerExtras)
 
         return (
           <HeaderContext.Provider value={header}>
