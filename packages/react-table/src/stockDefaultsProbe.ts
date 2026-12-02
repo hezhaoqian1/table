@@ -11,9 +11,10 @@ export type CanonicalStockSources = {
 }
 
 export type PlainColumnCacheEntry = {
+  col: object
   fn: unknown
-  key: string
-  id: string
+  rawKey: unknown
+  key: string | undefined
 }
 
 export type TableStockTracker = {
@@ -25,7 +26,7 @@ export type TableStockTracker = {
   tableGetColumn: unknown
   cachedColumns: unknown
   cachedDefaultColumn: unknown
-  plainColumns: Map<object, PlainColumnCacheEntry | null>
+  plainById: Record<string, PlainColumnCacheEntry | undefined>
 }
 
 let stockDefaultsProbe: (() => StockDefaultsProbeResult) | undefined
@@ -88,7 +89,10 @@ export function createTableStockTracker(): TableStockTracker {
     tableGetColumn: UNSET_STOCK_METHOD,
     cachedColumns: undefined,
     cachedDefaultColumn: undefined,
-    plainColumns: new Map(),
+    plainById: Object.create(null) as Record<
+      string,
+      PlainColumnCacheEntry | undefined
+    >,
   }
 }
 

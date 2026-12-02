@@ -149,25 +149,24 @@ function computePlainAccessorKey(
     columnDef: { accessorKey?: unknown; accessorFn?: unknown }
   },
 ): string | undefined {
-  const isCanonical = table.getColumn(col.id) === col
-  if (!isCanonical) {
+  if (table.getColumn(col.id) !== col) {
     return undefined
   }
   const def = col.columnDef
-  const key = def.accessorKey
+  const rawKey = def.accessorKey
   const fn = col.accessorFn
   if (
-    typeof key === 'string' &&
-    !key.includes('.') &&
+    typeof rawKey === 'string' &&
+    !rawKey.includes('.') &&
     !def.accessorFn &&
     typeof fn === 'function' &&
     isStockPlainAccessorFn(fn as UnknownFn)
   ) {
-    tracker.plainColumns.set(col, { fn, key, id: col.id })
-    return key
+    tracker.plainById[col.id] = { col, fn, rawKey, key: rawKey }
+    return rawKey
   }
 
-  tracker.plainColumns.set(col, null)
+  tracker.plainById[col.id] = { col, fn, rawKey, key: undefined }
   return undefined
 }
 
@@ -228,7 +227,7 @@ function renderCellTemplate<
     return null
   }
   if (typeof comp === 'function') {
-    if (isStockCellFn(comp as UnknownFn)) {
+    if (comp === lastStockCell || isStockCellFn(comp as UnknownFn)) {
       if (tracker !== undefined && tracker.cellGetContext === cell.getContext) {
         const row = cell.row as unknown as {
           original?: unknown
@@ -254,20 +253,20 @@ function renderCellTemplate<
             accessorFn?: unknown
             columnDef: { accessorKey?: unknown; accessorFn?: unknown }
           }
-          const curColumns = table.options.columns
-          const curDefaultColumn = table.options.defaultColumn
+          const tableOptions = table.options
+          const curColumns = tableOptions.columns
+          const curDefaultColumn = tableOptions.defaultColumn
           let plainKey: string | undefined
           if (
             tracker.cachedColumns === curColumns &&
             tracker.cachedDefaultColumn === curDefaultColumn
           ) {
-            const cached = tracker.plainColumns.get(col)
+            const cached = tracker.plainById[col.id]
             if (cached !== undefined) {
-              if (cached !== null) {
+              if (cached.col === col) {
                 if (
                   cached.fn === col.accessorFn &&
-                  cached.key === col.columnDef.accessorKey &&
-                  cached.id === col.id
+                  cached.rawKey === col.columnDef.accessorKey
                 ) {
                   plainKey = cached.key
                 } else {
@@ -280,7 +279,7 @@ function renderCellTemplate<
           } else {
             tracker.cachedColumns = curColumns
             tracker.cachedDefaultColumn = curDefaultColumn
-            tracker.plainColumns.clear()
+            tracker.plainById = Object.create(null) as TableStockTracker['plainById']
             plainKey = computePlainAccessorKey(tracker, table, col)
           }
           if (plainKey !== undefined) {
@@ -295,7 +294,7 @@ function renderCellTemplate<
                 return raw
               }
               return formatDefaultCellValue(
-                raw ?? table.options.renderFallbackValue,
+                raw ?? tableOptions.renderFallbackValue,
               )
             }
           }
@@ -314,6 +313,87 @@ function renderCellTemplate<
   return comp as ReactNode
 }
 
+export function renderCellDirect<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData = CellData,
+>(
+  cell: Cell<TFeatures, TData, TValue>,
+  tracker: TableStockTracker | undefined,
+): ReactNode {
+  const def = cell.column.columnDef
+  const groupingCell = cell as typeof cell & {
+    getIsAggregated?: () => boolean
+    getIsPlaceholder?: () => boolean
+  }
+  const groupingDef = def as typeof def & {
+    aggregatedCell?: typeof def.cell
+  }
+  if (groupingCell.getIsAggregated?.()) {
+    return renderCellTemplate(
+      groupingDef.aggregatedCell ?? def.cell,
+      cell,
+      tracker,
+    )
+  }
+  if (groupingCell.getIsPlaceholder?.()) {
+    return null
+  }
+  return renderCellTemplate(def.cell, cell, tracker)
+}
+
+export function renderHeaderDirect<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData = CellData,
+>(
+  header: Header<TFeatures, TData, TValue>,
+  tracker: TableStockTracker | undefined,
+): ReactNode {
+  const comp: unknown = header.column.columnDef.header
+  if (comp === null || comp === undefined) {
+    return null
+  }
+  if (typeof comp === 'function') {
+    if (comp === lastStockHeader || isStockHeaderFn(comp as UnknownFn)) {
+      if (
+        tracker !== undefined &&
+        tracker.headerGetContext === header.getContext
+      ) {
+        return renderStockDefaultHeader(header.column.columnDef)
+      }
+      return renderStockDefaultHeader(
+        header.getContext().header.column.columnDef,
+      )
+    }
+    const Component = comp as ComponentType<
+      ReturnType<typeof header.getContext>
+    >
+    return <Component {...header.getContext()} />
+  }
+  if (isExoticComponent<ReturnType<typeof header.getContext>>(comp)) {
+    const Component = comp
+    return <Component {...header.getContext()} />
+  }
+  return comp as ReactNode
+}
+
+export function renderFooterDirect<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TValue extends CellData = CellData,
+>(footer: Header<TFeatures, TData, TValue>): ReactNode {
+  const comp: unknown = footer.column.columnDef.footer
+  if (comp === null || comp === undefined) {
+    return null
+  }
+  if (isReactComponent<ReturnType<typeof footer.getContext>>(comp)) {
+    const Component = comp
+    return <Component {...footer.getContext()} />
+  }
+  return comp as ReactNode
+}
+
 function renderFlexRenderWithTracker<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -325,77 +405,26 @@ function renderFlexRenderWithTracker<
 ): ReactNode {
   const cell = props.cell
   if (cell) {
-    const def = cell.column.columnDef
-    const groupingCell = cell as typeof cell & {
-      getIsAggregated?: () => boolean
-      getIsPlaceholder?: () => boolean
-    }
-    const groupingDef = def as typeof def & {
-      aggregatedCell?: typeof def.cell
-    }
     const tracker =
       boundTracker !== undefined && cell.table === boundTable
         ? boundTracker
         : getTableStockTracker(cell.table)
-    if (groupingCell.getIsAggregated?.()) {
-      return renderCellTemplate(
-        groupingDef.aggregatedCell ?? def.cell,
-        cell,
-        tracker,
-      )
-    }
-    if (groupingCell.getIsPlaceholder?.()) {
-      return null
-    }
-    return renderCellTemplate(def.cell, cell, tracker)
+    return renderCellDirect(cell, tracker)
   }
 
   const header = props.header
   if (header) {
-    const comp: unknown = header.column.columnDef.header
-    if (comp === null || comp === undefined) {
-      return null
-    }
-    if (typeof comp === 'function') {
-      if (isStockHeaderFn(comp as UnknownFn)) {
-        const headerTable = header.column.table
-        const tracker =
-          boundTracker !== undefined && headerTable === boundTable
-            ? boundTracker
-            : getTableStockTracker(headerTable)
-        if (
-          tracker !== undefined &&
-          tracker.headerGetContext === header.getContext
-        ) {
-          return renderStockDefaultHeader(header.column.columnDef)
-        }
-        return renderStockDefaultHeader(
-          header.getContext().header.column.columnDef,
-        )
-      }
-      const Component = comp as ComponentType<
-        ReturnType<typeof header.getContext>
-      >
-      return <Component {...header.getContext()} />
-    }
-    if (isExoticComponent<ReturnType<typeof header.getContext>>(comp)) {
-      const Component = comp
-      return <Component {...header.getContext()} />
-    }
-    return comp as ReactNode
+    const headerTable = header.column.table
+    const tracker =
+      boundTracker !== undefined && headerTable === boundTable
+        ? boundTracker
+        : getTableStockTracker(headerTable)
+    return renderHeaderDirect(header, tracker)
   }
 
   const footer = props.footer
   if (footer) {
-    const comp: unknown = footer.column.columnDef.footer
-    if (comp === null || comp === undefined) {
-      return null
-    }
-    if (isReactComponent<ReturnType<typeof footer.getContext>>(comp)) {
-      const Component = comp
-      return <Component {...footer.getContext()} />
-    }
-    return comp as ReactNode
+    return renderFooterDirect(footer)
   }
 
   return null

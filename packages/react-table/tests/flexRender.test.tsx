@@ -1136,4 +1136,81 @@ describe('FlexRender and flexRender fast paths & component semantics', () => {
     expect(screen.getByTestId('ov-gc').textContent).toBe('BVal')
     expect(screen.getByTestId('ov-spy').textContent).toBe('SPIED_RV')
   })
+
+  test('guards null-prototype plainById lookup against prototype-named column ids and forged same-id columns', () => {
+    type ProtoRow = {
+      constructor: string
+      toString: string
+      name: string
+      other: string
+    }
+    const rowData: Array<ProtoRow> = [
+      {
+        constructor: 'ctor-val',
+        toString: 'str-val',
+        name: 'RealName',
+        other: 'OtherVal',
+      },
+    ]
+
+    function ProtoIdHarness() {
+      const table = useTable({
+        features: stockFeatures,
+        data: rowData,
+        columns: [
+          { id: 'constructor', accessorKey: 'constructor' as const },
+          { id: 'toString', accessorKey: 'toString' as const },
+          { id: 'name', accessorKey: 'name' as const },
+        ],
+      })
+      const cells = table.getRowModel().rows[0]!.getAllCells()
+      const canonicalNameCell = cells[2]!
+      const forgedCol = Object.assign(
+        Object.create(Object.getPrototypeOf(canonicalNameCell.column) as object),
+        canonicalNameCell.column,
+        {
+          columnDef: {
+            ...canonicalNameCell.column.columnDef,
+            accessorKey: 'other',
+          },
+        },
+      )
+      const forgedCell = Object.assign(
+        Object.create(Object.getPrototypeOf(canonicalNameCell) as object),
+        canonicalNameCell,
+        {
+          column: forgedCol,
+        },
+      )
+
+      return (
+        <>
+          <div data-testid="pid-ctor">
+            <table.FlexRender cell={cells[0]!} />
+          </div>
+          <div data-testid="pid-tostr">
+            <table.FlexRender cell={cells[1]!} />
+          </div>
+          <div data-testid="pid-canon">
+            <table.FlexRender cell={canonicalNameCell} />
+          </div>
+          <div data-testid="pid-forged">
+            <table.FlexRender cell={forgedCell} />
+          </div>
+          <div data-testid="pid-canon-after">
+            <table.FlexRender cell={canonicalNameCell} />
+          </div>
+        </>
+      )
+    }
+
+    render(<ProtoIdHarness />)
+    expect(screen.getByTestId('pid-ctor').textContent).toBe('ctor-val')
+    expect(screen.getByTestId('pid-tostr').textContent).toBe('str-val')
+    expect(screen.getByTestId('pid-canon').textContent).toBe('RealName')
+    // Non-canonical forged column falls back to cell.renderValue() -> table.getColumn('name')
+    // and must NOT corrupt the canonical plainById['name'] entry.
+    expect(screen.getByTestId('pid-forged').textContent).toBe('RealName')
+    expect(screen.getByTestId('pid-canon-after').textContent).toBe('RealName')
+  })
 })

@@ -454,4 +454,73 @@ describe('createTableHook runtime', () => {
     expect(text('Footer out')).toBe('Name footer')
     expect(contextConsumerCaptor).toHaveBeenCalledTimes(1)
   })
+
+  test('isolates bound FlexRender tracker cache across distinct tables and custom getContext overrides', () => {
+    const customCtxFeature = {
+      assignCellPrototype: (prototype: Record<string, unknown>) => {
+        prototype.getContext = function () {
+          return {
+            renderValue: () => 'CUSTOM_B_CTX',
+          }
+        }
+      },
+    }
+    const customContexts = createTableHookContexts<typeof features, Person>()
+    const customHook = createTableHook({
+      features: tableFeatures({
+        ...features,
+        customCtxFeature: customCtxFeature as never,
+      }),
+      tableContext: customContexts.tableContext as never,
+      cellContext: customContexts.cellContext as never,
+      headerContext: customContexts.headerContext as never,
+    })
+
+    const plainCols = [
+      { id: 'name', accessorKey: 'name' as const, header: 'Name' },
+    ]
+    const dataA: Array<Person> = [{ id: 'a1', name: 'Alice' }]
+    const dataB: Array<Person> = [{ id: 'b1', name: 'Bob' }]
+
+    function CrossTableHarness() {
+      const tableA = appTable.useAppTable({ data: dataA, columns: plainCols })
+      const tableB = customHook.useAppTable({
+        data: dataB,
+        columns: plainCols as never,
+      })
+      const cellA = tableA.getRowModel().rows[0]!.getAllCells()[0]!
+      const cellB = tableB.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <>
+          <tableA.AppCell cell={cellA}>
+            {(c) => (
+              <output aria-label="Own cell A">
+                <c.FlexRender />
+              </output>
+            )}
+          </tableA.AppCell>
+          <tableA.AppCell cell={cellB as never}>
+            {(c) => (
+              <output aria-label="Cross cell B">
+                <c.FlexRender />
+              </output>
+            )}
+          </tableA.AppCell>
+          <tableA.AppCell cell={cellA}>
+            {(c) => (
+              <output aria-label="Own cell A again">
+                <c.FlexRender />
+              </output>
+            )}
+          </tableA.AppCell>
+        </>
+      )
+    }
+
+    render(<CrossTableHarness />)
+    expect(text('Own cell A')).toBe('Alice')
+    expect(text('Cross cell B')).toBe('CUSTOM_B_CTX')
+    expect(text('Own cell A again')).toBe('Alice')
+  })
 })
