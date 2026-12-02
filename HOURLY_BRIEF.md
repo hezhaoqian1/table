@@ -1,4 +1,27 @@
-# Milestone Brief — Commit 12 (`a63d2569`): `useShallowSelector` 去 `WeakMap`/单槽 `readBindingSnapshot` + `UNSET_SNAPSHOT` 防投毒落盘（`resize_100c_sub` p99 `1.14×` 压回 60fps、`scroll_flex` 跳滚 p95 `1.07×`、`live_ticks` p50 `1.36×`）（`2026-12-02 18:55 +08:00`）
+# Milestone Brief — Commit 13 (`f62f9629`): `packages/react-table` 启用 React 18+ `react-jsx` 自动运行时与 `key` 安全展开落盘（`scroll_flex` Commit `1.07×` / Mount `-32.8 ms` 7/8 胜、`resize_100c_std` Commit p95 `1.06×`）（`2026-12-02 20:04 +08:00`）
+
+> **Commit 13（`f62f9629`）单主题落盘，仅改 `packages/react-table` 4 个文件（`tsconfig.json`、`FlexRender.tsx`、`createTableHook.tsx`、`tests/flexRender.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）首轮 `APPROVE`**：
+> - **为何切入这块（React 19 生产态微基准实测驱动）**：
+>   - `packages/react-table` 已声明 `peerDependencies.react: ">=18"`，但 `tsconfig.json` 仍使用 `"jsx": "react"`（经典 `React.createElement`）。React 19 生产态微基准显示，`jsx(Provider, ...)` 比 `React.createElement(Provider, ...)` 快 **`2.14×`（`10.95 → 5.12 ms`）**，`jsx(Comp, { ...ctx })` 比 `React.createElement(Comp, { ...ctx })` 快 **`4.71×`（`38.20 → 8.11 ms`）**，消除 `React.createElement` 每格二次 props 分配与 `for..in`/`hasOwnProperty` 拷贝循环。
+>   - 同期先后试测 `table-core` `resolveColSize` `hasOwn` 短路（`c13size`，吃光最后 `30 B` 且 `scroll_flex`/`resize_100c_sub` 负波动）与 `reactivity.ts` 共享上下文回调（`c13ctx`，`scroll_flex 0.87×` 回退），均按零回退铁律当场干净回滚。
+> - **核心改动（`f62f9629`）**：
+>   - [tsconfig.json](file:///D:/oss-labs/tanstack-table/packages/react-table/tsconfig.json)：`"jsx": "react"` → `"jsx": "react-jsx"`（输出标准 `import { jsx } from "react/jsx-runtime"`）。
+>   - [createTableHook.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/src/createTableHook.tsx)：移除未使用的默认 `React` 导入，`AppTableImpl`/`AppCellImpl`/`AppHeaderImpl`/`AppFooterImpl` 均直编为 `jsx(Provider, { value, children })`。
+>   - [FlexRender.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/src/FlexRender.tsx)：在 `flexRender` JSDoc 之前新增 `createComponentElement(Component, props)`，对 `typeof rawProps === 'object' && rawProps !== null && 'key' in rawProps` 回退 `createElement(Component, props)`（兼容 own/继承/`undefined` `key` 与零 React 18/19 dev 告警，同时容忍 nullish `props`），其余 99.99% 场景直走 `jsx(Component, { ...props })`；`dist/FlexRender.js` 保持**零 `@tanstack/table-core` 运行时依赖**，生产 bundle 反降 `475.11 → 474.98 kB`。
+>   - [flexRender.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/flexRender.test.tsx)：新增 `flexRender(Comp, { key: 'explicit-key', label: 'hello' })`（验证 `key` 提取且零 `console.error`/`console.warn`）与 nullish `props` 回归测试。
+> - **门禁全绿（严格串行、单 worker）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0、`tsdown --no-publint` + `publint --strict --pack npm` PASS、单 worker 定向 Vitest `tests/flexRender.test.tsx` **12/12 PASS** & `tests/createTableHook.test.tsx` **9/9 PASS**。
+
+### Commit 13 8 轮合并（4 `AB` + 4 `BA`）真 Chromium A/B（`c12sel` vs `c13jsx`，**100% `parity = OK`**）
+
+| 场景 | Paint p50 / p95 / p99（提速） | Commit p50 / p95（提速） | Mount & 胜负 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（8 轮） | **`8.95 → 8.70 ms` (`1.03×`, 5/8)** / **`12.80 → 12.55 ms`** / **`15.05 → 14.10 ms` (`1.07×`, 5/8)** | **`3.10 → 2.90 ms` (`1.07×`, 6/8)** / **`4.75 → 4.55 ms` (`1.04×`)** | Mount **`380.00 → 347.20 ms` (`1.09×`, `-32.8 ms`, 7/8 胜!)** | `OK` |
+| **`resize_100c_std`**（8 轮） | **`11.40 → 11.20 ms` (`1.02×`)**（r2 **`11.6 → 10.9 ms` `1.06×`**） / p99 **6/8 胜** | **`2.65 → 2.60 ms` (`1.02×`)** / **`4.50 → 4.25 ms` (`1.06×`, 5W/1T/2L)** | — | `OK` |
+| **`composable_scroll`**（8 轮） | p95 **`9.60 → 9.40 ms` (`1.02×`, 5/8 胜)** | p50 **5/8 胜** | — | `OK` |
+
+---
+
+## Previous Milestone — Commit 12 (`a63d2569`): `useShallowSelector` 去 `WeakMap`/单槽 `readBindingSnapshot` + `UNSET_SNAPSHOT` 防投毒落盘（`resize_100c_sub` p99 `1.14×` 压回 60fps、`scroll_flex` 跳滚 p95 `1.07×`、`live_ticks` p50 `1.36×`）（`2026-12-02 18:55 +08:00`）
 
 > **Commit 12（`a63d2569`）单主题落盘，仅改 `packages/react-table` 2 个文件（`useShallowSelector.ts`、`tests/subscribe.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）二审 `APPROVE`（首审精准抓出 `S0 → layout S1 → parent useEffect S2 → S1` 投毒 `committedSnapshot` 的 `[HIGH]` 潜在漏洞并用 `UNSET_SNAPSHOT` 哨兵根治）**：
 > - **为何切入这块（`HEAD @ 82fe6aad` CDP V8 CPU Profile 实测驱动）**：
