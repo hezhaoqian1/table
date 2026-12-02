@@ -50,7 +50,7 @@ type SelectorState<TSourceValue, TSelected> = {
   cachedBinding: RenderBinding<TSourceValue, TSelected> | null
 }
 
-const selectorStates = new WeakMap<
+const selectorStates = /* @__PURE__ */ new WeakMap<
   SelectorHandle,
   SelectorState<unknown, unknown>
 >()

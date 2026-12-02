@@ -1,6 +1,11 @@
 import React from 'react'
-import { coreCellsFeature, coreHeadersFeature } from '@tanstack/table-core'
-import { table_getDefaultColumnDef } from '@tanstack/table-core/static-functions'
+import {
+  getCanonicalStockSources,
+  getStockCellGetContext,
+  getStockHeaderGetContext,
+  tryFnSource,
+} from './stockDefaultsProbe'
+import type { CanonicalStockSources } from './stockDefaultsProbe'
 import type {
   Cell,
   CellData,
@@ -12,228 +17,73 @@ import type { ComponentType, JSX, ReactNode } from 'react'
 
 export type Renderable<TProps> = ReactNode | ComponentType<TProps>
 
-const REACT_MEMO_TYPE = Symbol.for('react.memo')
-const REACT_FORWARD_REF_TYPE = Symbol.for('react.forward_ref')
-const hasOwn = Object.prototype.hasOwnProperty
+const REACT_MEMO_TYPE = /* @__PURE__ */ Symbol.for('react.memo')
+const REACT_FORWARD_REF_TYPE = /* @__PURE__ */ Symbol.for('react.forward_ref')
 
-type CanonicalSources = {
-  cell: string | undefined
-  header: string | undefined
-  cellGetContext: string | undefined
-  headerGetContext: string | undefined
-}
+const FN_CUSTOM = 0
+const FN_STOCK_CELL = 1
+const FN_STOCK_HEADER = 2
 
-let canonicalSources: CanonicalSources | undefined
+type StockFnKind = 0 | 1 | 2
+type UnknownFn = (...args: ReadonlyArray<never>) => unknown
 
-function tryFnSource(fn: unknown): string | undefined {
-  if (typeof fn !== 'function') {
-    return undefined
-  }
-  try {
-    return Function.prototype.toString.call(fn)
-  } catch {
-    return undefined
-  }
-}
+const stockFnCache = /* @__PURE__ */ new WeakMap<UnknownFn, StockFnKind>()
 
-function getCanonicalSources(): CanonicalSources {
-  if (!canonicalSources) {
-    const probeTable = { _features: {}, options: {} } as never
-    const defaultDef = table_getDefaultColumnDef(probeTable)
-    const cellProto: Record<string, unknown> = {}
-    const headerProto: Record<string, unknown> = {}
-    coreCellsFeature.assignCellPrototype?.(cellProto, probeTable)
-    coreHeadersFeature.assignHeaderPrototype?.(headerProto, probeTable)
-    canonicalSources = {
-      cell: tryFnSource(defaultDef.cell),
-      header: tryFnSource(defaultDef.header),
-      cellGetContext: tryFnSource(cellProto.getContext),
-      headerGetContext: tryFnSource(headerProto.getContext),
+// Stock default cell/header arrows capture zero free variables (no table ref),
+// so these 1-slot MRU references never pin any table instance in memory.
+let lastStockCell: unknown
+let lastStockHeader: unknown
+
+function classifyFn(fn: UnknownFn, sources: CanonicalStockSources): StockFnKind {
+  let kind = stockFnCache.get(fn)
+  if (kind === undefined) {
+    const src = tryFnSource(fn)
+    if (src === undefined) {
+      kind = FN_CUSTOM
+    } else if (sources.cell !== undefined && src === sources.cell) {
+      kind = FN_STOCK_CELL
+      lastStockCell = fn
+    } else if (sources.header !== undefined && src === sources.header) {
+      kind = FN_STOCK_HEADER
+      lastStockHeader = fn
+    } else {
+      kind = FN_CUSTOM
     }
+    stockFnCache.set(fn, kind)
   }
-  return canonicalSources
+  return kind
 }
 
-type StockDefaultsEntry = {
-  defaultColumn: unknown
-  features: unknown
-  getDefaultColumnDef: unknown
-  stockCell: unknown
-  stockHeader: unknown
-  hasStockCellProtoFeatures: boolean
-  hasStockHeaderProtoFeatures: boolean
-  cellProtoChecked: boolean
-  cellProto: object | undefined
-  stockCellGetContext: unknown
-  headerProtoChecked: boolean
-  headerProto: object | undefined
-  stockHeaderGetContext: unknown
+function isStockCellFn(fn: UnknownFn): boolean {
+  if (fn === lastStockCell) {
+    return true
+  }
+  const sources = getCanonicalStockSources()
+  return sources !== undefined && classifyFn(fn, sources) === FN_STOCK_CELL
 }
 
-const stockDefaultsCache = new WeakMap<object, StockDefaultsEntry>()
-
-type TableFeatureLike = {
-  assignCellPrototype?: unknown
-  assignHeaderPrototype?: unknown
+function isStockHeaderFn(fn: UnknownFn): boolean {
+  if (fn === lastStockHeader) {
+    return true
+  }
+  const sources = getCanonicalStockSources()
+  return sources !== undefined && classifyFn(fn, sources) === FN_STOCK_HEADER
 }
 
-type TableLike = {
-  options?: {
-    defaultColumn?: unknown
-  }
-  _features?: Record<string, TableFeatureLike | undefined>
-  _cellPrototype?: object
-  _headerPrototype?: object
-  getDefaultColumnDef?: () => Record<string, unknown> | undefined
-}
-
-function hasOnlyCoreProtoFeature(
-  features: Record<string, TableFeatureLike | undefined>,
-  requiredKey: 'coreCellsFeature' | 'coreHeadersFeature',
-  requiredFeature: unknown,
-  hookKey: 'assignCellPrototype' | 'assignHeaderPrototype',
-): boolean {
-  if (features[requiredKey] !== requiredFeature) {
-    return false
-  }
-  for (const key in features) {
-    if (!hasOwn.call(features, key) || key === requiredKey) {
-      continue
-    }
-    const feat = features[key]
-    if (feat && typeof feat[hookKey] === 'function') {
-      return false
-    }
-  }
-  return true
-}
-
-function getStockDefaults(table: object): StockDefaultsEntry | undefined {
-  const t = table as TableLike
-  const getDefaultColumnDefFn = t.getDefaultColumnDef
-  const features = t._features
-  if (
-    !features ||
-    typeof features !== 'object' ||
-    typeof getDefaultColumnDefFn !== 'function'
-  ) {
-    return undefined
-  }
-
-  const defaultColumn = t.options?.defaultColumn
-  const cached = stockDefaultsCache.get(table)
-  if (
-    cached &&
-    cached.defaultColumn === defaultColumn &&
-    cached.features === features &&
-    cached.getDefaultColumnDef === getDefaultColumnDefFn
-  ) {
-    return cached
-  }
-
-  const sources = getCanonicalSources()
-  const defaultDef = getDefaultColumnDefFn.call(table)
-  const stockCell =
-    defaultDef &&
-    sources.cell !== undefined &&
-    tryFnSource(defaultDef.cell) === sources.cell
-      ? defaultDef.cell
-      : undefined
-  const stockHeader =
-    defaultDef &&
-    sources.header !== undefined &&
-    tryFnSource(defaultDef.header) === sources.header
-      ? defaultDef.header
-      : undefined
-
-  const entry: StockDefaultsEntry = {
-    defaultColumn,
-    features,
-    getDefaultColumnDef: getDefaultColumnDefFn,
-    stockCell,
-    stockHeader,
-    hasStockCellProtoFeatures: hasOnlyCoreProtoFeature(
-      features,
-      'coreCellsFeature',
-      coreCellsFeature,
-      'assignCellPrototype',
-    ),
-    hasStockHeaderProtoFeatures: hasOnlyCoreProtoFeature(
-      features,
-      'coreHeadersFeature',
-      coreHeadersFeature,
-      'assignHeaderPrototype',
-    ),
-    cellProtoChecked: false,
-    cellProto: undefined,
-    stockCellGetContext: undefined,
-    headerProtoChecked: false,
-    headerProto: undefined,
-    stockHeaderGetContext: undefined,
-  }
-  stockDefaultsCache.set(table, entry)
-  return entry
-}
-
-function canSkipCellGetContext(
-  defaults: StockDefaultsEntry,
-  table: object,
-  cell: object,
-): boolean {
-  if (!defaults.cellProtoChecked) {
-    const proto = (table as TableLike)._cellPrototype
-    if (proto && typeof proto === 'object') {
-      defaults.cellProtoChecked = true
-      if (defaults.hasStockCellProtoFeatures) {
-        const sources = getCanonicalSources()
-        const getCtx = (proto as { getContext?: unknown }).getContext
-        if (
-          sources.cellGetContext !== undefined &&
-          tryFnSource(getCtx) === sources.cellGetContext
-        ) {
-          defaults.cellProto = proto
-          defaults.stockCellGetContext = getCtx
-        }
-      }
-    }
-  }
+function canSkipCellGetContext(table: unknown, getContextFn: unknown): boolean {
   return (
-    defaults.cellProto !== undefined &&
-    Object.getPrototypeOf(cell) === defaults.cellProto &&
-    (defaults.cellProto as { getContext?: unknown }).getContext ===
-      defaults.stockCellGetContext &&
-    !hasOwn.call(cell, 'getContext')
+    typeof getContextFn === 'function' &&
+    getStockCellGetContext(table) === getContextFn
   )
 }
 
 function canSkipHeaderGetContext(
-  defaults: StockDefaultsEntry,
-  table: object,
-  header: object,
+  table: unknown,
+  getContextFn: unknown,
 ): boolean {
-  if (!defaults.headerProtoChecked) {
-    const proto = (table as TableLike)._headerPrototype
-    if (proto && typeof proto === 'object') {
-      defaults.headerProtoChecked = true
-      if (defaults.hasStockHeaderProtoFeatures) {
-        const sources = getCanonicalSources()
-        const getCtx = (proto as { getContext?: unknown }).getContext
-        if (
-          sources.headerGetContext !== undefined &&
-          tryFnSource(getCtx) === sources.headerGetContext
-        ) {
-          defaults.headerProto = proto
-          defaults.stockHeaderGetContext = getCtx
-        }
-      }
-    }
-  }
   return (
-    defaults.headerProto !== undefined &&
-    Object.getPrototypeOf(header) === defaults.headerProto &&
-    (defaults.headerProto as { getContext?: unknown }).getContext ===
-      defaults.stockHeaderGetContext &&
-    !hasOwn.call(header, 'getContext')
+    typeof getContextFn === 'function' &&
+    getStockHeaderGetContext(table) === getContextFn
   )
 }
 
@@ -266,9 +116,7 @@ function formatDefaultCellValue(value: unknown): ReactNode {
   if (typeof value === 'string') {
     return value
   }
-  return (
-    (value as { toString?: () => string }).toString?.() ?? null
-  )
+  return (value as { toString?: () => string }).toString?.() ?? null
 }
 
 function renderStockDefaultHeader(resolvedColumnDef: {
@@ -297,44 +145,7 @@ export function flexRender<TProps extends object>(
     return null
   }
 
-  if (typeof Comp === 'function') {
-    const maybeTable = (props as { table?: unknown }).table
-    if (maybeTable && typeof maybeTable === 'object') {
-      const defaults = getStockDefaults(maybeTable)
-      if (defaults) {
-        if (
-          Comp === defaults.stockCell &&
-          typeof (props as { renderValue?: unknown }).renderValue === 'function'
-        ) {
-          return formatDefaultCellValue(
-            (props as { renderValue: () => unknown }).renderValue(),
-          )
-        }
-        if (Comp === defaults.stockHeader) {
-          const def = (
-            props as {
-              header?: {
-                column?: {
-                  columnDef?: {
-                    accessorKey?: unknown
-                    accessorFn?: unknown
-                    id?: unknown
-                  }
-                }
-              }
-            }
-          ).header?.column?.columnDef
-          if (def) {
-            return renderStockDefaultHeader(def)
-          }
-        }
-      }
-    }
-    const Component = Comp as ComponentType<TProps>
-    return <Component {...props} />
-  }
-
-  if (isExoticComponent<TProps>(Comp)) {
+  if (isReactComponent<TProps>(Comp)) {
     const Component = Comp
     return <Component {...props} />
   }
@@ -378,9 +189,8 @@ function renderCellTemplate<
     return null
   }
   if (typeof comp === 'function') {
-    const defaults = getStockDefaults(cell.table)
-    if (defaults && comp === defaults.stockCell) {
-      if (canSkipCellGetContext(defaults, cell.table, cell)) {
+    if (isStockCellFn(comp as UnknownFn)) {
+      if (canSkipCellGetContext(cell.table, cell.getContext)) {
         return formatDefaultCellValue(cell.renderValue())
       }
       return formatDefaultCellValue(cell.getContext().renderValue())
@@ -443,9 +253,8 @@ export function FlexRender<
       return null
     }
     if (typeof comp === 'function') {
-      const defaults = getStockDefaults(header.column.table)
-      if (defaults && comp === defaults.stockHeader) {
-        if (canSkipHeaderGetContext(defaults, header.column.table, header)) {
+      if (isStockHeaderFn(comp as UnknownFn)) {
+        if (canSkipHeaderGetContext(header.column.table, header.getContext)) {
           return renderStockDefaultHeader(header.column.columnDef)
         }
         return renderStockDefaultHeader(

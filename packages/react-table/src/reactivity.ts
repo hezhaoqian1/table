@@ -15,7 +15,10 @@ const NOOP_SUBSCRIPTION = {
   unsubscribe: () => {},
 }
 
-const controlledModeSetters = new WeakMap<object, (active: boolean) => void>()
+const controlledModeSetters = /* @__PURE__ */ new WeakMap<
+  object,
+  (active: boolean) => void
+>()
 
 /**
  * Internal hook used by `useTable` to toggle O(1) cached readonly-atom reads

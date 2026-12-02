@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
+  assignPrototypeAPIs,
   coreColumnsFeature,
   stockFeatures,
   tableFeatures,
@@ -170,24 +171,59 @@ describe('FlexRender and flexRender fast paths & component semantics', () => {
     expect(screen.getByTestId('cf-1-missing').textContent).toBe('N/A')
   })
 
-  test('throws identical TypeError when value.toString is a non-callable value', () => {
+  test('preserves deferred React element & ErrorBoundary semantics for flexRender and catches TypeError inside FlexRender', () => {
     const badObj = { toString: 123 }
-    let invokeRender: (() => unknown) | undefined
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
 
-    function Capture() {
+    class Boundary extends React.Component<
+      { label: string; children: React.ReactNode },
+      { error: Error | null }
+    > {
+      override state: { error: Error | null } = { error: null }
+      static getDerivedStateFromError(error: Error) {
+        return { error }
+      }
+      override render() {
+        if (this.state.error) {
+          return (
+            <span data-testid={`err-${this.props.label}`}>
+              {this.state.error.name}
+            </span>
+          )
+        }
+        return this.props.children
+      }
+    }
+
+    let returnedIsElement = false
+    function Harness() {
       const table = useTable({
         features: stockFeatures,
         data: [{ bad: badObj }],
         columns: [{ id: 'bad', accessorKey: 'bad' }],
       })
       const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
-      invokeRender = () =>
-        flexRender(cell.column.columnDef.cell, cell.getContext())
-      return null
+      // Standalone flexRender MUST return a deferred React element and NOT throw
+      // synchronously before <Boundary> wraps it.
+      const el = flexRender(cell.column.columnDef.cell, cell.getContext())
+      returnedIsElement = React.isValidElement(el)
+      return (
+        <>
+          <Boundary label="fn">{el}</Boundary>
+          <Boundary label="comp">
+            <FlexRender cell={cell} />
+          </Boundary>
+        </>
+      )
     }
 
-    render(<Capture />)
-    expect(() => invokeRender!()).toThrow(TypeError)
+    render(<Harness />)
+    expect(returnedIsElement).toBe(true)
+    expect(screen.getByTestId('err-fn').textContent).toBe('TypeError')
+    expect(screen.getByTestId('err-comp').textContent).toBe('TypeError')
+    consoleErrorSpy.mockRestore()
   })
 
   test('never bypasses custom defaultColumn cell/header components that use React hooks', () => {
@@ -617,5 +653,221 @@ describe('FlexRender and flexRender fast paths & component semantics', () => {
     )
     expect(flexRender(plainObj as never, {})).toBe(plainObj)
     expect(flexRender(thenable as never, {})).toBe(thenable)
+  })
+
+  test('enables stock fast path on stockFeatures tables while respecting per-cell spies and dynamic getDefaultColumnDef', () => {
+    let spiedCellGetContext: ReturnType<typeof vi.spyOn> | undefined
+    let spiedHeaderGetContext: ReturnType<typeof vi.spyOn> | undefined
+    let untouchedCellGetContextReads = 0
+    let dynamicMode = 'A'
+
+    const dynamicDefaultFeature = {
+      constructTableAPIs: (table: { getDefaultColumnDef?: unknown }) => {
+        table.getDefaultColumnDef = () => ({
+          cell: ({ getValue }: { getValue: () => unknown }) => (
+            <span data-testid="dyn-def">{`${dynamicMode}:${String(getValue())}`}</span>
+          ),
+        })
+      },
+    }
+
+    function Harness() {
+      const table = useTable({
+        features: stockFeatures,
+        data: [{ name: 'Ada' }, { name: 'Grace' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cells = table.getRowModel().rows.map((r) => r.getAllCells()[0]!)
+      const stockCell = cells[0]!
+      const spiedCell = cells[1]!
+
+      // Install a transparent getter returning the canonical prototype getContext
+      // so we verify FlexRender checks `cell.getContext` once without invoking
+      // `getContext()` (which would read `cell.getContext` and build a context object).
+      const origCellGetContext = Object.getPrototypeOf(stockCell).getContext
+      Object.defineProperty(stockCell, 'getContext', {
+        configurable: true,
+        get() {
+          untouchedCellGetContextReads++
+          return origCellGetContext
+        },
+      })
+
+      spiedCellGetContext = vi.spyOn(spiedCell, 'getContext')
+      spiedHeaderGetContext = vi.spyOn(header, 'getContext')
+
+      return (
+        <>
+          <div data-testid="sf-hdr">
+            <FlexRender header={header} />
+          </div>
+          <div data-testid="sf-cell-0">
+            <FlexRender cell={stockCell} />
+          </div>
+          <div data-testid="sf-cell-1">
+            <FlexRender cell={spiedCell} />
+          </div>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(screen.getByTestId('sf-hdr').textContent).toBe('name')
+    expect(screen.getByTestId('sf-cell-0').textContent).toBe('Ada')
+    expect(screen.getByTestId('sf-cell-1').textContent).toBe('Grace')
+    // Read once to verify canonical identity; NOT called a second time to invoke getContext()!
+    expect(untouchedCellGetContextReads).toBe(1)
+    expect(spiedCellGetContext).toHaveBeenCalledTimes(1)
+    expect(spiedHeaderGetContext).toHaveBeenCalledTimes(1)
+
+    // Verify dynamic custom getDefaultColumnDef is never cached stale
+    cleanup()
+    function DynamicHarness() {
+      const [, setTick] = React.useState(0)
+      const table = useTable({
+        features: {
+          ...stockFeatures,
+          dynamicDefaultFeature: dynamicDefaultFeature as never,
+        },
+        data: [{ name: 'Ada' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      return (
+        <>
+          <FlexRender cell={cell} />
+          <button
+            data-testid="flip-dyn"
+            onClick={() => {
+              dynamicMode = 'B'
+              setTick((t) => t + 1)
+            }}
+          >
+            Flip
+          </button>
+        </>
+      )
+    }
+
+    render(<DynamicHarness />)
+    expect(screen.getByTestId('dyn-def').textContent).toBe('A:Ada')
+    fireEvent.click(screen.getByTestId('flip-dyn'))
+    expect(screen.getByTestId('dyn-def').textContent).toBe('B:Ada')
+  })
+
+  test('never bypasses custom TableFeature cell_getContext or header_getContext overrides via assignPrototypeAPIs or wrapper features', () => {
+    const customContextFeature: TableFeature = {
+      assignCellPrototype: (prototype, table) => {
+        assignPrototypeAPIs(
+          'customContextFeature' as never,
+          prototype,
+          table,
+          {
+            cell_getContext: {
+              fn: (cell) => ({
+                table: cell.table,
+                column: cell.column,
+                row: cell.row,
+                cell,
+                getValue: () => cell.getValue(),
+                renderValue: () => `API:${String(cell.renderValue())}`,
+              }),
+            },
+          },
+        )
+      },
+      assignHeaderPrototype: (prototype, table) => {
+        assignPrototypeAPIs(
+          'customContextFeature' as never,
+          prototype,
+          table,
+          {
+            header_getContext: {
+              fn: (header) => ({
+                table: header.column.table,
+                column: header.column,
+                header: {
+                  ...header,
+                  column: {
+                    ...header.column,
+                    columnDef: {
+                      ...header.column.columnDef,
+                      accessorKey: 'API_HEADER',
+                    },
+                  },
+                },
+              }),
+            },
+          },
+        )
+      },
+    }
+
+    const wrapContextFeature: TableFeature = {
+      assignCellPrototype: (prototype) => {
+        const orig = (
+          prototype as {
+            getContext: (this: unknown) => { renderValue: () => unknown }
+          }
+        ).getContext
+        ;(
+          prototype as {
+            getContext: (this: unknown) => { renderValue: () => unknown }
+          }
+        ).getContext = function () {
+          const ctx = orig.call(this)
+          return {
+            ...ctx,
+            renderValue: () => `WRAP:${String(ctx.renderValue())}`,
+          }
+        }
+      },
+    }
+
+    const apiFeatures = tableFeatures({
+      ...stockFeatures,
+      customContextFeature,
+    })
+    const wrapFeatures = tableFeatures({
+      ...stockFeatures,
+      wrapContextFeature,
+    })
+
+    function Harness() {
+      const apiTable = useTable({
+        features: apiFeatures,
+        data: [{ name: 'Ada' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const wrapTable = useTable({
+        features: wrapFeatures,
+        data: [{ name: 'Grace' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+
+      const apiHeader = apiTable.getHeaderGroups()[0]!.headers[0]!
+      const apiCell = apiTable.getRowModel().rows[0]!.getAllCells()[0]!
+      const wrapCell = wrapTable.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <>
+          <div data-testid="api-hdr">
+            <FlexRender header={apiHeader} />
+          </div>
+          <div data-testid="api-cell">
+            <FlexRender cell={apiCell} />
+          </div>
+          <div data-testid="wrap-cell">
+            <FlexRender cell={wrapCell} />
+          </div>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(screen.getByTestId('api-hdr').textContent).toBe('API_HEADER')
+    expect(screen.getByTestId('api-cell').textContent).toBe('API:Ada')
+    expect(screen.getByTestId('wrap-cell').textContent).toBe('WRAP:Grace')
   })
 })

@@ -1,18 +1,29 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { constructTable } from '@tanstack/table-core'
+import {
+  constructTable,
+  coreCellsFeature,
+  coreHeadersFeature,
+} from '@tanstack/table-core'
 import { createRenderPhaseSource } from '@tanstack/table-core/reactivity'
 import {
+  table_getDefaultColumnDef,
   table_publishExternalState,
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
 import { shallow } from '@tanstack/react-store'
 import { reactReactivity, setReactReactivityControlledMode } from './reactivity'
 import { FlexRender } from './FlexRender'
+import {
+  registerStockDefaultsProbe,
+  trackStockCellGetContext,
+  trackStockHeaderGetContext,
+} from './stockDefaultsProbe'
 import { Subscribe } from './Subscribe'
 import { useShallowSelector } from './useShallowSelector'
 import type { FlexRenderProps } from './FlexRender'
+import type { StockDefaultsProbeResult } from './stockDefaultsProbe'
 import type { SubscribePropsWithStore, SubscribeSource } from './Subscribe'
 import type {
   CellData,
@@ -42,7 +53,57 @@ type TableRuntimeState = {
   lastReturnedStoreSnapshot: unknown
 }
 
-const tableRuntimeStates = new WeakMap<object, TableRuntimeState>()
+const tableRuntimeStates = /* @__PURE__ */ new WeakMap<
+  object,
+  TableRuntimeState
+>()
+
+function probeStockDefaults(): StockDefaultsProbeResult {
+  const probeTable = { _features: {}, options: {} } as never
+  const defaultDef = table_getDefaultColumnDef(probeTable)
+  return {
+    cell: defaultDef.cell,
+    header: defaultDef.header,
+  }
+}
+
+function isFirstProtoFeature(
+  features: Record<string, Record<string, unknown> | undefined>,
+  hookKey: 'assignCellPrototype' | 'assignHeaderPrototype',
+  expectedFeature: unknown,
+): boolean {
+  for (const key in features) {
+    if (!hasOwn.call(features, key)) continue
+    const feat = features[key]
+    if (feat && typeof feat[hookKey] === 'function') {
+      return feat === expectedFeature
+    }
+  }
+  return false
+}
+
+function installStockGetContextTracking(coreTable: object): void {
+  const features = (
+    coreTable as {
+      _features?: Record<string, Record<string, unknown> | undefined>
+    }
+  )._features
+  if (!features || typeof features !== 'object') {
+    return
+  }
+  if (
+    features.coreCellsFeature === (coreCellsFeature as unknown) &&
+    isFirstProtoFeature(features, 'assignCellPrototype', coreCellsFeature)
+  ) {
+    trackStockCellGetContext(coreTable)
+  }
+  if (
+    features.coreHeadersFeature === (coreHeadersFeature as unknown) &&
+    isFirstProtoFeature(features, 'assignHeaderPrototype', coreHeadersFeature)
+  ) {
+    trackStockHeaderGetContext(coreTable)
+  }
+}
 
 function shallowCopyState(
   state: unknown,
@@ -475,6 +536,8 @@ export function useTable<
   selector?: (state: TableState<TFeatures>) => TSelected,
 ): ReactTable<TFeatures, TData, TSelected> {
   const [{ table, rootSource }] = useState(() => {
+    registerStockDefaultsProbe(probeStockDefaults)
+
     // Explicit type arguments skip generic inference from the spread object (a
     // type-check hot spot); the spread only adds the react reactivity binding
     // to `features`.
@@ -490,6 +553,7 @@ export function useTable<
       tableInstance as unknown as Table<TFeatures, TData>,
       tableOptions,
     )
+    installStockGetContextTracking(tableInstance)
 
     tableInstance.Subscribe = ((props: any) => {
       if (props.source) {
