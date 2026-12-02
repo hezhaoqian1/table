@@ -6,6 +6,15 @@ import type {
 
 export type ReactTableReactivityBindings = RenderPhaseReactivityBindings
 
+type ListenerEntry<T> = {
+  next: (value: T) => void
+  gen: number
+}
+
+const NOOP_SUBSCRIPTION = {
+  unsubscribe: () => {},
+}
+
 const controlledModeSetters = new WeakMap<object, (active: boolean) => void>()
 
 /**
@@ -32,7 +41,10 @@ export function setReactReactivityControlledMode(
  * When `useTable` confirms no controlled `options.state` is active or pending
  * commit, readonly-atom `.get()` reads directly from the memoized computed
  * `reactiveAtom` in O(1) instead of recomputing and shallow-comparing snapshots
- * on every read.
+ * on every read. Subscribers to each readonly atom are multiplexed over a
+ * single reactive effect so hundreds or thousands of fine-grained `<Subscribe>`
+ * islands avoid per-subscriber effect creation, dependency relinking, and
+ * teardown during 60fps scrolling and column resizing.
  */
 export function reactReactivity(): ReactTableReactivityBindings {
   const commitAtom = createAtom(0)
@@ -80,9 +92,86 @@ export function reactReactivity(): ReactTableReactivityBindings {
         { compare },
       )
 
+      const listeners = new Set<ListenerEntry<T>>()
+      let upstreamSub: { unsubscribe: () => void } | undefined
+      let notifyGen = 0
+
+      const dispatch = (initialValue: T) => {
+        let value = initialValue
+        let skipEntry: ListenerEntry<T> | undefined
+        let updated = true
+        while (updated) {
+          updated = false
+          const gen = ++notifyGen
+          for (const entry of listeners) {
+            if (entry.gen < gen && entry !== skipEntry) {
+              entry.next(value)
+              if (listeners.size === 0) {
+                return
+              }
+              const latest = reactiveAtom.get()
+              if (!Object.is(value, latest)) {
+                value = latest
+                skipEntry = entry
+                updated = true
+                break
+              }
+            }
+          }
+        }
+      }
+
+      const subscribe = (
+        observerOrFn:
+          | ((value: T) => void)
+          | { next?: (value: T) => void },
+      ) => {
+        const raw: unknown = observerOrFn
+        const next =
+          typeof raw === 'function'
+            ? (raw as (value: T) => void)
+            : typeof raw === 'object' &&
+                raw !== null &&
+                typeof (raw as { next?: unknown }).next === 'function'
+              ? (
+                  raw as { next: (value: T) => void }
+                ).next.bind(raw)
+              : undefined
+
+        if (!next) {
+          return NOOP_SUBSCRIPTION
+        }
+
+        const entry: ListenerEntry<T> = {
+          next,
+          gen: notifyGen,
+        }
+
+        if (listeners.size === 0) {
+          upstreamSub = reactiveAtom.subscribe(dispatch)
+        }
+        listeners.add(entry)
+
+        let unsubscribed = false
+        return {
+          unsubscribe: () => {
+            if (unsubscribed) {
+              return
+            }
+            unsubscribed = true
+            listeners.delete(entry)
+            if (listeners.size === 0 && upstreamSub) {
+              const sub = upstreamSub
+              upstreamSub = undefined
+              sub.unsubscribe()
+            }
+          },
+        }
+      }
+
       return {
         get: () => (controlledActive ? getSnapshot() : reactiveAtom.get()),
-        subscribe: reactiveAtom.subscribe.bind(reactiveAtom),
+        subscribe,
       }
     },
     createWritableAtom: <T>(value: T, atomOptions?: TableAtomOptions<T>) => {
