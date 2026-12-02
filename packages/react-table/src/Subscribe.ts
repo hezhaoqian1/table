@@ -119,6 +119,14 @@ export type SubscribeProps<
  * </table.Subscribe>
  * ```
  */
+const SHALLOW_COMPARE_OPTIONS = {
+  compare: shallow,
+} as const
+
+function identitySelector<T>(state: T): T {
+  return state
+}
+
 export function Subscribe<TSourceValue>(
   props: SubscribePropsWithSourceIdentity<TSourceValue>,
 ): ReturnType<FunctionComponent>
@@ -138,10 +146,8 @@ export function Subscribe<
   const selected = useSelector(
     // Atom and store share the same selection protocol; union args need a widen for TS.
     props.source,
-    props.selector as Parameters<typeof useSelector>[1],
-    {
-      compare: shallow,
-    },
+    (props.selector ?? identitySelector) as Parameters<typeof useSelector>[1],
+    SHALLOW_COMPARE_OPTIONS,
   ) as TSelected
 
   return typeof props.children === 'function'

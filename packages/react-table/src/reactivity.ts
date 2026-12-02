@@ -1,8 +1,24 @@
 import { batch, createAtom } from '@tanstack/react-store'
-import { renderPhaseReactivity } from '@tanstack/table-core/reactivity'
-import type { RenderPhaseReactivityBindings } from '@tanstack/table-core/reactivity'
+import type {
+  RenderPhaseReactivityBindings,
+  TableAtomOptions,
+} from '@tanstack/table-core/reactivity'
 
 export type ReactTableReactivityBindings = RenderPhaseReactivityBindings
+
+const controlledModeSetters = new WeakMap<object, (active: boolean) => void>()
+
+/**
+ * Internal hook used by `useTable` to toggle O(1) cached readonly-atom reads
+ * when no controlled `options.state` slice is active or pending commit.
+ * Standalone `reactReactivity()` instances default to live mode (`true`).
+ */
+export function setReactReactivityControlledMode(
+  reactivity: object,
+  active: boolean,
+): void {
+  controlledModeSetters.get(reactivity)?.(active)
+}
 
 /**
  * Creates the table-core reactivity bindings used by the React adapter.
@@ -12,7 +28,76 @@ export type ReactTableReactivityBindings = RenderPhaseReactivityBindings
  * render-phase preset supplies the live readonly-atom facades and the `commit`
  * hook; the store primitives are passed in from `@tanstack/react-store` so all
  * atoms share one store instance with user-provided external atoms.
+ *
+ * When `useTable` confirms no controlled `options.state` is active or pending
+ * commit, readonly-atom `.get()` reads directly from the memoized computed
+ * `reactiveAtom` in O(1) instead of recomputing and shallow-comparing snapshots
+ * on every read.
  */
 export function reactReactivity(): ReactTableReactivityBindings {
-  return renderPhaseReactivity({ createAtom, batch })
+  const commitAtom = createAtom(0)
+  // Default to live render-phase reads so standalone `reactReactivity()` callers
+  // outside `useTable` always observe un-committed `options.state` changes.
+  let controlledActive = true
+
+  const bindings: ReactTableReactivityBindings = {
+    createOptionsStore: false,
+    wrapExternalAtoms: false,
+    addSubscription: () => {
+      throw new Error(
+        'Feature not supported in current reactivity implementation',
+      )
+    },
+    unmount: () => {
+      throw new Error(
+        'Feature not supported in current reactivity implementation',
+      )
+    },
+    schedule: (fn) => queueMicrotask(fn),
+    batch,
+    untrack: (fn) => fn(),
+    createReadonlyAtom: <T>(fn: () => T, atomOptions?: TableAtomOptions<T>) => {
+      const compare = atomOptions?.compare ?? Object.is
+      let hasSnapshot = false
+      let snapshot: T
+
+      const getSnapshot = () => {
+        const nextSnapshot = fn()
+
+        if (!hasSnapshot || !compare(snapshot, nextSnapshot)) {
+          snapshot = nextSnapshot
+          hasSnapshot = true
+        }
+
+        return snapshot
+      }
+
+      const reactiveAtom = createAtom<T>(
+        () => {
+          commitAtom.get()
+          return getSnapshot()
+        },
+        { compare },
+      )
+
+      return {
+        get: () => (controlledActive ? getSnapshot() : reactiveAtom.get()),
+        subscribe: reactiveAtom.subscribe.bind(reactiveAtom),
+      }
+    },
+    createWritableAtom: <T>(value: T, atomOptions?: TableAtomOptions<T>) => {
+      return createAtom(value, {
+        compare: atomOptions?.compare,
+      })
+    },
+    commit: () => {
+      commitAtom.set((version) => version + 1)
+    },
+  }
+
+  controlledModeSetters.set(bindings, (active) => {
+    controlledActive = active
+  })
+
+  return bindings
 }

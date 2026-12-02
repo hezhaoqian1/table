@@ -9,12 +9,17 @@ import {
   render as testingLibraryRender,
 } from '@testing-library/react'
 import {
+  columnFilteringFeature,
+  constructTable,
   createPaginatedRowModel,
+  globalFilteringFeature,
   rowPaginationFeature,
   tableFeatures,
 } from '@tanstack/table-core'
+import { table_setOptions } from '@tanstack/table-core/static-functions'
 import { createAtom } from '@tanstack/react-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { reactReactivity } from '../src/reactivity'
 import { useTable } from '../src/useTable'
 import type { ColumnDef, PaginationState } from '@tanstack/table-core'
 import type { ReactTable } from '../src/useTable'
@@ -880,5 +885,412 @@ describe('useTable state subscriptions', () => {
     const errors = consoleError.mock.calls.flat().map(String).join('\n')
 
     expect(errors).not.toContain('The result of getSnapshot should be cached')
+  })
+
+  it.each([
+    ['uncontrolled', false],
+    ['controlled', true],
+  ])(
+    'skips redundant Subscribe invalidations and stabilizes table identity across unrelated %s renders with inline options',
+    (_label, controlled) => {
+      let memoChildRenders = 0
+      let storeSelectorCalls = 0
+      let atomSelectorCalls = 0
+
+      const MemoChild = React.memo(function MemoChild({
+        table,
+      }: {
+        table: NullSelectedTable
+      }) {
+        memoChildRenders++
+        return (
+          <>
+            <table.Subscribe
+              selector={(state) => {
+                storeSelectorCalls++
+                return state.pagination.pageIndex
+              }}
+            >
+              {(pageIndex) => (
+                <output aria-label="Memo store page">{pageIndex}</output>
+              )}
+            </table.Subscribe>
+            <table.Subscribe
+              source={table.atoms.pagination}
+              selector={(p) => {
+                atomSelectorCalls++
+                return p.pageIndex
+              }}
+            >
+              {(pageIndex) => (
+                <output aria-label="Memo atom page">{pageIndex}</output>
+              )}
+            </table.Subscribe>
+          </>
+        )
+      })
+
+      function InlineOptionsHarness() {
+        const [tick, setTick] = React.useState(0)
+        const [pagination, setPagination] = React.useState<PaginationState>({
+          pageIndex: 0,
+          pageSize: 10,
+        })
+        const table = useTable(
+          {
+            features,
+            columns,
+            data,
+            ...(controlled
+              ? {
+                  state: { pagination },
+                  onPaginationChange: setPagination,
+                }
+              : {}),
+          },
+          () => null,
+        )
+
+        return (
+          <>
+            <output aria-label="Tick count">{tick}</output>
+            <MemoChild table={table} />
+            <button onClick={() => setTick((t) => t + 1)}>Tick</button>
+            <button onClick={() => table.nextPage()}>Next page</button>
+          </>
+        )
+      }
+
+      render(<InlineOptionsHarness />)
+
+      expect(memoChildRenders).toBe(1)
+      expect(text('Memo store page')).toBe('0')
+      expect(text('Memo atom page')).toBe('0')
+
+      const storeCallsBefore = storeSelectorCalls
+      const atomCallsBefore = atomSelectorCalls
+
+      for (let i = 0; i < 5; i++) {
+        act(() => {
+          click('Tick')
+        })
+      }
+
+      expect(text('Tick count')).toBe('5')
+      expect(memoChildRenders).toBe(1)
+      expect(storeSelectorCalls).toBe(storeCallsBefore)
+      expect(atomSelectorCalls).toBe(atomCallsBefore)
+
+      act(() => {
+        click('Next page')
+      })
+
+      expect(text('Memo store page')).toBe('1')
+      expect(text('Memo atom page')).toBe('1')
+    },
+  )
+
+  it('invalidates returned table reference under () => null selector when uncontrolled state changed before an unrelated render', () => {
+    const seenTables: Array<NullSelectedTable> = []
+
+    function Harness() {
+      const [, setTick] = React.useState(0)
+      const table = useTable(
+        {
+          features,
+          columns,
+          data,
+        },
+        () => null,
+      )
+      seenTables.push(table)
+
+      return (
+        <>
+          <button onClick={() => setTick((t) => t + 1)}>Tick</button>
+          <button onClick={() => table.nextPage()}>Next page</button>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(seenTables).toHaveLength(1)
+
+    // Unrelated render without state change keeps table identity stable
+    act(() => {
+      click('Tick')
+    })
+    expect(seenTables).toHaveLength(2)
+    expect(seenTables[1]).toBe(seenTables[0])
+
+    // Mutate uncontrolled state while root selector is () => null, then trigger unrelated render
+    act(() => {
+      click('Next page')
+    })
+    expect(seenTables).toHaveLength(2)
+
+    act(() => {
+      click('Tick')
+    })
+    expect(seenTables).toHaveLength(3)
+    expect(seenTables[2]).not.toBe(seenTables[1])
+    expect(seenTables[2]!.atoms.pagination.get().pageIndex).toBe(1)
+  })
+
+  it('publishes updates when caller mutates controlled options.state object in place', () => {
+    const mutableState: { pagination: PaginationState } = {
+      pagination: { pageIndex: 0, pageSize: 10 },
+    }
+
+    function Harness() {
+      const [, setTick] = React.useState(0)
+      const table = useTable(
+        {
+          features,
+          columns,
+          data,
+          state: mutableState,
+        },
+        () => null,
+      )
+
+      return (
+        <>
+          <IsolatedPaginationSubscriber Subscribe={table.Subscribe} />
+          <button
+            onClick={() => {
+              mutableState.pagination = { pageIndex: 4, pageSize: 10 }
+              setTick((t) => t + 1)
+            }}
+          >
+            Mutate in place
+          </button>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(text('Isolated page index')).toBe('0')
+
+    act(() => {
+      click('Mutate in place')
+    })
+    expect(text('Isolated page index')).toBe('4')
+  })
+
+  it('keeps standalone reactReactivity() in live mode outside useTable', () => {
+    const standaloneFeatures = tableFeatures({
+      coreReactivityFeature: reactReactivity(),
+      rowPaginationFeature,
+      paginatedRowModel: createPaginatedRowModel(),
+    })
+    const table = constructTable({
+      features: standaloneFeatures,
+      columns: [],
+      data,
+    })
+
+    expect(table.atoms.pagination.get().pageIndex).toBe(0)
+
+    table_setOptions(
+      table,
+      (prev) => ({
+        ...prev,
+        state: { pagination: { pageIndex: 7, pageSize: 10 } },
+      }),
+      { syncExternalState: false },
+    )
+
+    expect(table.atoms.pagination.get().pageIndex).toBe(7)
+    expect(table.store.get().pagination.pageIndex).toBe(7)
+  })
+
+  it('publishes controlled non-plain slice values like RegExp to isolated subscribers', () => {
+    const gfFeatures = tableFeatures({
+      columnFilteringFeature,
+      globalFilteringFeature,
+    })
+
+    function RegExpHarness() {
+      const [globalFilter, setGlobalFilter] = React.useState<unknown>(
+        () => /alpha/,
+      )
+      const table = useTable(
+        {
+          features: gfFeatures,
+          columns: [],
+          data,
+          state: { globalFilter },
+        },
+        () => null,
+      )
+
+      return (
+        <>
+          <table.Subscribe selector={(s) => String(s.globalFilter)}>
+            {(pattern) => <output aria-label="RegExp pattern">{pattern}</output>}
+          </table.Subscribe>
+          <button onClick={() => setGlobalFilter(/beta/)}>Change pattern</button>
+        </>
+      )
+    }
+
+    render(<RegExpHarness />)
+    expect(text('RegExp pattern')).toBe('/alpha/')
+
+    act(() => {
+      click('Change pattern')
+    })
+    expect(text('RegExp pattern')).toBe('/beta/')
+  })
+
+  it('observes in-place mutations on a stable tableOptions object reference', () => {
+    const mutableOptions = {
+      features,
+      columns,
+      data: [{ id: 10 }, { id: 11 }],
+    }
+
+    function MutableOptionsHarness() {
+      const [, setTick] = React.useState(0)
+      const table = useTable(mutableOptions, () => null)
+
+      return (
+        <>
+          <output aria-label="First row id">
+            {String(table.getRowModel().rows[0]?.original.id ?? '')}
+          </output>
+          <button
+            onClick={() => {
+              mutableOptions.data = [{ id: 99 }]
+              setTick((t) => t + 1)
+            }}
+          >
+            Mutate options data
+          </button>
+        </>
+      )
+    }
+
+    render(<MutableOptionsHarness />)
+    expect(text('First row id')).toBe('10')
+
+    act(() => {
+      click('Mutate options data')
+    })
+    expect(text('First row id')).toBe('99')
+  })
+
+  it('recovers cleanly when an uncontrolled table suspends a controlled transition and reverts to uncontrolled', () => {
+    const suspendedRender = new Promise<never>(() => {})
+
+    function SuspendIf({ active }: { active: boolean }) {
+      if (active) throw suspendedRender
+      return null
+    }
+
+    function RecoveryHarness() {
+      const [controlled, setControlled] = React.useState(false)
+      const [urgentTick, setUrgentTick] = React.useState(0)
+      const table = useTable(
+        {
+          features,
+          columns,
+          data,
+          state: controlled
+            ? { pagination: { pageIndex: 9, pageSize: 10 } }
+            : undefined,
+        },
+        () => null,
+      )
+
+      return (
+        <>
+          <output aria-label="Urgent tick">{urgentTick}</output>
+          <IsolatedPaginationSubscriber Subscribe={table.Subscribe} />
+          <button
+            onClick={() => {
+              React.startTransition(() => setControlled(true))
+            }}
+          >
+            Start suspended controlled
+          </button>
+          <button
+            onClick={() => {
+              setControlled(false)
+              setUrgentTick((t) => t + 1)
+            }}
+          >
+            Urgent render
+          </button>
+          <button onClick={() => table.nextPage()}>Next page</button>
+          <SuspendIf active={controlled} />
+        </>
+      )
+    }
+
+    render(<RecoveryHarness />)
+    expect(text('Isolated page index')).toBe('0')
+
+    act(() => {
+      click('Start suspended controlled')
+    })
+    expect(text('Isolated page index')).toBe('0')
+
+    act(() => {
+      click('Urgent render')
+    })
+    expect(text('Urgent tick')).toBe('1')
+    expect(text('Isolated page index')).toBe('0')
+
+    act(() => {
+      click('Next page')
+    })
+    expect(text('Isolated page index')).toBe('1')
+  })
+
+  it('reconciles imperative table.setOptions under () => null selector across subsequent owner renders', () => {
+    let latestTable: NullSelectedTable
+
+    function ImperativeNullHarness() {
+      const [tick, setTick] = React.useState(0)
+      const table = useTable(
+        {
+          features,
+          columns,
+          data,
+        },
+        () => null,
+      )
+      React.useLayoutEffect(() => {
+        latestTable = table
+      }, [table])
+
+      return (
+        <>
+          <output aria-label="Tick">{tick}</output>
+          <IsolatedPaginationSubscriber Subscribe={table.Subscribe} />
+          <button onClick={() => setTick((t) => t + 1)}>Rerender</button>
+        </>
+      )
+    }
+
+    render(<ImperativeNullHarness />)
+    expect(text('Isolated page index')).toBe('0')
+
+    act(() => {
+      latestTable!.setOptions((prev) => ({
+        ...prev,
+        state: { pagination: { pageIndex: 4, pageSize: 10 } },
+      }))
+    })
+    expect(text('Isolated page index')).toBe('4')
+
+    // Subsequent owner render without `state` key keeps imperative prev.state via `{ ...prev, ...tableOptions }`
+    act(() => {
+      click('Rerender')
+    })
+    expect(text('Tick')).toBe('1')
+    expect(text('Isolated page index')).toBe('4')
   })
 })
