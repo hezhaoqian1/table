@@ -2,7 +2,8 @@
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library'
-import { createSignal } from 'solid-js'
+import { Show, createSignal, onCleanup } from 'solid-js'
+import { createStore } from 'solid-js/store'
 import { stockFeatures } from '@tanstack/table-core'
 import { FlexRender } from '../../src/FlexRender'
 import { createTable } from '../../src/createTable'
@@ -455,5 +456,529 @@ describe('createTableHook runtime', () => {
     expect(() => render(() => <HeaderContextFailure />)).toThrow(
       '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component',
     )
+  })
+})
+
+describe('FlexRender stock fast path & edge cases', () => {
+  test('renders stock plain accessor types, fallbacks, null-proto values, dotted keys, and accessorFn', () => {
+    type RowItem = {
+      id: string
+      str: string
+      num: number
+      zero: number
+      boolFalse: boolean
+      boolTrue: boolean
+      missing?: string | null
+      noProto: object
+      customStr: { toString: () => string }
+      nested: { label: string }
+    }
+
+    const noProtoVal = Object.create(null) as object
+    const data: Array<RowItem> = [
+      {
+        id: '1',
+        str: 'Ada',
+        num: 42,
+        zero: 0,
+        boolFalse: false,
+        boolTrue: true,
+        missing: undefined,
+        noProto: noProtoVal,
+        customStr: { toString: () => 'custom-str' },
+        nested: { label: 'deep' },
+      },
+    ]
+
+    const columns: Array<ColumnDef<typeof stockFeatures, RowItem>> = [
+      { accessorKey: 'str' },
+      { accessorKey: 'num' },
+      { accessorKey: 'zero' },
+      { accessorKey: 'boolFalse' },
+      { accessorKey: 'boolTrue' },
+      { accessorKey: 'missing' },
+      { accessorKey: 'noProto' },
+      { accessorKey: 'customStr' },
+      { id: 'nested', accessorKey: 'nested.label' },
+      { id: 'computed', accessorFn: (row) => `fn:${row.str}` },
+      { id: 'displayOnly' },
+    ]
+
+    function Harness() {
+      const table = createTable({
+        data,
+        columns,
+        features: stockFeatures,
+        renderFallbackValue: 'N/A',
+        getRowId: (row) => row.id,
+      })
+      const row = table.getRowModel().rows[0]!
+      const headers = table.getHeaderGroups()[0]!.headers
+
+      return (
+        <>
+          {row.getAllCells().map((cell) => (
+            <output aria-label={`cell:${cell.column.id}`}>
+              <table.FlexRender cell={cell} />
+            </output>
+          ))}
+          {headers.map((header) => (
+            <output aria-label={`header:${header.column.id}`}>
+              <table.FlexRender header={header} />
+            </output>
+          ))}
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'cell:str' }).textContent).toBe(
+      'Ada',
+    )
+    expect(screen.getByRole('status', { name: 'cell:num' }).textContent).toBe(
+      '42',
+    )
+    expect(screen.getByRole('status', { name: 'cell:zero' }).textContent).toBe(
+      '0',
+    )
+    expect(
+      screen.getByRole('status', { name: 'cell:boolFalse' }).textContent,
+    ).toBe('false')
+    expect(
+      screen.getByRole('status', { name: 'cell:boolTrue' }).textContent,
+    ).toBe('true')
+    expect(
+      screen.getByRole('status', { name: 'cell:missing' }).textContent,
+    ).toBe('N/A')
+    expect(
+      screen.getByRole('status', { name: 'cell:noProto' }).textContent,
+    ).toBe('')
+    expect(
+      screen.getByRole('status', { name: 'cell:customStr' }).textContent,
+    ).toBe('custom-str')
+    expect(
+      screen.getByRole('status', { name: 'cell:nested' }).textContent,
+    ).toBe('deep')
+    expect(
+      screen.getByRole('status', { name: 'cell:computed' }).textContent,
+    ).toBe('fn:Ada')
+    expect(
+      screen.getByRole('status', { name: 'cell:displayOnly' }).textContent,
+    ).toBe('N/A')
+
+    expect(screen.getByRole('status', { name: 'header:str' }).textContent).toBe(
+      'str',
+    )
+    expect(
+      screen.getByRole('status', { name: 'header:computed' }).textContent,
+    ).toBe('computed')
+    expect(
+      screen.getByRole('status', { name: 'header:displayOnly' }).textContent,
+    ).toBe('')
+  })
+
+  test('respects _valuesCache and custom overrides of cell/row/table/header methods', () => {
+    function Harness() {
+      const table = createTable({
+        data: [{ id: '1', name: 'Original' }],
+        columns: [{ accessorKey: 'name' }],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+
+      const row = table.getRowModel().rows[0]!
+      const cachedCell = row.getAllCells()[0]!
+      ;(row as unknown as { _valuesCache: Record<string, unknown> })._valuesCache =
+        { name: 'FromCache' }
+
+      const table2 = createTable({
+        data: [{ id: '1', name: 'Original' }],
+        columns: [{ accessorKey: 'name' }],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+      const overriddenGetValueCell = table2.getRowModel().rows[0]!.getAllCells()[0]!
+      overriddenGetValueCell.getValue = (() => 'OverrideGetValue') as never
+
+      const table3 = createTable({
+        data: [{ id: '1', name: 'Original' }],
+        columns: [{ accessorKey: 'name' }],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+      const overriddenCtxCell = table3.getRowModel().rows[0]!.getAllCells()[0]!
+      overriddenCtxCell.getContext = () =>
+        ({ renderValue: () => 'OverrideCtx' }) as never
+
+      const table4 = createTable({
+        data: [{ id: '1', name: 'Original' }],
+        columns: [{ accessorKey: 'name' }],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+      const header = table4.getHeaderGroups()[0]!.headers[0]!
+      header.getContext = () =>
+        ({
+          header: { column: { columnDef: { accessorKey: 'OverrideHeader' } } },
+        }) as never
+
+      return (
+        <>
+          <output aria-label="cached">
+            <FlexRender cell={cachedCell} />
+          </output>
+          <output aria-label="override-get-value">
+            <FlexRender cell={overriddenGetValueCell} />
+          </output>
+          <output aria-label="override-ctx">
+            <FlexRender cell={overriddenCtxCell} />
+          </output>
+          <output aria-label="override-header">
+            <FlexRender header={header} />
+          </output>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'cached' }).textContent).toBe(
+      'FromCache',
+    )
+    expect(
+      screen.getByRole('status', { name: 'override-get-value' }).textContent,
+    ).toBe('OverrideGetValue')
+    expect(
+      screen.getByRole('status', { name: 'override-ctx' }).textContent,
+    ).toBe('OverrideCtx')
+    expect(
+      screen.getByRole('status', { name: 'override-header' }).textContent,
+    ).toBe('OverrideHeader')
+  })
+
+  test('invalidates plainById on columns swap and handles prototype property column ids safely', () => {
+    type RowItem = {
+      id: string
+      a: string
+      b: string
+      toString: string
+      constructor: string
+    }
+
+    function Harness() {
+      const [useB, setUseB] = createSignal(false)
+      const colsA: Array<ColumnDef<typeof stockFeatures, RowItem>> = [
+        { id: 'slot', accessorKey: 'a' },
+        { id: 'toString', accessorKey: 'a' },
+        { id: 'constructor', accessorKey: 'b' },
+      ]
+      const colsB: Array<ColumnDef<typeof stockFeatures, RowItem>> = [
+        { id: 'slot', accessorKey: 'b' },
+        { id: 'toString', accessorKey: 'b' },
+        { id: 'constructor', accessorKey: 'a' },
+      ]
+
+      const table = createTable({
+        data: [
+          {
+            id: '1',
+            a: 'Alpha',
+            b: 'Beta',
+            toString: 'TS',
+            constructor: 'Ctor',
+          },
+        ],
+        get columns() {
+          return useB() ? colsB : colsA
+        },
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+
+      return (
+        <>
+          <output aria-label="slot">
+            <FlexRender cell={table.getRowModel().rows[0]!.getAllCells()[0]!} />
+          </output>
+          <output aria-label="toString">
+            <FlexRender cell={table.getRowModel().rows[0]!.getAllCells()[1]!} />
+          </output>
+          <output aria-label="constructor">
+            <FlexRender cell={table.getRowModel().rows[0]!.getAllCells()[2]!} />
+          </output>
+          <button onClick={() => setUseB(true)}>Swap columns</button>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'slot' }).textContent).toBe(
+      'Alpha',
+    )
+    expect(screen.getByRole('status', { name: 'toString' }).textContent).toBe(
+      'Alpha',
+    )
+    expect(
+      screen.getByRole('status', { name: 'constructor' }).textContent,
+    ).toBe('Beta')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Swap columns' }))
+
+    expect(screen.getByRole('status', { name: 'slot' }).textContent).toBe(
+      'Beta',
+    )
+    expect(screen.getByRole('status', { name: 'toString' }).textContent).toBe(
+      'Beta',
+    )
+    expect(
+      screen.getByRole('status', { name: 'constructor' }).textContent,
+    ).toBe('Alpha')
+  })
+
+  test('reacts to real table.setGrouping toggle, createStore row updates, accessor templates, and preserves stateful custom cells', () => {
+    type RowItem = { id: string; name: string }
+    let customCellExecutions = 0
+    let customCellCleanups = 0
+    let accessorCellExecutions = 0
+    let accessorCellCleanups = 0
+    let showCellExecutions = 0
+    let showCellCleanups = 0
+
+    function Harness() {
+      const [rows, setRows] = createStore<Array<RowItem>>([
+        { id: '1', name: 'Ada' },
+      ])
+      const [unrelatedMeta, setUnrelatedMeta] = createSignal(0)
+      const [accessorSig, setAccessorSig] = createSignal('sig-1')
+
+      const table = createTable({
+        data: rows,
+        get meta() {
+          return { tick: unrelatedMeta() }
+        },
+        columns: [
+          { id: 'plain', accessorKey: 'name' },
+          {
+            id: 'storeCell',
+            accessorKey: 'name',
+            cell: ({ row }) => {
+              customCellExecutions++
+              const [localCount, setLocalCount] = createSignal(0)
+              onCleanup(() => {
+                customCellCleanups++
+              })
+              return (
+                <>
+                  <span>
+                    {row.original.name}:{localCount()}
+                  </span>
+                  <button onClick={() => setLocalCount((c) => c + 1)}>
+                    Inc local
+                  </button>
+                </>
+              )
+            },
+          },
+          {
+            id: 'accessorCell',
+            accessorKey: 'name',
+            cell: () => {
+              accessorCellExecutions++
+              onCleanup(() => {
+                accessorCellCleanups++
+              })
+              return () => accessorSig()
+            },
+          },
+          {
+            id: 'showCell',
+            accessorKey: 'name',
+            cell: () => {
+              showCellExecutions++
+              const [editing, setEditing] = createSignal(false)
+              onCleanup(() => {
+                showCellCleanups++
+              })
+              return (
+                <Show
+                  when={editing()}
+                  fallback={
+                    <button onClick={() => setEditing(true)}>Edit cell</button>
+                  }
+                >
+                  <span>EDITING</span>
+                </Show>
+              )
+            },
+          },
+        ],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+
+      const cells = table.getRowModel().rows[0]!.getAllCells()
+
+      return (
+        <>
+          <output aria-label="plain-groupable">
+            <FlexRender cell={cells[0]!} />
+          </output>
+          <output aria-label="store-cell">
+            <FlexRender cell={cells[1]!} />
+          </output>
+          <output aria-label="accessor-cell">
+            <FlexRender cell={cells[2]!} />
+          </output>
+          <output aria-label="show-cell">
+            <FlexRender cell={cells[3]!} />
+          </output>
+          <button onClick={() => table.setGrouping(['plain'])}>
+            Group plain
+          </button>
+          <button onClick={() => table.setGrouping([])}>Ungroup</button>
+          <button onClick={() => setRows(0, 'name', 'Grace')}>
+            Update store
+          </button>
+          <button onClick={() => setUnrelatedMeta((v) => v + 1)}>
+            Bump meta
+          </button>
+          <button onClick={() => setAccessorSig('sig-2')}>Bump accessor</button>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(
+      screen.getByRole('status', { name: 'plain-groupable' }).textContent,
+    ).toBe('Ada')
+    expect(screen.getByRole('status', { name: 'store-cell' }).textContent).toBe(
+      'Ada:0Inc local',
+    )
+    expect(
+      screen.getByRole('status', { name: 'accessor-cell' }).textContent,
+    ).toBe('sig-1')
+    expect(customCellExecutions).toBe(1)
+    expect(accessorCellExecutions).toBe(1)
+    expect(showCellExecutions).toBe(1)
+
+    // Stateful <Show> child updates without destroying/remounting cell factory
+    fireEvent.click(screen.getByRole('button', { name: 'Edit cell' }))
+    expect(screen.getByRole('status', { name: 'show-cell' }).textContent).toBe(
+      'EDITING',
+    )
+    expect(showCellExecutions).toBe(1)
+    expect(showCellCleanups).toBe(0)
+
+    // Local cell signal state survives unrelated meta & grouping changes
+    fireEvent.click(screen.getByRole('button', { name: 'Inc local' }))
+    expect(screen.getByRole('status', { name: 'store-cell' }).textContent).toBe(
+      'Ada:1Inc local',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bump meta' }))
+    expect(customCellExecutions).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update store' }))
+    expect(screen.getByRole('status', { name: 'store-cell' }).textContent).toBe(
+      'Grace:1Inc local',
+    )
+    expect(customCellExecutions).toBe(1)
+
+    // Reactive accessor template updates without re-running factory or cleanup
+    fireEvent.click(screen.getByRole('button', { name: 'Bump accessor' }))
+    expect(
+      screen.getByRole('status', { name: 'accessor-cell' }).textContent,
+    ).toBe('sig-2')
+    expect(accessorCellExecutions).toBe(1)
+    expect(accessorCellCleanups).toBe(0)
+
+    // Grouping an unrelated column must NOT tear down or remount storeCell/showCell
+    fireEvent.click(screen.getByRole('button', { name: 'Group plain' }))
+    expect(
+      screen.getByRole('status', { name: 'plain-groupable' }).textContent,
+    ).toBe('')
+    expect(screen.getByRole('status', { name: 'store-cell' }).textContent).toBe(
+      'Grace:1Inc local',
+    )
+    expect(screen.getByRole('status', { name: 'show-cell' }).textContent).toBe(
+      'EDITING',
+    )
+    expect(customCellExecutions).toBe(1)
+    expect(customCellCleanups).toBe(0)
+    expect(showCellExecutions).toBe(1)
+    expect(showCellCleanups).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ungroup' }))
+    expect(
+      screen.getByRole('status', { name: 'plain-groupable' }).textContent,
+    ).toBe('Grace')
+    expect(customCellExecutions).toBe(1)
+    expect(customCellCleanups).toBe(0)
+    expect(showCellExecutions).toBe(1)
+    expect(showCellCleanups).toBe(0)
+  })
+
+  test('handles standalone FlexRender without createTable and reactive prop kind switching', () => {
+    const fakeCell = {
+      table: {},
+      column: { columnDef: { cell: 'standalone-cell' } },
+      getContext: () => ({}),
+    } as never
+    const fakeHeader = {
+      column: { table: {}, columnDef: { header: 'standalone-header' } },
+      getContext: () => ({}),
+    } as never
+    const fakeFooter = {
+      column: { table: {}, columnDef: { footer: 'standalone-footer' } },
+      getContext: () => ({}),
+    } as never
+
+    function Harness() {
+      const [kind, setKind] = createSignal<'cell' | 'header' | 'footer' | 'none'>(
+        'cell',
+      )
+
+      const dynamicProps = {
+        get cell() {
+          return kind() === 'cell' ? fakeCell : undefined
+        },
+        get header() {
+          return kind() === 'header' ? fakeHeader : undefined
+        },
+        get footer() {
+          return kind() === 'footer' ? fakeFooter : undefined
+        },
+      } as unknown as { cell: never }
+
+      return (
+        <>
+          <output aria-label="switched">
+            <FlexRender {...dynamicProps} />
+          </output>
+          <button onClick={() => setKind('header')}>To header</button>
+          <button onClick={() => setKind('footer')}>To footer</button>
+          <button onClick={() => setKind('none')}>To none</button>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'switched' }).textContent).toBe(
+      'standalone-cell',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'To header' }))
+    expect(screen.getByRole('status', { name: 'switched' }).textContent).toBe(
+      'standalone-header',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'To footer' }))
+    expect(screen.getByRole('status', { name: 'switched' }).textContent).toBe(
+      'standalone-footer',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'To none' }))
+    expect(screen.getByRole('status', { name: 'switched' }).textContent).toBe('')
   })
 })
