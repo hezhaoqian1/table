@@ -523,4 +523,214 @@ describe('createTableHook runtime', () => {
     expect(text('Cross cell B')).toBe('CUSTOM_B_CTX')
     expect(text('Own cell A again')).toBe('Alice')
   })
+
+  test('shares cellExtras on own table _cellPrototype while preserving cross-table ping-pong and prototype collision safety', () => {
+    function BadgeA() {
+      const cell = contexts.useCellContext<string>()
+      return <span>A:{cell.getValue()}</span>
+    }
+
+    function BadgeB() {
+      const cell = contextsB.useCellContext<string>()
+      return <span>B:{cell.getValue()}</span>
+    }
+
+    const contextsB = createTableHookContexts<typeof features, Person>()
+    const hookA = createTableHook({
+      features,
+      tableContext: contexts.tableContext,
+      cellContext: contexts.cellContext,
+      headerContext: contexts.headerContext,
+      cellComponents: { Badge: BadgeA },
+    })
+    const hookB = createTableHook({
+      features,
+      tableContext: contextsB.tableContext,
+      cellContext: contextsB.cellContext,
+      headerContext: contextsB.headerContext,
+      cellComponents: { Badge: BadgeB },
+    })
+
+    const plainCols = [
+      { id: 'name', accessorKey: 'name' as const, header: 'Name' },
+    ]
+    const dataA: Array<Person> = [
+      { id: 'a1', name: 'Alice' },
+      { id: 'a2', name: 'Alan' },
+    ]
+    const dataB: Array<Person> = [{ id: 'b1', name: 'Bob' }]
+
+    let capturedCellA1: unknown
+    let capturedCellA2: unknown
+    let capturedCellB1: unknown
+
+    function PingPongHarness() {
+      const tableA = hookA.useAppTable({ data: dataA, columns: plainCols })
+      const tableB = hookB.useAppTable({ data: dataB, columns: plainCols })
+      const cellA1 = tableA.getRowModel().rows[0]!.getAllCells()[0]!
+      const cellA2 = tableA.getRowModel().rows[1]!.getAllCells()[0]!
+      const cellB1 = tableB.getRowModel().rows[0]!.getAllCells()[0]!
+      capturedCellA1 = cellA1
+      capturedCellA2 = cellA2
+      capturedCellB1 = cellB1
+
+      return (
+        <>
+          {/* Render cellA1 through tableB FIRST (own-property shadow), then tableA */}
+          <tableB.AppCell cell={cellA1}>
+            {(c) => (
+              <output aria-label="A1 via B">
+                <c.Badge />
+              </output>
+            )}
+          </tableB.AppCell>
+          <tableA.AppCell cell={cellA1}>
+            {(c) => (
+              <output aria-label="A1 via A">
+                <c.Badge />
+              </output>
+            )}
+          </tableA.AppCell>
+          {/* cellA2 is untouched by tableB and should inherit from tableA._cellPrototype */}
+          <tableA.AppCell cell={cellA2}>
+            {(c) => (
+              <output aria-label="A2 via A">
+                <c.Badge />
+              </output>
+            )}
+          </tableA.AppCell>
+          {/* cellB1 should inherit from tableB._cellPrototype without pollution */}
+          <tableB.AppCell cell={cellB1}>
+            {(c) => (
+              <output aria-label="B1 via B">
+                <c.Badge />
+              </output>
+            )}
+          </tableB.AppCell>
+        </>
+      )
+    }
+
+    render(<PingPongHarness />)
+    expect(text('A1 via B')).toBe('B:Alice')
+    expect(text('A1 via A')).toBe('A:Alice')
+    expect(text('A2 via A')).toBe('A:Alan')
+    expect(text('B1 via B')).toBe('B:Bob')
+    // cellA2 and cellB1 inherit extras from their own table's _cellPrototype
+    expect(Object.hasOwn(capturedCellA2 as object, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(capturedCellA2 as object, 'Badge')).toBe(false)
+    expect(Object.hasOwn(capturedCellB1 as object, 'FlexRender')).toBe(false)
+    // cellA1 had to shadow via own props after tableB touched it
+    expect(Object.hasOwn(capturedCellA1 as object, 'FlexRender')).toBe(true)
+
+    cleanup()
+
+    // Collision guard: a cellComponent matching an existing prototype method must
+    // NOT clobber _cellPrototype for unvisited cells.
+    const protoMethodFeature = {
+      assignCellPrototype: (prototype: Record<string, unknown>) => {
+        prototype.customProtoTag = () => 'ORIGINAL_PROTO'
+      },
+    }
+    const collisionContexts = createTableHookContexts<
+      typeof features,
+      Person
+    >()
+    function CollidingTag() {
+      return <span>COMPONENT_TAG</span>
+    }
+    const collisionHook = createTableHook({
+      features: tableFeatures({
+        ...features,
+        protoMethodFeature: protoMethodFeature as never,
+      }),
+      tableContext: collisionContexts.tableContext as never,
+      cellContext: collisionContexts.cellContext as never,
+      headerContext: collisionContexts.headerContext as never,
+      cellComponents: { customProtoTag: CollidingTag },
+    })
+
+    let unvisitedCell: unknown
+    function CollisionHarness() {
+      const table = collisionHook.useAppTable({
+        data: dataA,
+        columns: plainCols as never,
+      })
+      const cell0 = table.getRowModel().rows[0]!.getAllCells()[0]!
+      unvisitedCell = table.getRowModel().rows[1]!.getAllCells()[0]!
+      return (
+        <table.AppCell cell={cell0}>
+          {(c) => (
+            <output aria-label="Colliding cell">
+              <c.customProtoTag />
+            </output>
+          )}
+        </table.AppCell>
+      )
+    }
+
+    render(<CollisionHarness />)
+    expect(text('Colliding cell')).toBe('COMPONENT_TAG')
+    expect(
+      (
+        unvisitedCell as { customProtoTag: () => string }
+      ).customProtoTag(),
+    ).toBe('ORIGINAL_PROTO')
+
+    cleanup()
+
+    // initCellInstanceData guard: a custom feature initializing an own property
+    // colliding with a cellComponent key must not shadow the registered component.
+    const initDataFeature = {
+      initCellInstanceData: (cell: Record<string, unknown>) => {
+        cell.InitBadge = 'SHADOWED_OWN_VALUE'
+      },
+    }
+    const initContexts = createTableHookContexts<typeof features, Person>()
+    function InitBadgeComp() {
+      const cell = initContexts.useCellContext<string>()
+      return <span>INIT_COMP:{cell.getValue()}</span>
+    }
+    const initHook = createTableHook({
+      features: tableFeatures({
+        ...features,
+        initDataFeature: initDataFeature as never,
+      }),
+      tableContext: initContexts.tableContext as never,
+      cellContext: initContexts.cellContext as never,
+      headerContext: initContexts.headerContext as never,
+      cellComponents: { InitBadge: InitBadgeComp },
+    })
+
+    function InitCollisionHarness() {
+      const table = initHook.useAppTable({
+        data: dataA,
+        columns: plainCols as never,
+      })
+      const cell0 = table.getRowModel().rows[0]!.getAllCells()[0]!
+      const cell1 = table.getRowModel().rows[1]!.getAllCells()[0]!
+      return (
+        <>
+          <table.AppCell cell={cell0}>
+            {(c) => (
+              <output aria-label="Init badge 0">
+                <c.InitBadge />
+              </output>
+            )}
+          </table.AppCell>
+          <table.AppCell cell={cell1}>
+            {(c) => (
+              <output aria-label="Init badge 1">
+                <c.InitBadge />
+              </output>
+            )}
+          </table.AppCell>
+        </>
+      )
+    }
+
+    render(<InitCollisionHarness />)
+    expect(text('Init badge 0')).toBe('INIT_COMP:Alice')
+    expect(text('Init badge 1')).toBe('INIT_COMP:Alan')
+  })
 })

@@ -82,6 +82,7 @@ function createBoundFlexRenderExtras<
 >(
   useCellContext: () => Cell<TFeatures, any, any>,
   useHeaderContext: () => Header<TFeatures, any, any>,
+  ownTableFlexRender: unknown,
   cellComponents?: TCellComponents,
   headerComponents?: THeaderComponents,
 ) {
@@ -120,13 +121,84 @@ function createBoundFlexRenderExtras<
     FlexRender: FooterFlexRender,
     ...headerComponents,
   }
+  const hasUniqueCellFlexRender = cellExtras.FlexRender === CellFlexRender
+  const cellExtraKeys = Object.keys(cellExtras)
+  let patchedCellProto: object | null = null
+  let cellProtoBlocked =
+    !hasUniqueCellFlexRender ||
+    typeof ownTableFlexRender !== 'function' ||
+    Object.getOwnPropertySymbols(cellExtras).length > 0
+
+  function attachCellExtras<TData extends RowData, TValue extends CellData>(
+    cell: Cell<TFeatures, TData, TValue>,
+  ): Cell<TFeatures, TData, TValue> &
+    TCellComponents & { FlexRender: () => ReactNode } {
+    if (!cellProtoBlocked) {
+      const cellTable = (
+        cell as unknown as {
+          table?: {
+            FlexRender?: unknown
+            _cellPrototype?: object
+            _cellInstanceInitFns?: ReadonlyArray<unknown>
+          }
+        }
+      ).table
+      if (cellTable && cellTable.FlexRender === ownTableFlexRender) {
+        const proto = Object.getPrototypeOf(cell) as object | null
+        if (
+          proto !== null &&
+          proto === cellTable._cellPrototype &&
+          proto !== Object.prototype &&
+          Object.isExtensible(proto)
+        ) {
+          if (patchedCellProto !== proto) {
+            let safe = (cellTable._cellInstanceInitFns?.length ?? 0) === 0
+            if (safe) {
+              for (let i = 0; i < cellExtraKeys.length; i++) {
+                const key = cellExtraKeys[i]!
+                if (
+                  key in proto ||
+                  key === 'column' ||
+                  key === 'id' ||
+                  key === 'row' ||
+                  key === '_context'
+                ) {
+                  safe = false
+                  break
+                }
+              }
+            }
+            if (safe) {
+              Object.assign(proto, cellExtras)
+              patchedCellProto = proto
+            } else {
+              cellProtoBlocked = true
+            }
+          }
+          if (
+            (cell as unknown as { FlexRender?: unknown }).FlexRender ===
+            CellFlexRender
+          ) {
+            return cell as Cell<TFeatures, TData, TValue> &
+              TCellComponents & { FlexRender: () => ReactNode }
+          }
+        }
+      }
+    }
+    return Object.assign(cell, cellExtras) as unknown as Cell<
+      TFeatures,
+      TData,
+      TValue
+    > &
+      TCellComponents & { FlexRender: () => ReactNode }
+  }
 
   return {
     CellFlexRender,
     HeaderFlexRender,
     FooterFlexRender,
-    cellExtras,
-    hasUniqueCellFlexRender: cellExtras.FlexRender === CellFlexRender,
+    attachCellExtras,
+    hasUniqueCellFlexRender,
     headerExtras,
     hasUniqueHeaderFlexRender: headerExtras.FlexRender === HeaderFlexRender,
     footerExtras,
@@ -945,8 +1017,9 @@ export function createTableHook<
       )
     }
 
-    // `<table.AppCell>` Object.assign-es `cellComponents` and `FlexRender` onto
-    // the same cell instance it provides, so this asserts the runtime shape.
+    // `<table.AppCell>` exposes `cellComponents` and `FlexRender` on the cell
+    // it provides (via the table's `_cellPrototype` when safe, or per-cell
+    // `Object.assign` fallback), so this asserts the runtime shape.
     return cell as unknown as Cell<TFeatures, any, TValue> &
       TCellComponents & { FlexRender: () => ReactNode }
   }
@@ -1097,12 +1170,19 @@ export function createTableHook<
         TFeatures,
         TCellComponents,
         THeaderComponents
-      >(useCellContext, useHeaderContext, cellComponents, headerComponents),
+      >(
+        useCellContext,
+        useHeaderContext,
+        table.FlexRender,
+        cellComponents,
+        headerComponents,
+      ),
     )
 
     // AppCell - Wraps cell with context, pre-bound cellComponents, and optional Subscribe
     const AppCell = useMemo(() => {
-      const { CellFlexRender, cellExtras, hasUniqueCellFlexRender } = hookExtras
+      const { CellFlexRender, attachCellExtras, hasUniqueCellFlexRender } =
+        hookExtras
       function AppCellImpl<TValue extends CellData = CellData>(
         props: AppCellPropsWithoutSelector<
           TFeatures,
@@ -1146,7 +1226,7 @@ export function createTableHook<
         const extendedCell =
           hasUniqueCellFlexRender && cell.FlexRender === CellFlexRender
             ? cell
-            : Object.assign(cell, cellExtras)
+            : attachCellExtras(cell)
 
         if (appCellSelector) {
           const currentTable = tableRef.current
