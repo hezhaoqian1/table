@@ -6,10 +6,15 @@ import {
   createRoot,
   createSignal,
 } from 'solid-js'
+import { createStore } from 'solid-js/store'
 import { createAtom } from '@tanstack/store'
 import { stockFeatures } from '@tanstack/table-core'
 import { createTable } from '../../src/createTable'
-import type { ColumnDef, RowSelectionState } from '@tanstack/table-core'
+import type {
+  ColumnDef,
+  RowSelectionState,
+  SortingState,
+} from '@tanstack/table-core'
 
 describe('Solid adapter lifecycle and option ownership', () => {
   type Data = { id: string; title: string }
@@ -299,5 +304,189 @@ describe('Solid adapter lifecycle and option ownership', () => {
       expect(secondHandler).toHaveBeenCalledTimes(1)
       dispose()
     })
+  })
+
+  test('repeated controlled state ticks with unchanged slice refs keep options stable and avoid downstream storms', () => {
+    const { dispose, value } = createEffectTestRoot(() => {
+      const [tick, setTick] = createSignal(0)
+      const [sorting] = createSignal<SortingState>([])
+      const [rowSelection] = createSignal<RowSelectionState>({})
+      let sortingGetterCalls = 0
+      let selectionGetterCalls = 0
+
+      const table = createTable({
+        data: [
+          { id: '1', title: 'One' },
+          { id: '2', title: 'Two' },
+        ],
+        columns: [idColumn, titleColumn],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+        get state() {
+          tick()
+          return {
+            get sorting() {
+              sortingGetterCalls++
+              return sorting()
+            },
+            get rowSelection() {
+              selectionGetterCalls++
+              return rowSelection()
+            },
+          }
+        },
+      })
+
+      const initialOptionsRef = table.options
+      const storeCaptor = vi.fn()
+      const sortingCaptor = vi.fn()
+      const rowModelCaptor = vi.fn()
+      const colSizeCaptor = vi.fn()
+
+      createEffect(() => {
+        storeCaptor(table.store.get())
+      })
+      createEffect(() => {
+        sortingCaptor(table.atoms.sorting.get())
+      })
+      createEffect(() => {
+        rowModelCaptor(table.getRowModel().rows.length)
+      })
+      createEffect(() => {
+        colSizeCaptor(table.getColumn('id')!.getSize())
+      })
+
+      return {
+        table,
+        initialOptionsRef,
+        setTick,
+        storeCaptor,
+        sortingCaptor,
+        rowModelCaptor,
+        colSizeCaptor,
+        getGetterCounts: () => ({ sortingGetterCalls, selectionGetterCalls }),
+      }
+    })
+
+    try {
+      const beforeCounts = value.getGetterCounts()
+      for (let i = 1; i <= 60; i++) {
+        value.setTick(i)
+      }
+      const afterCounts = value.getGetterCounts()
+
+      expect(value.table.options).toBe(value.initialOptionsRef)
+      expect(value.storeCaptor).toHaveBeenCalledTimes(1)
+      expect(value.sortingCaptor).toHaveBeenCalledTimes(1)
+      expect(value.rowModelCaptor).toHaveBeenCalledTimes(1)
+      expect(value.colSizeCaptor).toHaveBeenCalledTimes(1)
+      // Each tick invokes each slice getter exactly once inside memoizedControlledState
+      // without re-triggering table.atoms[key] or column.getSize().
+      expect(
+        afterCounts.sortingGetterCalls - beforeCounts.sortingGetterCalls,
+      ).toBe(60)
+      expect(
+        afterCounts.selectionGetterCalls - beforeCounts.selectionGetterCalls,
+      ).toBe(60)
+    } finally {
+      dispose()
+    }
+  })
+
+  test('controlled state transitioning to undefined and explicit undefined slice behave accurately', () => {
+    const initialSelection: RowSelectionState = { 1: true }
+    const { dispose, value } = createEffectTestRoot(() => {
+      const [controlledState, setControlledState] = createSignal<
+        { rowSelection?: RowSelectionState } | undefined
+      >({ rowSelection: initialSelection })
+
+      const table = createTable({
+        data: [
+          { id: '1', title: 'One' },
+          { id: '2', title: 'Two' },
+        ],
+        columns: [idColumn, titleColumn],
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+        get state() {
+          return controlledState()
+        },
+      })
+
+      return { table, setControlledState }
+    })
+
+    try {
+      expect(value.table.atoms.rowSelection.get()).toBe(initialSelection)
+
+      // Returning undefined from `get state()` must NOT fall back to the mount snapshot
+      value.setControlledState(undefined)
+      expect(value.table.options.state).toBeUndefined()
+      expect(value.table.atoms.rowSelection.get()).toBe(initialSelection)
+
+      value.table.setRowSelection({ 2: true })
+      expect(value.table.atoms.rowSelection.get()).toEqual({ 2: true })
+
+      // Reacquiring with the exact same initialSelection reference must re-sync baseAtoms
+      value.setControlledState({ rowSelection: initialSelection })
+      expect(value.table.atoms.rowSelection.get()).toBe(initialSelection)
+
+      // Explicitly passing undefined for a controlled slice resets to initialState ({})
+      value.setControlledState({ rowSelection: undefined })
+      expect(value.table.atoms.rowSelection.get()).toEqual({})
+
+      value.setControlledState({})
+      expect(value.table.atoms.rowSelection.get()).toEqual({})
+    } finally {
+      dispose()
+    }
+  })
+
+  test('imperative table.setOptions overrides survive subsequent controlled state updates and store-backed state syncs cleanly', () => {
+    const { dispose, value } = createEffectTestRoot(() => {
+      const [storeState, setStoreState] = createStore<{
+        rowSelection?: RowSelectionState
+        sorting?: SortingState
+      }>({ rowSelection: { 1: true } })
+
+      const table = createTable({
+        data: [
+          { id: '1', title: 'One' },
+          { id: '2', title: 'Two' },
+        ],
+        columns: [idColumn, titleColumn],
+        features: stockFeatures,
+        enableRowSelection: true,
+        getRowId: (row) => row.id,
+        state: storeState,
+      })
+
+      return { table, setStoreState }
+    })
+
+    try {
+      value.table.setOptions((prev) => ({
+        ...prev,
+        enableRowSelection: false,
+      }))
+      expect(value.table.options.enableRowSelection).toBe(false)
+
+      // Updating a controlled slice must not clobber imperative setOptions overrides
+      value.setStoreState('sorting', [{ id: 'id', desc: true }])
+      expect(value.table.options.enableRowSelection).toBe(false)
+      expect(value.table.atoms.sorting.get()).toEqual([
+        { id: 'id', desc: true },
+      ])
+      expect(value.table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+      // Deleting the controlled slice via createStore releases ownership while
+      // retaining the last synced controlled value and allowing internal writes
+      value.setStoreState('rowSelection', undefined)
+      expect(value.table.atoms.rowSelection.get()).toEqual({ 1: true })
+      value.table.setRowSelection({ 2: true })
+      expect(value.table.atoms.rowSelection.get()).toEqual({ 2: true })
+    } finally {
+      dispose()
+    }
   })
 })

@@ -18,12 +18,25 @@ import type {
   TableReactivityBindings,
 } from '@tanstack/table-core/reactivity'
 
+function toSolidSignalOptions<T>(
+  options?: TableAtomOptions<T>,
+):
+  | { equals?: false | ((prev: T, next: T) => boolean); name?: string }
+  | undefined {
+  if (!options) {
+    return undefined
+  }
+  return options.compare !== undefined
+    ? { equals: options.compare, name: options.debugName }
+    : { name: options.debugName }
+}
+
 function signalToReadonlyAtom<T>(
   signal: Accessor<T>,
   owner: Owner,
 ): ReadonlyAtom<T> {
   return Object.assign(signal, {
-    get: () => signal(),
+    get: signal,
     subscribe: (observer: Observer<T>) => {
       return runWithOwner(owner, () => observable(signal))!.subscribe(observer)
     },
@@ -37,11 +50,9 @@ function signalToWritableAtom<T>(
   const [signal, setSignal] = signalTuple
   return Object.assign(signal, {
     set: (updater: T | ((prevVal: T) => T)) => {
-      typeof updater === 'function'
-        ? setSignal(updater as unknown as (prev: T) => T)
-        : setSignal(updater as Exclude<T, Function>)
+      setSignal(updater as never)
     },
-    get: () => signal(),
+    get: signal,
     subscribe: (observer: Observer<T>) => {
       return runWithOwner(owner, () => observable(signal))!.subscribe(observer)
     },
@@ -70,20 +81,18 @@ export function solidReactivity(owner: Owner): TableReactivityBindings {
     },
     schedule: (fn) => queueMicrotask(() => fn()),
     createReadonlyAtom: <T>(fn: () => T, options?: TableAtomOptions<T>) => {
-      const signal = createMemo(() => fn(), {
-        equals: options?.compare,
-        name: options?.debugName,
-      })
+      const signal = createMemo(
+        () => fn(),
+        undefined,
+        toSolidSignalOptions(options),
+      )
       return signalToReadonlyAtom(signal, owner)
     },
     createWritableAtom: <T>(
       value: T,
       options?: TableAtomOptions<T>,
     ): Atom<T> => {
-      const writableSignal = createSignal(value, {
-        equals: options?.compare,
-        name: options?.debugName,
-      })
+      const writableSignal = createSignal(value, toSolidSignalOptions(options))
       return signalToWritableAtom(writableSignal, owner)
     },
     untrack: untrack,

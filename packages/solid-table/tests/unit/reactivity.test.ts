@@ -63,6 +63,62 @@ describe('solidReactivity', () => {
       dispose()
     })
   })
+
+  test('readonly atoms respect options.compare and writable atoms preserve default equality with debugName', () => {
+    let dispose!: () => void
+    const { writable, writableCaptor, derivedCaptor } = createRoot(
+      (rootDispose) => {
+        dispose = rootDispose
+        const owner = getOwner()!
+        const reactivity = solidReactivity(owner)
+        const w = reactivity.createWritableAtom(1, {
+          debugName: 'writableWithName',
+        })
+        const wCaptor = vi.fn<(val: number) => void>()
+        createEffect(() => wCaptor(w.get()))
+
+        const derived = reactivity.createReadonlyAtom(
+          () => ({ bucket: Math.floor(w.get() / 10) }),
+          {
+            compare: (prev, next) => prev.bucket === next.bucket,
+            debugName: 'bucketed',
+          },
+        )
+        const dCaptor = vi.fn<(val: { bucket: number }) => void>()
+        createEffect(() => dCaptor(derived.get()))
+
+        return {
+          writable: w,
+          writableCaptor: wCaptor,
+          derivedCaptor: dCaptor,
+        }
+      },
+    )
+
+    try {
+      expect(writableCaptor.mock.calls).toEqual([[1]])
+      expect(derivedCaptor.mock.calls).toEqual([[{ bucket: 0 }]])
+
+      // Writing the exact same value must be suppressed by default equality
+      writable.set(1)
+      expect(writableCaptor.mock.calls).toEqual([[1]])
+      expect(derivedCaptor.mock.calls).toEqual([[{ bucket: 0 }]])
+
+      // Updating within the same bucket fires writable but is suppressed by compare
+      writable.set(5)
+      expect(writableCaptor.mock.calls).toEqual([[1], [5]])
+      expect(derivedCaptor.mock.calls).toEqual([[{ bucket: 0 }]])
+
+      // Crossing bucket boundary fires derived
+      writable.set(12)
+      expect(derivedCaptor.mock.calls).toEqual([
+        [{ bucket: 0 }],
+        [{ bucket: 1 }],
+      ])
+    } finally {
+      dispose()
+    }
+  })
 })
 
 describe('Solid table reactivity integration', () => {
