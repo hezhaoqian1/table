@@ -543,4 +543,125 @@ describe('Subscribe / useShallowSelector', () => {
       'updated',
     )
   })
+
+  it('catches sibling layout mutations on mount/source-swap without poisoning committedSnapshot on S0 -> S1 -> S2 -> S1', () => {
+    const S0 = { a: 1 }
+    const S1 = { a: 2 }
+    const S2 = { a: 3 }
+    const atomA = createAtom(S0)
+    const atomB = createAtom(S0)
+    const selectA = (s: { a: number }) => s.a
+
+    function LayoutMutator({ useB }: { useB: boolean }) {
+      React.useLayoutEffect(() => {
+        if (!useB && atomA.get() === S0) {
+          atomA.set(S1)
+        } else if (useB && atomB.get() === S0) {
+          atomB.set(S1)
+        }
+      }, [useB])
+      return null
+    }
+
+    function Harness() {
+      const [useB, setUseB] = React.useState(false)
+
+      // Runs after child Subscribe's passive effects in the same flushPassiveEffects
+      // batch before React executes the forced re-render: S1 -> S2 -> S1 must never
+      // be dropped or return stale S0 from a poisoned committedSnapshot.
+      React.useEffect(() => {
+        if (!useB) {
+          atomA.set(S2)
+          atomA.set(S1)
+        } else {
+          atomB.set(S2)
+          atomB.set(S1)
+        }
+      }, [useB])
+
+      return (
+        <>
+          <LayoutMutator useB={useB} />
+          <Subscribe source={useB ? atomB : atomA} selector={selectA}>
+            {(a) => <output aria-label="poison-val">{a}</output>}
+          </Subscribe>
+          <button onClick={() => setUseB(true)}>Swap source</button>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(screen.getByRole('status', { name: 'poison-val' }).textContent).toBe(
+      '2',
+    )
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Swap source' }))
+    })
+    expect(screen.getByRole('status', { name: 'poison-val' }).textContent).toBe(
+      '2',
+    )
+  })
+
+  it('skips redundant commitSelectorState source.get() on clean mount and source swap', () => {
+    const makeTrackedSource = (value: string) => {
+      let subscribed = false
+      let postSubscribeGets = 0
+      const source = {
+        get: () => {
+          if (subscribed) {
+            postSubscribeGets++
+          }
+          return value
+        },
+        subscribe: () => {
+          subscribed = true
+          return {
+            unsubscribe: () => {
+              subscribed = false
+            },
+          }
+        },
+      }
+      return {
+        source: source as unknown as ReturnType<typeof createAtom<string>>,
+        getPostSubscribeGets: () => postSubscribeGets,
+      }
+    }
+
+    const trackedA = makeTrackedSource('A')
+    const trackedB = makeTrackedSource('B')
+    const identity = (v: string) => v
+
+    function Harness() {
+      const [useB, setUseB] = React.useState(false)
+      return (
+        <>
+          <Subscribe
+            source={useB ? trackedB.source : trackedA.source}
+            selector={identity}
+          >
+            {(v) => <output aria-label="clean-val">{v}</output>}
+          </Subscribe>
+          <button onClick={() => setUseB(true)}>Swap clean</button>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(screen.getByRole('status', { name: 'clean-val' }).textContent).toBe(
+      'A',
+    )
+    // After subscribe() runs in subscribeToStore, React performs 1
+    // checkIfSnapshotChanged -> source.get(); commitSelectorState adds 0.
+    expect(trackedA.getPostSubscribeGets()).toBe(1)
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Swap clean' }))
+    })
+    expect(screen.getByRole('status', { name: 'clean-val' }).textContent).toBe(
+      'B',
+    )
+    expect(trackedB.getPostSubscribeGets()).toBe(1)
+  })
 })

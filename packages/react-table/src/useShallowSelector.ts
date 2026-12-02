@@ -9,9 +9,7 @@ export type SelectorSource<TValue> = {
   }
 }
 
-type SelectorHandle = {
-  readonly __brand?: 'SelectorHandle'
-}
+const UNSET_SNAPSHOT: unique symbol = /* @__PURE__ */ Symbol()
 
 type RenderBinding<TSourceValue, TSelected> = {
   state: SelectorState<TSourceValue, TSelected>
@@ -21,6 +19,7 @@ type RenderBinding<TSourceValue, TSelected> = {
   getSnapshot: () => TSelected
   hasSnap: boolean
   lastSnap: TSourceValue | undefined
+  lastSel: TSelected | undefined
 }
 
 type PushedSelection<TSourceValue, TSelected> = {
@@ -38,7 +37,7 @@ type SelectorState<TSourceValue, TSelected> = {
   // can never corrupt push-listener filtering).
   committedSource: SelectorSource<TSourceValue> | undefined
   committedSelector: ((state: TSourceValue) => TSelected) | undefined
-  committedSnapshot: TSourceValue | undefined
+  committedSnapshot: TSourceValue | typeof UNSET_SNAPSHOT
   committedSelection: TSelected | undefined
   // Lazy push-listener cache — allocated only when a push actually changes
   // the selected value, keeping 99% of idle subscribers compact.
@@ -51,11 +50,6 @@ type SelectorState<TSourceValue, TSelected> = {
   pendingSubscribe: ((onStoreChange: () => void) => () => void) | null
   cachedBinding: RenderBinding<TSourceValue, TSelected> | null
 }
-
-const selectorStates = /* @__PURE__ */ new WeakMap<
-  SelectorHandle,
-  SelectorState<unknown, unknown>
->()
 
 function clearPushed<TSourceValue, TSelected>(
   state: SelectorState<TSourceValue, TSelected>,
@@ -95,12 +89,14 @@ function setPushed<TSourceValue, TSelected>(
   }
 }
 
-function createSelectorHandle(): SelectorHandle {
-  const handle: SelectorHandle = {}
-  selectorStates.set(handle, {
+function createSelectorState<TSourceValue, TSelected>(): SelectorState<
+  TSourceValue,
+  TSelected
+> {
+  return {
     committedSource: undefined,
     committedSelector: undefined,
-    committedSnapshot: undefined,
+    committedSnapshot: UNSET_SNAPSHOT,
     committedSelection: undefined,
     pushed: null,
     onStoreChange: null,
@@ -108,8 +104,7 @@ function createSelectorHandle(): SelectorHandle {
     pendingSubscribeSource: undefined,
     pendingSubscribe: null,
     cachedBinding: null,
-  })
-  return handle
+  }
 }
 
 function attachSourceListener<TSourceValue, TSelected>(
@@ -211,14 +206,75 @@ function createSubscribeFn<TSourceValue, TSelected>(
     attachSourceListener(state, subscribedSource, onStoreChange)
 }
 
+function readBindingSnapshot<TSourceValue, TSelected>(
+  binding: RenderBinding<TSourceValue, TSelected>,
+): TSelected {
+  const source = binding.source
+  const snap = source.get()
+  if (binding.hasSnap && Object.is(binding.lastSnap, snap)) {
+    return binding.lastSel as TSelected
+  }
+
+  const state = binding.state
+  const selector = binding.selector
+  const pushed = state.pushed
+  if (
+    pushed !== null &&
+    pushed.active &&
+    pushed.source === source &&
+    pushed.selector === selector &&
+    Object.is(pushed.snapshot, snap)
+  ) {
+    binding.hasSnap = true
+    binding.lastSnap = snap
+    binding.lastSel = pushed.selection
+    return binding.lastSel as TSelected
+  }
+
+  if (
+    state.committedSelector === selector &&
+    state.committedSource === source &&
+    Object.is(state.committedSnapshot, snap)
+  ) {
+    binding.hasSnap = true
+    binding.lastSnap = snap
+    binding.lastSel = state.committedSelection
+    return binding.lastSel as TSelected
+  }
+
+  const next = selector(snap)
+
+  if (
+    binding.hasSnap &&
+    (Object.is(binding.lastSel, next) || shallow(binding.lastSel, next))
+  ) {
+    binding.lastSnap = snap
+    return binding.lastSel as TSelected
+  }
+
+  if (
+    state.committedSelector !== undefined &&
+    (Object.is(state.committedSelection, next) ||
+      shallow(state.committedSelection, next))
+  ) {
+    binding.hasSnap = true
+    binding.lastSnap = snap
+    binding.lastSel = state.committedSelection
+    return binding.lastSel as TSelected
+  }
+
+  binding.hasSnap = true
+  binding.lastSnap = snap
+  binding.lastSel = next
+  return next
+}
+
 function createRenderBinding<TSourceValue, TSelected>(
   state: SelectorState<TSourceValue, TSelected>,
   source: SelectorSource<TSourceValue>,
   selector: (state: TSourceValue) => TSelected,
   subscribe: (onStoreChange: () => void) => () => void,
 ): RenderBinding<TSourceValue, TSelected> {
-  let localSel: TSelected | undefined
-
   const binding: RenderBinding<TSourceValue, TSelected> = {
     state,
     source,
@@ -226,78 +282,18 @@ function createRenderBinding<TSourceValue, TSelected>(
     subscribe,
     hasSnap: false,
     lastSnap: undefined,
-    getSnapshot: () => {
-      const snap = source.get()
-      if (binding.hasSnap && Object.is(binding.lastSnap, snap)) {
-        return localSel as TSelected
-      }
-
-      const pushed = state.pushed
-      if (
-        pushed !== null &&
-        pushed.active &&
-        pushed.source === source &&
-        pushed.selector === selector &&
-        Object.is(pushed.snapshot, snap)
-      ) {
-        binding.hasSnap = true
-        binding.lastSnap = snap
-        localSel = pushed.selection
-        return localSel as TSelected
-      }
-
-      if (
-        state.committedSelector === selector &&
-        state.committedSource === source &&
-        Object.is(state.committedSnapshot, snap)
-      ) {
-        binding.hasSnap = true
-        binding.lastSnap = snap
-        localSel = state.committedSelection
-        return localSel as TSelected
-      }
-
-      const next = selector(snap)
-
-      if (
-        binding.hasSnap &&
-        (Object.is(localSel, next) || shallow(localSel, next))
-      ) {
-        binding.lastSnap = snap
-        return localSel as TSelected
-      }
-
-      if (
-        state.committedSelector !== undefined &&
-        (Object.is(state.committedSelection, next) ||
-          shallow(state.committedSelection, next))
-      ) {
-        binding.hasSnap = true
-        binding.lastSnap = snap
-        localSel = state.committedSelection
-        return localSel as TSelected
-      }
-
-      binding.hasSnap = true
-      binding.lastSnap = snap
-      localSel = next
-      return next
-    },
+    lastSel: undefined,
+    getSnapshot: () => readBindingSnapshot(binding),
   }
 
   return binding
 }
 
 function prepareSelector<TSourceValue, TSelected>(
-  handle: SelectorHandle,
+  state: SelectorState<TSourceValue, TSelected>,
   source: SelectorSource<TSourceValue>,
   selector: (state: TSourceValue) => TSelected,
 ): RenderBinding<TSourceValue, TSelected> {
-  const state = selectorStates.get(handle) as unknown as SelectorState<
-    TSourceValue,
-    TSelected
-  >
-
   const cached = state.cachedBinding
   if (
     cached !== null &&
@@ -330,7 +326,19 @@ function commitSelectorState<TSourceValue, TSelected>(
   binding: RenderBinding<TSourceValue, TSelected>,
   selected: TSelected,
 ): void {
-  const { state, source, selector, subscribe, hasSnap, lastSnap } = binding
+  const { state, source, selector, subscribe, hasSnap, lastSnap, lastSel } =
+    binding
+  // When `subscribe` changed (initial mount or source swap), React's
+  // `useSyncExternalStore` passive `subscribeToStore` just called
+  // `checkIfSnapshotChanged` -> `binding.getSnapshot()` -> `source.get()`
+  // immediately before this effect on the same fiber.
+  const sameSubscribe = state.committedSubscribe === subscribe
+  // Guard invariant `selector(committedSnapshot) ≈ committedSelection`: if
+  // `subscribeToStore` / `updateStoreInstance` already advanced `binding.lastSnap`
+  // to a newer snapshot whose selection differs from `selected`, never pair that
+  // newer snapshot with the stale `selected`.
+  const snapMatchesSelected =
+    hasSnap && (Object.is(lastSel, selected) || shallow(lastSel, selected))
 
   state.committedSource = source
   state.committedSelector = selector
@@ -340,20 +348,33 @@ function commitSelectorState<TSourceValue, TSelected>(
   state.pendingSubscribeSource = undefined
   state.pendingSubscribe = null
   clearPushed(state)
-  if (hasSnap) {
-    state.committedSnapshot = lastSnap
+  if (snapMatchesSelected) {
+    state.committedSnapshot = lastSnap as TSourceValue
+  } else {
+    state.committedSnapshot = UNSET_SNAPSHOT
+    if (hasSnap) {
+      setPushed(
+        state,
+        source,
+        selector,
+        lastSnap as TSourceValue,
+        lastSel as TSelected,
+      )
+    }
   }
 
   // If the source mutated between render and this passive commit (e.g. a
-  // layout effect wrote to the store while selector changed), re-check against
-  // the newly committed selector so no update is ever dropped.
-  if (state.onStoreChange !== null && hasSnap) {
+  // layout effect wrote to the store while selector changed on the same
+  // subscription), re-check against the newly committed selector so no
+  // update is ever dropped.
+  if (sameSubscribe && state.onStoreChange !== null && hasSnap) {
     const latest = source.get()
     if (!Object.is(latest, lastSnap)) {
       let nextSelected: TSelected
       try {
         nextSelected = selector(latest)
       } catch {
+        clearPushed(state)
         state.onStoreChange()
         return
       }
@@ -362,6 +383,7 @@ function commitSelectorState<TSourceValue, TSelected>(
         shallow(selected, nextSelected)
       ) {
         state.committedSnapshot = latest
+        clearPushed(state)
       } else {
         setPushed(state, source, selector, latest, nextSelected)
         state.onStoreChange()
@@ -381,8 +403,8 @@ export function useShallowSelector<TSourceValue, TSelected>(
   source: SelectorSource<TSourceValue>,
   selector: (state: TSourceValue) => TSelected,
 ): TSelected {
-  const [handle] = useState(createSelectorHandle)
-  const binding = prepareSelector(handle, source, selector)
+  const [state] = useState(createSelectorState<TSourceValue, TSelected>)
+  const binding = prepareSelector(state, source, selector)
   const selected = useSyncExternalStore(
     binding.subscribe,
     binding.getSnapshot,
