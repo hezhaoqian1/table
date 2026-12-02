@@ -1,4 +1,28 @@
-# Milestone Brief — `@tanstack/react-table` 60fps 交互卡顿优化再进一步：Commit 5 推式过滤原生 `useSyncExternalStore` 落盘（`resize_100c_sub` 掉帧再砍 `-88%` 至 `11.1 ms` / Commit `1.7 ms`，三场景零回退）（`2026-12-02 10:22 +08:00`）
+# Milestone Brief — 独立只读审计闭环 + 抽查 Fail-Before/Pass-After 实证：Audit-Fix Commit A (`afa8a88e`) & B (`d531b4f9`) 全绿落盘，`table-core` 体积反降至 `29,970 / 30,000 B`（`2026-12-02 13:23 +08:00`）
+
+> **独立只读审计（`6dac120e`，全分支 `6d48b56f..HEAD` 84 文件）+ 最大提交 Fail-Before/Pass-After 抽查 + 审查官平稳换代（`3056ed85 -> 483c3086`）全部收官，2 笔单主题修复提交（`afa8a88e` & `d531b4f9`）均通过红队首轮/复审 `APPROVE`**：
+> - **抽查实证（改前挂、改后过）**：
+>   - 最大近期提交 **`69f73965`**（`+1000/-34`，`FlexRender.tsx`）：回退 src 至 `69f73965~1` 跑 `HEAD` 测试 **`2 failed | 5 passed (7)`**（`isClassComponent` 在 `null` 上抛 `TypeError: Cannot read properties of null (reading 'prototype')`；且第 2 处失败恰反向印证了审计发现 `[HIGH] 1.2a` 的 `ErrorBoundary` 语义，已在 `afa8a88e` 根治），切回 `HEAD` **`9 passed (9)`**。
+>   - 次大/最新优化提交 **`32ab52ef`**（`+912/-17`，`useShallowSelector.ts` + `Subscribe.ts`）：回退 src 至 `32ab52ef~1` 跑 `HEAD` 测试 **`2 failed | 6 passed (8)`**（`expected "get" to be called 100 times, but got 200 times`、`expected "vi.fn()" to be called +0 times, but got 20 times`），切回 `HEAD` **`8 passed (8)`**。
+> - **Audit-Fix Commit A（`afa8a88e`，`@tanstack/react-table` 6 项审计发现全修）**：
+>   - `[HIGH] 1.2a` / `[MEDIUM] 4.2a`：独立 `flexRender(Comp, props)` 恒返回延迟求值的 `<Component {...props} />`（`React.isValidElement === true`、`<ErrorBoundary>` 完整捕获异常、零浅拷贝 `table` WeakMap 失配开销）。
+>   - `[HIGH] 3.1`：将默认渲染器探测剥离至内部 `stockDefaultsProbe.ts` 并由 `useTable` 惰性注册，`dist/FlexRender.js` 从 **`9.09 → 5.53 kB`（gzip `1.50 kB`）**，**零 `@tanstack/table-core` 运行时导入**且零公共 `.d.ts` 泄漏。
+>   - `[HIGH] 1.2b` / `[MEDIUM] 4.2b` + 红队 `[BLOCKER-A-1]`/`[BLOCKER-A-2]`：以按表 `WeakMap` 精确引用 + 一次性 `enumerable: false` 原型拦截器取代 `tryFnSource` 和模块级强引用，兼容 15 特性 `stockFeatures`、识别 `assignPrototypeAPIs`/读后包裹/`Object.defineProperty`/`vi.spyOn` 覆写且零表内存泄漏。
+>   - `[MEDIUM] 3.3`：全部 6 处顶层 `Symbol.for`/`new WeakMap()` 补齐 `/* @__PURE__ */`。
+>   - 门禁与实测：`tsc`/`eslint ./src --max-warnings=0`/`publint --strict`/8/8 Vitest **`66/66` PASS**；3 轮真 Chromium A/B（`c5v2` vs `auditfix_a`，`parity = OK`）：**`resize_100c_std`** Commit **`4.4 → 3.2 ms` (`1.38×`)**、Paint **`13.6 → 12.2 ms` (`1.11×`)**、p95 `20.7 → 18.6 ms`、掉帧 **`13 → 6` (`-54%`)**；**`scroll_flex`** p95 **`16.9 → 15.8 ms` (`1.07×`)**、掉帧 **`5 → 1` (`-80%`)**。
+> - **Audit-Fix Commit B（`d531b4f9`，`@tanstack/table-core` 2 项实锤缓存缺陷 + 死槽清理）**：
+>   - `[HIGH] 1.1`：`getTableGroupAggSig`（`i % 6`）与 `createSortedRowModel`（`memoDeps`）纳入 `columnDef.meta`，修复仅改 `columnDef.meta` 时分组排序/聚合/页脚以及非分组自定义 `sortFn` 返回陈旧缓存的问题。
+>   - `[MEDIUM] 1.3`：`rowAggregationFeature.utils.ts:readPart` 读 `linearPlan` 预计算 `':' + k` 缓存前增加 `raw && m.has(':' + k) && checkPlainRows(raw, columnsVersion, protoGetValue, columnId) === 1` 守卫，根除首组扫表后覆写未读组叶行 `row.getValue`/`_valuesCache` 读到旧值的问题（覆盖 1/2/3 级分组与 `sum`/`mean`/`uniqueCount`/`unique`）。
+>   - 移除 `createSortedRowModel.ts` `ResolvedSortEntry` 未使用的 `column`（`[1]`）死槽位净省 `-38 B`，**`size-limit` 5/5 全过且余量扩大**：`@tanstack/table-core (everything)` = **`29,970 / 30,000 B`**（余量 `30 B`）、`constructTable` = **`5,990 / 6,000 B`**（余量 `10 B`）、tree-shaking `222 / 244 / 209 B <= 300 B`。
+>   - 全量门禁全绿：`tsdown`/`rewrite-table-core-dts`/`tsc --noEmit`/`tsconfig.declaration-emit`/`eslint --max-warnings=0`/`publint --strict`、**`table-core` 73/73 Vitest `1,637/1,637` PASS**（含新增 Test 61）、**`react-table` 8/8 Vitest `66/66` PASS**、新 `reviewer-agent`（`483c3086`）首轮 **`APPROVE`**。
+> - **独立审计其余项透明结论**：
+>   - **排序稳定性 & 非 ASCII（Category 2）**：**440/440 差分稳定性检查 0 失败**，`makeStrMatcher` 全量 **1,114,112 Unicode 码点 × 95 ASCII 0 偏差**（含土耳其语 `İ`/`ı`、`ß`、`K`、CJK、代理对 Emoji）；仅有的 2 处刻意语义收敛为 `[2.1]` `sortFn_basic` 混合类型严格弱序（同质列 100% 一致）与 `[2.2]` `filterFn_between` `null` 端点与 `autoRemove` 对齐。
+>   - **暂不改动项（权衡披露）**：`[3.2]` `cellSelectionFeature`/`cellSpanningFeature` 拆至 `@tanstack/table-core/spreadsheet` 属 Batch 1 既定架构决策（见 `DECISIONS.md`）；`[1.4]` plain-accessor 快路径对 ES getter 跳过 `_valuesCache` 属既有契约；`[4.1]` 小表 `getRowCellCacheEntry`（`~218 ns/call`）与 `[4.3]` 粘性 `tableFlatRowFilters.o` 位于 `src/core/internalCache.ts`，实测触碰会突破 `constructTable 6,000 B` 预算故保持不动。
+> - **下一块最卡交互**：从当前 6 场景实测看，**`resize_100c_std`**（Paint p50 `12.2 ms` / p95 `18.6 ms`，掉帧 `6`）与 **`resize_100c_sub`**（Paint p50 `11.1 ms` / p95 `16.5 ms`，掉帧 `3`）以及 **`scroll_flex`**（Paint p50 `10.6 ms` / p95 `15.8 ms`，跳滚 `18.3–32.7 ms`）为头号剩余热点，接下来立刻对 `resize_100c_std` / `scroll_flex` 做 CDP CPU Profile 定点下刀。
+
+---
+
+## Previous Milestone — `@tanstack/react-table` 60fps 交互卡顿优化再进一步：Commit 5 推式过滤原生 `useSyncExternalStore` 落盘（`resize_100c_sub` 掉帧再砍 `-88%` 至 `11.1 ms` / Commit `1.7 ms`，三场景零回退）（`2026-12-02 10:22 +08:00`）
 
 > **Commit 5（`32ab52ef`）单主题落盘，累计 6 笔单主题提交全绿（`f7562c47`..`32ab52ef`，工作区 0 脏文件，红队 5 轮严审全员 `APPROVE`）**：
 > - **零触碰 `@tanstack/table-core`**：`git diff b3e6d98f -- packages/table-core` 仍为空，`@tanstack/table-core` 严守 **`29,991 / 30,000 B`**（`constructTable = 5,990 / 6,000 B`）。

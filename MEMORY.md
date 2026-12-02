@@ -2,15 +2,28 @@
 
 - **仓库 / 分支**：`D:\oss-labs\tanstack-table`，分支 `ai-lab/table-core-perf`（基于 `main @ 6d48b56f`；GitHub 登录未恢复前**暂不推送**）。**铁律**：不动 `main`、不 force-push、不推上游、不改 `size-limit` 配置、**绝对不动 `stash@{0}`**（旧实验暂存 `wip: specialized 1-2 col filter loop`）。
 - **常驻子代理（`Model: inherit`，长期多轮复用，严禁按时间或里程碑轮换，见 `D:\oss-labs\SUBAGENT_POLICY.md` 2026-12-02 更新）**：
-  - `reviewer-agent`（只读黑脸审查官）：`3056ed85-4f5a-4178-aae7-b5c3d6c54563`
+  - `reviewer-agent`（只读黑脸审查官）：`483c3086-dc75-4217-a63b-7b997d956ef2`（2026-12-02 13:12 接替运行 ~18h / transcript `2.08 MB` 的旧会话 `3056ed85`）
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-2200`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-2964`）。
 
-## 一、已完成并提交的工作（最新 `HEAD = 32ab52ef`）
+### `reviewer-agent` 轮换交接（`2026-12-02 13:23 +08:00`，新会话 `483c3086` 已激活并首轮 `APPROVE` `d531b4f9`）
+- **换代原因**：旧 `reviewer-agent`（`3056ed85`）虽仍准确抓出 `[BLOCKER-A-1]` / `[BLOCKER-A-2]`，但累计 transcript 达 `2.08 MB`（多次压缩，上下文吃紧），按 `SUBAGENT_POLICY.md` 规范交接轮换为 `483c3086-dc75-4217-a63b-7b997d956ef2`。
+- **当前已批准基线（`HEAD = d531b4f9`）**：
+  - `@tanstack/table-core`（至 `d531b4f9`）：73/73 Vitest **`1,637/1,637` PASS**（含 Test 61），`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B` 余量 `30 B`、`constructTable = 5,990 / 6,000 B` 余量 `10 B`、tree-shaking `222 / 244 / 209 B <= 300 B`）。
+  - `@tanstack/react-table`（`f7562c47`..`afa8a88e`，7 笔提交含 Commit 1–5 + Audit-Fix Commit A `afa8a88e`）：8/8 Vitest **`66/66` PASS**，`tsc`、`eslint ./src --max-warnings=0`（含 `react-compiler/react-compiler: error`）、`tsdown`、`publint --strict --pack npm` 全绿；`FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部顶层 `WeakMap`/`Symbol.for` 带 `/* @__PURE__ */`。
+- **审查硬线**：
+  1. 只读复审，不改文件；
+  2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
+  3. 严守 `table-core` `everything <= 30,000 B` 与 `constructTable <= 6,000 B`（绝不修改 `size-limit` 配置）。
+- **下一阶段工作**：继续 `@tanstack/react-table` 60fps 交互卡顿优化，按实测优先剖析最卡的 **`resize_100c_std`**（Paint `12.2 ms` / p95 `18.6 ms`，掉帧 `6`）与 **`scroll_flex`**（Paint `10.6 ms` / p95 `15.8 ms`，快跳 `18–32 ms`）。
 
-- **`@tanstack/table-core`**（自 `b3e6d98f` 起 0 改动）：全仓 **73/73 Vitest `1,636/1,636` PASS**，`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,991 B / 30,000 B`**，`constructTable` = **`5,990 B / 6,000 B`**，tree-shaking `222 / 244 / 209 B <= 300 B`）。
-- **`@tanstack/react-table` 60fps 交互卡顿赛道（`f7562c47`..`32ab52ef`，6 笔单主题提交全绿 + 红队 5 轮 `APPROVE`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**8/8 Vitest `64/64` PASS**、`tsdown --no-publint` + `publint --strict --pack npm` PASS、3 轮同源单进程真 Chromium A/B 全线正收益且 `parity = OK`：
+## 一、已完成并提交的工作（最新 `HEAD = d531b4f9`）
+
+- **`@tanstack/table-core`**（至 `d531b4f9`）：全仓 **73/73 Vitest `1,637/1,637` PASS**，`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,970 B / 30,000 B`**，`constructTable` = **`5,990 B / 6,000 B`**，tree-shaking `222 / 244 / 209 B <= 300 B`）。
+  - 24. `d531b4f9`（Audit-Fix Commit B）：`fix(table-core): invalidate grouped sort on columnDef.meta and guard linearPlan partial cache`（修复独立审计 `[HIGH] 1.1` 与 `[MEDIUM] 1.3`，清理 `ResolvedSortEntry[1]` 死槽省 `-38 B`，新增 Test 61，新 `reviewer-agent` `483c3086` 首轮 `APPROVE`）。
+- **`@tanstack/react-table` 60fps 交互卡顿赛道（`f7562c47`..`afa8a88e`，7 笔单主题提交全绿 + 红队 6 轮 `APPROVE`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**8/8 Vitest `66/66` PASS**、`tsdown --no-publint` + `publint --strict --pack npm` PASS、真 Chromium A/B 全线正收益且 `parity = OK`：
+  - 23. `afa8a88e`（Audit-Fix Commit A）：`fix(react-table): restore flexRender element semantics, remove table-core import, and fix getContext tracking`（修复独立审计全部 6 项 `react-table` 发现；`FlexRender.js 9.09 → 5.53 kB` 零 `table-core` 运行时依赖；3 轮 Chrome A/B `resize_100c_std` Commit `4.4 → 3.2 ms (1.38×)` / Paint `13.6 → 12.2 ms (1.11×)` / 掉帧 `13 → 6`、`scroll_flex` p95 `16.9 → 15.8 ms` / 掉帧 `5 → 1`）。
   17. `f7562c47`：`test(lab): add 60fps real-Chromium react-table benchmark (?mode=react60fps)`（`React60fpsBench.tsx`、`App.tsx`、`vite.config.mjs` `REACT_TABLE_ENTRY`）。
   18. `69f73965`：`perf(react-table): optimize FlexRender component checks and stock default renderer fast path`（`FlexRender.tsx` + `tests/flexRender.test.tsx` 7 tests；`resize_100c_std` Commit `1.70×` / Paint `1.20×`）。
   19. `de26551f`：`perf(react-table): eliminate commitAtom subscriber storm, redundant option merges, and uncached atom reads in useTable`（`useTable.ts`、`reactivity.ts`、`Subscribe.ts` + 9 tests；`live_ticks` Commit `5.6×–7.0×` / Paint `1.88×–2.21×`，`subSelectorCalls 24,400 → 400`，`composable_scroll` `tableContextRenders 124 → 2`）。
