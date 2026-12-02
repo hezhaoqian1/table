@@ -10,7 +10,7 @@ import {
   table_publishExternalState,
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
-import { shallow, useSelector } from '@tanstack/preact-store'
+import { shallow } from '@tanstack/preact-store'
 import {
   preactReactivity,
   setPreactReactivityControlledMode,
@@ -21,6 +21,7 @@ import {
   createTableStockTracker,
   registerStockDefaultsProbe,
 } from './stockDefaultsProbe'
+import { useShallowSelector } from './useShallowSelector'
 import type {
   StockDefaultsProbeResult,
   TableStockTracker,
@@ -582,10 +583,9 @@ function createTableSubscribe<
     selector?: (state: unknown) => unknown
     children: ((state: unknown) => ComponentChildren) | ComponentChildren
   }) {
-    const selected = useSelector(
+    const selected = useShallowSelector(
       props.source ?? (store as SubscribeSource<unknown>),
       props.selector ?? identitySelector,
-      { compare: shallow },
     )
 
     return typeof props.children === 'function'
@@ -694,12 +694,11 @@ export function useTable<
   const controlledState = coreTable.options.state
   const renderSnapshot = rootSource.get()
 
-  const state = useSelector(
+  const state = useShallowSelector(
     rootSource,
     (selector ?? identitySelector) as (
       state: TableState<TFeatures>,
     ) => TSelected,
-    { compare: shallow },
   )
 
   useIsomorphicLayoutEffect(() => {

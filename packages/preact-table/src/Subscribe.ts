@@ -1,4 +1,4 @@
-import { shallow, useSelector } from '@tanstack/preact-store'
+import { useShallowSelector } from './useShallowSelector'
 import type {
   Atom,
   ReadonlyAtom,
@@ -7,6 +7,10 @@ import type {
 } from '@tanstack/preact-store'
 import type { TableFeatures, TableState } from '@tanstack/table-core'
 import type { ComponentChildren } from 'preact'
+
+function identitySelector<T>(state: T): T {
+  return state
+}
 
 export type SubscribeSource<TValue> =
   Atom<TValue> | ReadonlyAtom<TValue> | Store<TValue> | ReadonlyStore<TValue>
@@ -111,13 +115,10 @@ export function Subscribe<
 >(
   props: SubscribeProps<TFeatures, TSelected, TSourceValue>,
 ): ComponentChildren {
-  const selected = useSelector(
-    props.source as never,
-    props.selector as Parameters<typeof useSelector>[1],
-    {
-      compare: shallow,
-    },
-  ) as TSelected
+  const selected = useShallowSelector(
+    props.source as SubscribeSource<TSourceValue>,
+    (props.selector ?? identitySelector) as (state: TSourceValue) => TSelected,
+  )
 
   return typeof props.children === 'function'
     ? (props.children as (state: TSelected) => ComponentChildren)(selected)
