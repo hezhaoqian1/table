@@ -5,24 +5,27 @@
   - `reviewer-agent`（只读黑脸审查官）：`483c3086-dc75-4217-a63b-7b997d956ef2`（2026-12-02 13:12 接替运行 ~18h / transcript `2.08 MB` 的旧会话 `3056ed85`）
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-2964`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-3618`）。
 
-### `reviewer-agent` 轮换交接（`2026-12-02 13:23 +08:00`，新会话 `483c3086` 已激活并首轮 `APPROVE` `d531b4f9`）
-- **换代原因**：旧 `reviewer-agent`（`3056ed85`）虽仍准确抓出 `[BLOCKER-A-1]` / `[BLOCKER-A-2]`，但累计 transcript 达 `2.08 MB`（多次压缩，上下文吃紧），按 `SUBAGENT_POLICY.md` 规范交接轮换为 `483c3086-dc75-4217-a63b-7b997d956ef2`。
-- **当前已批准基线（`HEAD = d531b4f9`）**：
+### `reviewer-agent` 轮换交接（`2026-12-02 15:25 +08:00`，新会话 `483c3086` 已连续两轮首轮 `APPROVE` `d531b4f9` & `d271a0f5`）
+- **换代原因**：旧 `reviewer-agent`（`3056ed85`）累计 transcript 达 `2.08 MB`（上下文吃紧），按 `SUBAGENT_POLICY.md` 规范交接轮换为 `483c3086-dc75-4217-a63b-7b997d956ef2`。
+- **当前已批准基线（`HEAD = d271a0f5`）**：
   - `@tanstack/table-core`（至 `d531b4f9`）：73/73 Vitest **`1,637/1,637` PASS**（含 Test 61），`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B` 余量 `30 B`、`constructTable = 5,990 / 6,000 B` 余量 `10 B`、tree-shaking `222 / 244 / 209 B <= 300 B`）。
-  - `@tanstack/react-table`（`f7562c47`..`afa8a88e`，7 笔提交含 Commit 1–5 + Audit-Fix Commit A `afa8a88e`）：8/8 Vitest **`66/66` PASS**，`tsc`、`eslint ./src --max-warnings=0`（含 `react-compiler/react-compiler: error`）、`tsdown`、`publint --strict --pack npm` 全绿；`FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部顶层 `WeakMap`/`Symbol.for` 带 `/* @__PURE__ */`。
+  - `@tanstack/react-table`（`f7562c47`..`d271a0f5`，8 笔提交含 Commit 1–6 + Audit-Fix Commit A `afa8a88e`）：8/8 Vitest **`67/67` PASS**（含 `flexRender.test.tsx` Test 10），`tsc`、`eslint ./src --max-warnings=0`（含 `react-compiler/react-compiler: error`）、`tsdown`、`publint --strict --pack npm` 全绿；`FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部顶层 `WeakMap`/`Symbol` 带 `/* @__PURE__ */`。
 - **审查硬线**：
   1. 只读复审，不改文件；
   2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
   3. 严守 `table-core` `everything <= 30,000 B` 与 `constructTable <= 6,000 B`（绝不修改 `size-limit` 配置）。
-- **下一阶段工作**：继续 `@tanstack/react-table` 60fps 交互卡顿优化，按实测优先剖析最卡的 **`resize_100c_std`**（Paint `12.2 ms` / p95 `18.6 ms`，掉帧 `6`）与 **`scroll_flex`**（Paint `10.6 ms` / p95 `15.8 ms`，快跳 `18–32 ms`）。
+- **本赛道新踩坑**：
+  - 绝不要在共享实体原型（`_rowPrototype`/`_cellPrototype`/`_headerPrototype`）上挂 `Object.defineProperty` getter->data 转换陷阱，否则会把原型退化为 V8 慢字典模式，导致 10 万行表挂载退化 `+5~11 ms`；用 `reactivity` 无枚举一次性捕获钩子可保持纯 V8 快原型。
+  - `run-react60fps-chrome-ab.mjs` 奇数轮（3 轮 `AB/BA/AB`）在 `scroll_flex` 10 万行堆切页时存在 `A` 先跑两次的顺序偏置；A/B 验证须用偶数平衡轮（4 轮 `AB/BA/AB/BA`）。
 
-## 一、已完成并提交的工作（最新 `HEAD = d531b4f9`）
+## 一、已完成并提交的工作（最新 `HEAD = d271a0f5`）
 
 - **`@tanstack/table-core`**（至 `d531b4f9`）：全仓 **73/73 Vitest `1,637/1,637` PASS**，`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,970 B / 30,000 B`**，`constructTable` = **`5,990 B / 6,000 B`**，tree-shaking `222 / 244 / 209 B <= 300 B`）。
   - 24. `d531b4f9`（Audit-Fix Commit B）：`fix(table-core): invalidate grouped sort on columnDef.meta and guard linearPlan partial cache`（修复独立审计 `[HIGH] 1.1` 与 `[MEDIUM] 1.3`，清理 `ResolvedSortEntry[1]` 死槽省 `-38 B`，新增 Test 61，新 `reviewer-agent` `483c3086` 首轮 `APPROVE`）。
-- **`@tanstack/react-table` 60fps 交互卡顿赛道（`f7562c47`..`afa8a88e`，7 笔单主题提交全绿 + 红队 6 轮 `APPROVE`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**8/8 Vitest `66/66` PASS**、`tsdown --no-publint` + `publint --strict --pack npm` PASS、真 Chromium A/B 全线正收益且 `parity = OK`：
+- **`@tanstack/react-table` 60fps 交互卡顿赛道（`f7562c47`..`d271a0f5`，8 笔单主题提交全绿 + 红队 7 轮 `APPROVE`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**8/8 Vitest `67/67` PASS**、`tsdown --no-publint` + `publint --strict --pack npm` PASS、真 Chromium A/B 全线正收益且 `parity = OK`：
+  - 25. `d271a0f5`（Commit 6）：`perf(react-table): bind per-table FlexRender with fast-prototype plain-accessor path`（仅改 `packages/react-table` 6 文件，零触碰 `table-core`；按表 `table.FlexRender` + `reactivity` 无枚举快原型捕获钩子 + plain-accessor 直读快路径 + `flexRender.test.tsx` Test 10；平衡 4 轮真 Chrome A/B：`resize_100c_std` Commit `3.85 → 3.30 ms (1.17×)` / Paint `13.0 → 12.3 ms (1.06×)` / p95 `19.05 → 17.2 ms (1.11×)` / Mount `157.25 → 132.95 ms (-24.3 ms)` / 掉帧 `11 → 8`、`scroll_flex` Commit `4.90 → 4.35 ms (1.13×)` / p95 `16.65 → 16.0 ms` / 掉帧 `3.5 → 2`、`composable_scroll` Paint `8.0 → 7.55 ms (1.06×)` / p95 `11.0 → 10.15 ms (1.08×)`，4/4 `parity = OK`，`reviewer-agent` `483c3086` 首轮 `APPROVE`）。
   - 23. `afa8a88e`（Audit-Fix Commit A）：`fix(react-table): restore flexRender element semantics, remove table-core import, and fix getContext tracking`（修复独立审计全部 6 项 `react-table` 发现；`FlexRender.js 9.09 → 5.53 kB` 零 `table-core` 运行时依赖；3 轮 Chrome A/B `resize_100c_std` Commit `4.4 → 3.2 ms (1.38×)` / Paint `13.6 → 12.2 ms (1.11×)` / 掉帧 `13 → 6`、`scroll_flex` p95 `16.9 → 15.8 ms` / 掉帧 `5 → 1`）。
   17. `f7562c47`：`test(lab): add 60fps real-Chromium react-table benchmark (?mode=react60fps)`（`React60fpsBench.tsx`、`App.tsx`、`vite.config.mjs` `REACT_TABLE_ENTRY`）。
   18. `69f73965`：`perf(react-table): optimize FlexRender component checks and stock default renderer fast path`（`FlexRender.tsx` + `tests/flexRender.test.tsx` 7 tests；`resize_100c_std` Commit `1.70×` / Paint `1.20×`）。

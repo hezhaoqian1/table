@@ -1,4 +1,27 @@
-# Milestone Brief — 独立只读审计闭环 + 抽查 Fail-Before/Pass-After 实证：Audit-Fix Commit A (`afa8a88e`) & B (`d531b4f9`) 全绿落盘，`table-core` 体积反降至 `29,970 / 30,000 B`（`2026-12-02 13:23 +08:00`）
+# Milestone Brief — Commit 6 (`d271a0f5`): 按表 `table.FlexRender` + V8 快原型 plain-accessor 直读快路径落盘（`resize_100c_std` Commit `1.17×` / Mount `-24.3 ms`，三场景零回退）（`2026-12-02 15:25 +08:00`）
+
+> **Commit 6（`d271a0f5`）单主题落盘，仅改 `packages/react-table` 6 个文件，零触碰 `@tanstack/table-core`（`git diff d531b4f9 -- packages/table-core` 为空，`table-core` 仍严守 `29,970 / 30,000 B` & `constructTable = 5,990 / 6,000 B`），`reviewer-agent`（`483c3086`）首轮 `APPROVE`**：
+> - **为何切入这块（CDP V8 CPU Profile 实测驱动）**：
+>   - 先对 `resize_100c_std`/`resize_100c_sub`/`scroll_flex`/`composable_scroll` 跑未压缩真 Chrome CDP 采样，发现最卡交互 `resize_100c_std` 的 `FlexRender` 占 **14.6% JS（`23.21 ms`）**，`scroll_flex` 占 **7.7%（`22.08 ms`）**，`composable_scroll` 的 `CellFlexRender` 占 **6.5%（`13.44 ms`）**；另先试测 `useShallowSelector` 推式监听微调（`c6_sub`）因 3 轮真 Chrome A/B 反退 `0.95–0.97×` 已当场回滚。
+>   - 首版在 `_rowPrototype`/`_cellPrototype` 上用 `Object.defineProperty` getter->data 转换虽把 `FlexRender` 自身砍半，但使原型退化进 V8 慢字典模式导致挂载慢 `+5~11 ms`；改为 **`reactivity` 一次性无枚举捕获钩子**（在核心特性 0..5 后、自定义特性 >= 7 前直接读取原型数据属性，零 `Object.defineProperty` 修改原型）后，挂载反提速 **`-24.3 ms`** 且 `FlexRender` 在三场景自身耗时降为 **`2.07× / 2.13× / 1.77×`**。
+> - **核心改动（`d271a0f5`）**：
+>   - [stockDefaultsProbe.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/stockDefaultsProbe.ts)（`3.47 → 1.80 kB`）：以按表 `TableStockTracker` + 私有 `UNSET_STOCK_METHOD` Symbol 哨兵替换原型 getter 拦截器。
+>   - [useTable.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/useTable.ts)：`probeStockDefaults()` 进程级一次探测默认 `cell`/`header` 与 `constructColumn` plain-accessor 规范源码；`attachStockCaptureHooks` 捕获 `table.getColumn`、`cell.{getContext,renderValue,getValue}`、`header.getContext`、`row.getValue` 并在首次触发或异常时自动清理；绑定按表 `tableInstance.FlexRender = createTableFlexRender(...)` 免每格 WeakMap 查找。
+>   - [FlexRender.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/src/FlexRender.tsx) / [flex-render.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/flex-render.ts) / [index.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/index.ts)：全部 5 个方法引用严格一致且列为规范 plain `accessorKey`（按 `(columns, defaultColumn)` 缓存，非规范伪造列不入缓存）且行无自有 `_valuesCache[col.id]` 时，直接读取 `row.original?.[plainKey]`（字符串零包装直返，空值走 `?? table.options.renderFallbackValue`）；`dist/FlexRender.js` 保持**零 `@tanstack/table-core` 运行时依赖**，显式命名再导出确保 `createTableFlexRender` **零 `.d.ts` 泄漏**。
+>   - [flexRender.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/flexRender.test.tsx)：新增 Test 10 覆盖 falsy `0`、`renderFallbackValue`、嵌套点路径、`accessorFn`、`_valuesCache` 覆写、动态列切换、跨表单元格、分组聚合行、以及 `cell.renderValue`/`cell.getValue`/`row.getValue`/`table.getColumn` 自定义覆写与 `vi.spyOn`。
+> - **门禁全绿**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**8/8 Vitest `67/67` PASS**、`tsdown --no-publint` + `publint --strict --pack npm` PASS。
+
+### Commit 6 平衡 4 轮（`AB/BA/AB/BA`）真 Chromium A/B（`auditfix_a` vs `c6_flex_v3`，**4/4 `parity = OK`**）
+
+| 场景（4 轮平衡中位数） | React Commit p50 / p95（提速） | Paint p50 / p95（提速） | Mount Paint / 掉帧（`>16.7ms`） | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_std`**（100 列全表实时拖拽） | **`3.85 → 3.30 ms` (`1.17×`)** / `5.40 → 4.90 ms` (`1.10×`) | **`13.0 → 12.3 ms` (`1.06×`)** / **`19.05 → 17.2 ms` (`1.11×`)** | Mount **`157.25 → 132.95 ms` (`-24.3 ms`)**；掉帧 **`11 → 8`**（P-core R3 `8→0`、R4 `2→0`） | `OK` |
+| **`scroll_flex`**（100k×35 列虚拟滚动） | **`4.90 → 4.35 ms` (`1.13×`)** / `6.35 → 5.95 ms` | `11.35 → 11.2 ms` (`1.01×`) / **`16.65 → 16.0 ms` (`1.04×`，压进 60fps!)** | 掉帧 **`3.5 → 2`（`-43%`）** | `OK` |
+| **`composable_scroll`**（100k×25 列 `useAppTable`） | `3.20 → 3.15 ms` (`1.02×`) / `4.35 → 4.30 ms` | **`8.0 → 7.55 ms` (`1.06×`)** / **`11.0 → 10.15 ms` (`1.08×`)** | 掉帧 `0 → 0` | `OK` |
+
+---
+
+## Previous Milestone — 独立只读审计闭环 + 抽查 Fail-Before/Pass-After 实证：Audit-Fix Commit A (`afa8a88e`) & B (`d531b4f9`) 全绿落盘，`table-core` 体积反降至 `29,970 / 30,000 B`（`2026-12-02 13:23 +08:00`）
 
 > **独立只读审计（`6dac120e`，全分支 `6d48b56f..HEAD` 84 文件）+ 最大提交 Fail-Before/Pass-After 抽查 + 审查官平稳换代（`3056ed85 -> 483c3086`）全部收官，2 笔单主题修复提交（`afa8a88e` & `d531b4f9`）均通过红队首轮/复审 `APPROVE`**：
 > - **抽查实证（改前挂、改后过）**：
