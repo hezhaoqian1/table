@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { shallow } from '@tanstack/react-store'
+import { isSingleArgSource } from './reactivity'
 
 export type SelectorSource<TValue> = {
   get: () => TValue
@@ -95,20 +96,20 @@ function createSubscribeFn<TSourceValue, TSelected>(
     let active = true
     state.onStoreChange = onStoreChange
 
-    const sub = subscribedSource.subscribe((...args: Array<unknown>) => {
+    const handlePush = (nextSnap: TSourceValue) => {
       if (!active) {
         return
       }
 
-      const nextSnap =
-        args.length > 0 ? (args[0] as TSourceValue) : subscribedSource.get()
-
+      const activeSelector = state.committedSelector
       if (
         !state.hasCommitted ||
         state.committedSource !== subscribedSource ||
-        !state.committedSelector
+        activeSelector === undefined
       ) {
-        clearPushed(state)
+        if (state.hasPushed) {
+          clearPushed(state)
+        }
         onStoreChange()
         return
       }
@@ -117,7 +118,6 @@ function createSubscribeFn<TSourceValue, TSelected>(
         return
       }
 
-      const activeSelector = state.committedSelector
       if (
         state.hasPushed &&
         state.pushedSource === subscribedSource &&
@@ -133,7 +133,9 @@ function createSubscribeFn<TSourceValue, TSelected>(
       } catch {
         // Defer throws (e.g. zombie child before parent unmounts) to React's
         // top-down render instead of throwing synchronously during store flush.
-        clearPushed(state)
+        if (state.hasPushed) {
+          clearPushed(state)
+        }
         onStoreChange()
         return
       }
@@ -146,7 +148,9 @@ function createSubscribeFn<TSourceValue, TSelected>(
         // Selected slice unchanged: advance committedSnapshot and skip waking
         // React's checkIfSnapshotChanged entirely.
         state.committedSnapshot = nextSnap
-        clearPushed(state)
+        if (state.hasPushed) {
+          clearPushed(state)
+        }
         return
       }
 
@@ -156,7 +160,22 @@ function createSubscribeFn<TSourceValue, TSelected>(
       state.pushedSnapshot = nextSnap
       state.pushedSelection = nextSelected
       onStoreChange()
-    })
+    }
+
+    const sub = subscribedSource.subscribe(
+      isSingleArgSource(subscribedSource)
+        ? handlePush
+        : (...args: Array<unknown>) => {
+            if (!active) {
+              return
+            }
+            handlePush(
+              args.length > 0
+                ? (args[0] as TSourceValue)
+                : subscribedSource.get(),
+            )
+          },
+    )
 
     return () => {
       active = false

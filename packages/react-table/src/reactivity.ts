@@ -9,6 +9,9 @@ export type ReactTableReactivityBindings = RenderPhaseReactivityBindings
 type ListenerEntry<T> = {
   next: (value: T) => void
   gen: number
+  prev: ListenerEntry<T> | undefined
+  nextEntry: ListenerEntry<T> | undefined
+  unsubscribed: boolean
 }
 
 const NOOP_SUBSCRIPTION = {
@@ -19,6 +22,17 @@ const controlledModeSetters = /* @__PURE__ */ new WeakMap<
   object,
   (active: boolean) => void
 >()
+
+const singleArgSources = /* @__PURE__ */ new WeakSet<object>()
+
+/**
+ * Internal check used by `useShallowSelector` to identify `reactReactivity`
+ * readonly atoms whose `subscribe` callback is always invoked with the current
+ * snapshot as argument 0, allowing a zero-rest-array 1-arg listener.
+ */
+export function isSingleArgSource(source: object): boolean {
+  return singleArgSources.has(source)
+}
 
 /**
  * Internal hook used by `useTable` to toggle O(1) cached readonly-atom reads
@@ -95,31 +109,59 @@ export function reactReactivity(): ReactTableReactivityBindings {
         { compare },
       )
 
-      const listeners = new Set<ListenerEntry<T>>()
+      let head: ListenerEntry<T> | undefined
+      let tail: ListenerEntry<T> | undefined
+      let cursor: ListenerEntry<T> | undefined
+      let listenerCount = 0
+      let dirtySub: { unsubscribe: () => void } | undefined
       let upstreamSub: { unsubscribe: () => void } | undefined
       let notifyGen = 0
+      const reentrant: { seq: number; value: T | undefined } = {
+        seq: 0,
+        value: undefined,
+      }
+
+      const onUpstreamDirty = (nextValue: T) => {
+        reentrant.seq++
+        reentrant.value = nextValue
+      }
 
       const dispatch = (initialValue: T) => {
+        const activeUpstream = upstreamSub
         let value = initialValue
         let skipEntry: ListenerEntry<T> | undefined
         let updated = true
-        while (updated) {
-          updated = false
-          const gen = ++notifyGen
-          for (const entry of listeners) {
-            if (entry.gen < gen && entry !== skipEntry) {
-              entry.next(value)
-              if (listeners.size === 0) {
-                return
+        let seenSeq = reentrant.seq
+        try {
+          while (updated) {
+            updated = false
+            const gen = ++notifyGen
+            let entry = head
+            while (entry !== undefined) {
+              cursor = entry.nextEntry
+              if (entry.gen < gen && entry !== skipEntry) {
+                entry.next(value)
+                if (upstreamSub !== activeUpstream) {
+                  return
+                }
+                if (reentrant.seq !== seenSeq) {
+                  seenSeq = reentrant.seq
+                  const nextValue = reentrant.value as T
+                  if (!Object.is(value, nextValue)) {
+                    value = nextValue
+                    skipEntry = entry
+                    updated = true
+                    break
+                  }
+                }
               }
-              const latest = reactiveAtom.get()
-              if (!Object.is(value, latest)) {
-                value = latest
-                skipEntry = entry
-                updated = true
-                break
-              }
+              entry = cursor
             }
+          }
+        } finally {
+          if (upstreamSub === activeUpstream) {
+            cursor = undefined
+            reentrant.value = undefined
           }
         }
       }
@@ -145,37 +187,68 @@ export function reactReactivity(): ReactTableReactivityBindings {
           return NOOP_SUBSCRIPTION
         }
 
+        if (listenerCount === 0) {
+          dirtySub = reactiveAtom.subscribe(onUpstreamDirty)
+          upstreamSub = reactiveAtom.subscribe(dispatch)
+        }
+
         const entry: ListenerEntry<T> = {
           next,
           gen: notifyGen,
+          prev: tail,
+          nextEntry: undefined,
+          unsubscribed: false,
         }
-
-        if (listeners.size === 0) {
-          upstreamSub = reactiveAtom.subscribe(dispatch)
+        if (tail !== undefined) {
+          tail.nextEntry = entry
+        } else {
+          head = entry
         }
-        listeners.add(entry)
+        tail = entry
+        listenerCount++
 
-        let unsubscribed = false
         return {
           unsubscribe: () => {
-            if (unsubscribed) {
+            if (entry.unsubscribed) {
               return
             }
-            unsubscribed = true
-            listeners.delete(entry)
-            if (listeners.size === 0 && upstreamSub) {
+            entry.unsubscribed = true
+            if (cursor === entry) {
+              cursor = entry.nextEntry
+            }
+            if (entry.prev !== undefined) {
+              entry.prev.nextEntry = entry.nextEntry
+            } else {
+              head = entry.nextEntry
+            }
+            if (entry.nextEntry !== undefined) {
+              entry.nextEntry.prev = entry.prev
+            } else {
+              tail = entry.prev
+            }
+            entry.prev = undefined
+            entry.nextEntry = undefined
+            listenerCount--
+            if (listenerCount === 0) {
+              cursor = undefined
+              reentrant.value = undefined
               const sub = upstreamSub
+              const dSub = dirtySub
               upstreamSub = undefined
-              sub.unsubscribe()
+              dirtySub = undefined
+              sub?.unsubscribe()
+              dSub?.unsubscribe()
             }
           },
         }
       }
 
-      return {
+      const readonlyAtom = {
         get: () => (controlledActive ? getSnapshot() : reactiveAtom.get()),
         subscribe,
       }
+      singleArgSources.add(readonlyAtom)
+      return readonlyAtom
     },
     createWritableAtom: <T>(value: T, atomOptions?: TableAtomOptions<T>) => {
       return createAtom(value, {

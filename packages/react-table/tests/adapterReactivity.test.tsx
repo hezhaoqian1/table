@@ -723,4 +723,91 @@ describe('React adapter reactivity and lifecycle', () => {
     expect(selfReadonly.get()).toBe(2)
     sSelf.unsubscribe()
   })
+
+  test('handles linked-list cursor unlinks, teardown-reattach re-entrancy, revert writes, external atom re-entrancy, and listener throws cleanly', () => {
+    const reactivity = reactReactivity()
+    const extAtom = createAtom(0)
+    const ro = reactivity.createReadonlyAtom(() => extAtom.get() * 10)
+
+    // 1. Reverse-order mid-dispatch unsubscribe of next+1 (C) then next (B) + self (A), while D still runs
+    const log1: Array<string> = []
+    let subA!: { unsubscribe: () => void }
+    let subB!: { unsubscribe: () => void }
+    let subC!: { unsubscribe: () => void }
+    let subD!: { unsubscribe: () => void }
+    subA = ro.subscribe((v) => {
+      log1.push(`A:${v}`)
+      subC.unsubscribe()
+      subB.unsubscribe()
+      subA.unsubscribe()
+    })
+    subB = ro.subscribe((v) => log1.push(`B:${v}`))
+    subC = ro.subscribe((v) => log1.push(`C:${v}`))
+    subD = ro.subscribe((v) => log1.push(`D:${v}`))
+
+    extAtom.set(1)
+    expect(log1).toEqual(['A:10', 'D:10'])
+    subD.unsubscribe()
+
+    // 2. Full teardown + synchronous re-subscribe + re-entrant write inside same listener
+    const log2: Array<string> = []
+    let sOld!: { unsubscribe: () => void }
+    let sNew: { unsubscribe: () => void } | undefined
+    sOld = ro.subscribe((v) => {
+      log2.push(`old:${v}`)
+      sOld.unsubscribe()
+      sNew = ro.subscribe((nv) => log2.push(`new:${nv}`))
+      extAtom.set(2)
+    })
+
+    extAtom.set(10)
+    expect(log2).toEqual(['old:100', 'new:20'])
+    sNew!.unsubscribe()
+
+    // 3. Re-entrant write + revert back to same value inside listener does not double-emit
+    const log3: Array<string> = []
+    const s3a = ro.subscribe((v) => {
+      log3.push(`3a:${v}`)
+      if (v === 30) {
+        extAtom.set(99)
+        extAtom.set(3)
+      }
+    })
+    const s3b = ro.subscribe((v) => log3.push(`3b:${v}`))
+    extAtom.set(3)
+    expect(log3).toEqual(['3a:30', '3b:30'])
+    s3a.unsubscribe()
+    s3b.unsubscribe()
+
+    // 4. External atom re-entrant write is observed by dirty watcher synchronously
+    const log4: Array<string> = []
+    const s4a = ro.subscribe((v) => {
+      log4.push(`4a:${v}`)
+      if (v === 40) {
+        extAtom.set(5)
+      }
+    })
+    const s4b = ro.subscribe((v) => log4.push(`4b:${v}`))
+    extAtom.set(4)
+    expect(log4).toEqual(['4a:40', '4b:50'])
+    s4a.unsubscribe()
+    s4b.unsubscribe()
+
+    // 5. Listener throw cleans up dispatch cursor/dirty state so subsequent emissions succeed
+    const log5: Array<string> = []
+    let shouldThrow = true
+    const s5a = ro.subscribe((v) => {
+      if (shouldThrow) {
+        shouldThrow = false
+        throw new Error('boom')
+      }
+      log5.push(`5a:${v}`)
+    })
+    const s5b = ro.subscribe((v) => log5.push(`5b:${v}`))
+    expect(() => extAtom.set(6)).toThrow('boom')
+    extAtom.set(7)
+    expect(log5).toEqual(['5a:70', '5b:70'])
+    s5a.unsubscribe()
+    s5b.unsubscribe()
+  })
 })
