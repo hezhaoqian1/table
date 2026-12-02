@@ -1,4 +1,22 @@
-# Milestone Brief — Commit 10 (`82fe6aad`): `FlexRender` 无原型 `plainById` 字典 + `createTableHook` 按表直调渲染落盘（`scroll_flex` 跳滚 p95 `1.32×` 7/8 胜、`composable_scroll` Paint `1.11×`、`resize_100c_sub` Commit `1.20×`）（`2026-12-02 17:56 +08:00`）
+# Milestone Brief — Commit 11 (`7b628502`): `createTableHook` 在表专属 `_cellPrototype` 原型共享 `cellExtras` 落盘（`composable_scroll` Paint p50 `1.06×` / p95 `1.10×` / Commit `1.08×`）（`2026-12-02 18:31 +08:00`）
+
+> **Commit 11（`7b628502`）单主题落盘，仅改 `packages/react-table` 2 个文件（`createTableHook.tsx`、`tests/createTableHook.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）二审 `APPROVE`（首审精准拦截自定义 `initCellInstanceData` own 属性遮蔽边界并补齐守卫与回归测试）**：
+> - **为何切入这块（`HEAD @ 82fe6aad` 新鲜 CDP V8 CPU Profile 实测驱动）**：
+>   - Commit 10 后，`composable_scroll` 头号 `@tanstack/react-table` 热点收敛为 `AppCellImpl`（`19.07 ms` incl / **`7.96 ms` self**）：每个新滚入视口的 `cell` 都调用 `Object.assign(cell, cellExtras)`，对 10 万行滚屏中的数万个单元格逐格拷贝属性并触发 V8 out-of-object 属性数组扩容。
+> - **核心改动（`7b628502`）**：
+>   - [createTableHook.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/src/createTableHook.tsx)：在 `createBoundFlexRenderExtras` 内引入 `attachCellExtras(cell)`，当 `hasUniqueCellFlexRender` 为真、`typeof ownTableFlexRender === 'function'`、`cellExtras` 无 symbol 键、`cell.table.FlexRender === ownTableFlexRender`、`proto === cellTable._cellPrototype` 可扩展、`cellTable._cellInstanceInitFns.length === 0` 且所有 `cellExtraKeys` 均与原型链（`key in proto`）及核心自有字段（`column`/`id`/`row`/`_context`）不冲突时，一次性 `Object.assign(proto, cellExtras)` 共享到本表 `_cellPrototype`（V8 保持 `%HasFastProperties === true`），整表其余所有单元格首次即命中 `cell.FlexRender === CellFlexRender` 快路径零 `Object.assign`；跨表 `cell` 复用、原型冲突或存在 `initCellInstanceData` 均安全回退逐格 `Object.assign(cell, cellExtras)`；`AppHeader`/`AppFooter` 因共用 `_headerPrototype` 保持原样。
+>   - [createTableHook.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/createTableHook.test.tsx)：补齐原型共享断言、跨表 `tableB → tableA → tableA` ping-pong 遮蔽恢复、原型方法键冲突保护、以及自定义 `TableFeature.initCellInstanceData` 同名 own 属性防遮蔽回归用例。
+> - **门禁全绿（严格串行、单 worker）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0、`tsdown --no-publint` + `publint --strict --pack npm` PASS、单 worker 定向 Vitest `tests/createTableHook.test.tsx` **9/9 PASS**。
+
+### Commit 11 6 轮平衡交替（`AB/BA`×3）真 Chromium A/B（`c10flex` vs `c11proto`，**100% `parity = OK`**）
+
+| 场景 | Paint p50 / p95 / p99（提速） | Mean Paint | Commit p50 / p95（提速） | Mount Paint | DOM Parity |
+|---|---:|---:|---:|---:|---|
+| **`composable_scroll`**（6 轮） | **`7.00 → 6.60 ms` (`1.06×`)** / **`10.35 → 9.45 ms` (`1.10×`)** / **`11.10 → 10.70 ms` (`1.04×`)** | **`7.50 → 7.03 ms` (`1.07×`)** | **`2.80 → 2.60 ms` (`1.08×`)** / **`3.90 → 3.80 ms` (`1.03×`)** | **`286.05 → 282.75 ms` (`-3.30 ms`)** | `OK` |
+
+---
+
+## Previous Milestone — Commit 10 (`82fe6aad`): `FlexRender` 无原型 `plainById` 字典 + `createTableHook` 按表直调渲染落盘（`scroll_flex` 跳滚 p95 `1.32×` 7/8 胜、`composable_scroll` Paint `1.11×`、`resize_100c_sub` Commit `1.20×`）（`2026-12-02 17:56 +08:00`）
 
 > **Commit 10（`82fe6aad`）单主题落盘，仅改 `packages/react-table` 5 个文件（`stockDefaultsProbe.ts`、`FlexRender.tsx`、`createTableHook.tsx`、`tests/flexRender.test.tsx`、`tests/createTableHook.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）连续第 6 轮首轮 `APPROVE`**：
 > - **为何切入这块（`HEAD` 新鲜 CDP V8 CPU Profile 实测驱动）**：
