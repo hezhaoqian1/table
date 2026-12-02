@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 import {
   constructColumn,
   constructTable,
@@ -11,14 +11,16 @@ import {
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
 import { shallow, useSelector } from '@tanstack/preact-store'
-import { preactReactivity } from './reactivity'
+import {
+  preactReactivity,
+  setPreactReactivityControlledMode,
+} from './reactivity'
 import { createTableFlexRender } from './FlexRender'
 import {
   bindTableStockTracker,
   createTableStockTracker,
   registerStockDefaultsProbe,
 } from './stockDefaultsProbe'
-import { Subscribe } from './Subscribe'
 import type {
   StockDefaultsProbeResult,
   TableStockTracker,
@@ -37,6 +39,26 @@ import type { SubscribePropsWithStore, SubscribeSource } from './Subscribe'
 
 const useIsomorphicLayoutEffect =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+const hasOwn = Object.prototype.hasOwnProperty
+
+type TableRuntimeState = {
+  lastSyncedOptions: Record<string, unknown> | undefined
+  lastSyncedStateSnapshot: Record<string, unknown> | undefined
+  lastMergedCoreOptions: unknown
+  lastCommittedControlled: Record<string, unknown> | null
+  lastReturnedTable: unknown
+  lastReturnedOptions: Record<string, unknown> | undefined
+  lastReturnedStateSnapshot: Record<string, unknown> | undefined
+  lastReturnedCoreOptions: unknown
+  lastReturnedSelectedState: unknown
+  lastReturnedStoreSnapshot: unknown
+}
+
+const tableRuntimeStates = /* @__PURE__ */ new WeakMap<
+  object,
+  TableRuntimeState
+>()
 
 function probeStockDefaults(): StockDefaultsProbeResult {
   const probeTable = {
@@ -178,6 +200,302 @@ function attachStockCaptureHooks(
   }
 }
 
+function shallowCopyState(
+  state: unknown,
+): Record<string, unknown> | undefined {
+  if (!state || typeof state !== 'object') {
+    return undefined
+  }
+  return { ...(state as Record<string, unknown>) }
+}
+
+function hasSameOwnKeys(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  let countA = 0
+  for (const key in a) {
+    if (!hasOwn.call(a, key)) continue
+    countA++
+    if (!hasOwn.call(b, key)) return false
+  }
+  let countB = 0
+  for (const key in b) {
+    if (!hasOwn.call(b, key)) continue
+    countB++
+  }
+  return countA === countB
+}
+
+function areOptionsShallowEqual(
+  prev: Record<string, unknown>,
+  prevStateSnapshot: Record<string, unknown> | undefined,
+  next: Record<string, unknown>,
+  ignoreSetupKeys: boolean,
+): boolean {
+  let prevCount = 0
+  for (const key in prev) {
+    if (!hasOwn.call(prev, key)) continue
+    if (
+      ignoreSetupKeys &&
+      (key === 'features' || key === 'atoms' || key === 'initialState')
+    ) {
+      continue
+    }
+    prevCount++
+    if (!hasOwn.call(next, key)) return false
+    if (key === 'state') {
+      if (!shallow(prevStateSnapshot, next.state)) return false
+    } else if (!Object.is(prev[key], next[key])) {
+      return false
+    }
+  }
+  let nextCount = 0
+  for (const key in next) {
+    if (!hasOwn.call(next, key)) continue
+    if (
+      ignoreSetupKeys &&
+      (key === 'features' || key === 'atoms' || key === 'initialState')
+    ) {
+      continue
+    }
+    nextCount++
+  }
+  return prevCount === nextCount
+}
+
+function initTableRuntime<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  coreTable: Table<TFeatures, TData>,
+  initialOptions: TableOptions<TFeatures, TData>,
+): void {
+  const initialControlled = coreTable.options.state as
+    | Record<string, unknown>
+    | undefined
+  const initialStateSnapshot = shallowCopyState(initialControlled)
+  tableRuntimeStates.set(coreTable, {
+    lastSyncedOptions: { ...initialOptions },
+    lastSyncedStateSnapshot: shallowCopyState(initialOptions.state),
+    lastMergedCoreOptions: coreTable.options,
+    lastCommittedControlled: initialStateSnapshot ?? null,
+    lastReturnedTable: undefined,
+    lastReturnedOptions: undefined,
+    lastReturnedStateSnapshot: undefined,
+    lastReturnedCoreOptions: undefined,
+    lastReturnedSelectedState: undefined,
+    lastReturnedStoreSnapshot: undefined,
+  })
+  const reactivity = (coreTable as { _reactivity?: object })._reactivity
+  if (reactivity) {
+    setPreactReactivityControlledMode(reactivity, initialControlled != null)
+  }
+}
+
+function syncOptionsInRender<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  coreTable: Table<TFeatures, TData>,
+  tableOptions: TableOptions<TFeatures, TData>,
+): Partial<TableState<TFeatures>> | undefined {
+  const prevOptionsState = coreTable.options.state
+  const runtime = tableRuntimeStates.get(coreTable)
+  const optsRecord = tableOptions as unknown as Record<string, unknown>
+
+  const canSkipMerge =
+    runtime !== undefined &&
+    runtime.lastSyncedOptions !== undefined &&
+    coreTable.options === runtime.lastMergedCoreOptions &&
+    !coreTable.options.mergeOptions &&
+    !tableOptions.mergeOptions &&
+    areOptionsShallowEqual(
+      runtime.lastSyncedOptions,
+      runtime.lastSyncedStateSnapshot,
+      optsRecord,
+      true,
+    )
+
+  if (!canSkipMerge) {
+    // Keep options current during render without publishing them to reactive
+    // subscribers. Readonly atoms expose the staged snapshot through live get().
+    table_setOptions(
+      coreTable,
+      (prev) => ({
+        ...prev,
+        ...tableOptions,
+      }),
+      { syncExternalState: false },
+    )
+    if (runtime) {
+      runtime.lastSyncedOptions = { ...optsRecord }
+      runtime.lastSyncedStateSnapshot = shallowCopyState(tableOptions.state)
+      runtime.lastMergedCoreOptions = coreTable.options
+    }
+  }
+
+  const nextControlled = coreTable.options.state
+  const reactivity = (coreTable as { _reactivity?: object })._reactivity
+  if (reactivity) {
+    const needsLiveMode =
+      nextControlled != null ||
+      prevOptionsState != null ||
+      (runtime !== undefined && runtime.lastCommittedControlled !== null)
+    if (needsLiveMode) {
+      setPreactReactivityControlledMode(reactivity, true)
+    }
+  }
+
+  return prevOptionsState
+}
+
+function needsControlledPublish<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  coreTable: Table<TFeatures, TData>,
+  prevCommitted: Record<string, unknown> | null,
+  prevStaged: Partial<TableState<TFeatures>> | undefined,
+  nextControlled: Partial<TableState<TFeatures>> | undefined,
+): boolean {
+  const nextObj = nextControlled as Record<string, unknown> | undefined
+  const stagedObj = prevStaged as Record<string, unknown> | undefined
+
+  if (prevCommitted === null && nextObj == null && stagedObj == null) {
+    return false
+  }
+  if (prevCommitted === null || nextObj == null || stagedObj == null) {
+    return true
+  }
+  if (
+    !hasSameOwnKeys(prevCommitted, nextObj) ||
+    !hasSameOwnKeys(stagedObj, nextObj)
+  ) {
+    return true
+  }
+
+  const initialState = coreTable.initialState as Record<string, unknown>
+  const baseAtoms = coreTable.baseAtoms as Record<
+    string,
+    { get: () => unknown } | undefined
+  >
+  const untrack = (
+    coreTable as unknown as {
+      _reactivity: { untrack: <T>(fn: () => T) => T }
+    }
+  )._reactivity.untrack
+
+  for (const key in nextObj) {
+    if (!hasOwn.call(nextObj, key)) continue
+    const rawNext = nextObj[key]
+    const effNext = rawNext === undefined ? initialState[key] : rawNext
+    const rawPrev = prevCommitted[key]
+    const effPrev = rawPrev === undefined ? initialState[key] : rawPrev
+    const rawStaged = stagedObj[key]
+    const effStaged = rawStaged === undefined ? initialState[key] : rawStaged
+
+    if (!Object.is(effPrev, effNext) || !Object.is(effStaged, effNext)) {
+      return true
+    }
+
+    const baseAtom = baseAtoms[key]
+    if (baseAtom) {
+      const currentBase = untrack(() => baseAtom.get())
+      if (!shallow(currentBase, effNext)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+function commitExternalState<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  coreTable: Table<TFeatures, TData>,
+  prevOptionsState: Partial<TableState<TFeatures>> | undefined,
+  controlledState: Partial<TableState<TFeatures>> | undefined,
+): void {
+  const runtime = tableRuntimeStates.get(coreTable)
+  const prevCommitted = runtime ? runtime.lastCommittedControlled : null
+  const shouldPublish =
+    !runtime ||
+    needsControlledPublish(
+      coreTable,
+      prevCommitted,
+      prevOptionsState,
+      controlledState,
+    )
+
+  if (shouldPublish) {
+    table_publishExternalState(coreTable, controlledState ?? null, shallow)
+    if (runtime) {
+      runtime.lastCommittedControlled =
+        shallowCopyState(controlledState) ?? null
+    }
+  }
+
+  const reactivity = (coreTable as { _reactivity?: object })._reactivity
+  if (reactivity) {
+    setPreactReactivityControlledMode(
+      reactivity,
+      controlledState != null || coreTable.options.state != null,
+    )
+  }
+}
+
+function resolveReturnedTable<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TSelected,
+>(
+  table: PreactTable<TFeatures, TData, TSelected>,
+  coreTable: Table<TFeatures, TData>,
+  tableOptions: TableOptions<TFeatures, TData>,
+  state: TSelected,
+  renderSnapshot: TableState<TFeatures>,
+): PreactTable<TFeatures, TData, TSelected> {
+  const runtime = tableRuntimeStates.get(coreTable)
+  const optsRecord = tableOptions as unknown as Record<string, unknown>
+
+  if (
+    runtime !== undefined &&
+    runtime.lastReturnedTable !== undefined &&
+    runtime.lastReturnedOptions !== undefined &&
+    runtime.lastReturnedCoreOptions === coreTable.options &&
+    Object.is(runtime.lastReturnedSelectedState, state) &&
+    Object.is(runtime.lastReturnedStoreSnapshot, renderSnapshot) &&
+    areOptionsShallowEqual(
+      runtime.lastReturnedOptions,
+      runtime.lastReturnedStateSnapshot,
+      optsRecord,
+      true,
+    )
+  ) {
+    return runtime.lastReturnedTable as PreactTable<TFeatures, TData, TSelected>
+  }
+
+  const nextTable: PreactTable<TFeatures, TData, TSelected> = {
+    ...table,
+    options: tableOptions,
+    state,
+  }
+
+  if (runtime) {
+    runtime.lastReturnedTable = nextTable
+    runtime.lastReturnedOptions = { ...optsRecord }
+    runtime.lastReturnedStateSnapshot = shallowCopyState(tableOptions.state)
+    runtime.lastReturnedCoreOptions = coreTable.options
+    runtime.lastReturnedSelectedState = state
+    runtime.lastReturnedStoreSnapshot = renderSnapshot
+  }
+
+  return nextTable
+}
+
 export type PreactTable<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -248,6 +566,34 @@ export type PreactTable<
   readonly state: Readonly<TSelected>
 }
 
+function identitySelector<T>(state: T): T {
+  return state
+}
+
+function createTableSubscribe<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TSelected,
+>(
+  store: SubscribeSource<TableState<TFeatures>>,
+): PreactTable<TFeatures, TData, TSelected>['Subscribe'] {
+  return function TableSubscribe(props: {
+    source?: SubscribeSource<unknown>
+    selector?: (state: unknown) => unknown
+    children: ((state: unknown) => ComponentChildren) | ComponentChildren
+  }) {
+    const selected = useSelector(
+      props.source ?? (store as SubscribeSource<unknown>),
+      props.selector ?? identitySelector,
+      { compare: shallow },
+    )
+
+    return typeof props.children === 'function'
+      ? props.children(selected)
+      : props.children
+  } as PreactTable<TFeatures, TData, TSelected>['Subscribe']
+}
+
 /**
  * Creates a Preact table instance backed by TanStack Store atoms.
  *
@@ -306,6 +652,10 @@ export function useTable<
       cleanupTableHook()
     }
 
+    initTableRuntime(
+      tableInstance as unknown as Table<TFeatures, TData>,
+      tableOptions,
+    )
     const capturedGetColumn = getCapturedColumnFn()
     if (
       capturedGetColumn !== undefined &&
@@ -315,12 +665,9 @@ export function useTable<
     }
     bindTableStockTracker(tableInstance, stockTracker)
 
-    tableInstance.Subscribe = ((props: any) => {
-      return Subscribe({
-        ...props,
-        source: props.source ?? tableInstance.store,
-      })
-    }) as PreactTable<TFeatures, TData, TSelected>['Subscribe']
+    tableInstance.Subscribe = createTableSubscribe<TFeatures, TData, TSelected>(
+      tableInstance.store,
+    )
 
     tableInstance.FlexRender = createTableFlexRender<TFeatures, TData>(
       tableInstance,
@@ -340,33 +687,34 @@ export function useTable<
 
   const coreTable = table as unknown as Table<TFeatures, TData>
 
-  // Keep options current during render without publishing them to reactive
-  // subscribers. Readonly atoms expose the staged snapshot through live get().
-  table_setOptions(
-    coreTable,
-    (prev) => ({
-      ...prev,
-      ...tableOptions,
-    }),
-    { syncExternalState: false },
-  )
+  const prevOptionsState = syncOptionsInRender(coreTable, tableOptions)
 
+  // Capture this render's controlled state: `table.options` is shared and may
+  // hold a newer render by the time the effect runs.
   const controlledState = coreTable.options.state
   const renderSnapshot = rootSource.get()
 
-  const state = useSelector(rootSource, selector, { compare: shallow })
+  const state = useSelector(
+    rootSource,
+    (selector ?? identitySelector) as (
+      state: TableState<TFeatures>,
+    ) => TSelected,
+    { compare: shallow },
+  )
 
   useIsomorphicLayoutEffect(() => {
+    // Establish the owner render's baseline before publication so its root
+    // subscription drops the matching notification. Isolated subscribers
+    // still receive the post-commit store update before paint.
     rootSource.markCommitted(renderSnapshot)
-    table_publishExternalState(coreTable, controlledState ?? null, shallow)
+    commitExternalState(coreTable, prevOptionsState, controlledState)
   })
 
-  return useMemo(
-    () => ({
-      ...table,
-      options: tableOptions,
-      state,
-    }),
-    [table, tableOptions, state],
+  return resolveReturnedTable(
+    table,
+    coreTable,
+    tableOptions,
+    state,
+    renderSnapshot,
   )
 }
