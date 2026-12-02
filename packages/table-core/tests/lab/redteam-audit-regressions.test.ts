@@ -10,6 +10,7 @@ import {
   columnResizingFeature,
   columnSizingFeature,
   columnVisibilityFeature,
+  constructAggregationFn,
   constructSortFn,
   constructTable,
   createExpandedRowModel,
@@ -10437,5 +10438,188 @@ describe('red-team audit regressions', () => {
     )
     expect(isLazyOwnGetter(filteredF, 'flatRows')).toBe(true)
     expect(isLazyOwnGetter(coreF, 'flatRows')).toBe(true)
+  })
+
+  it('61. Independent audit regressions: [1.1] columnDef.meta invalidates grouped/ungrouped sort & aggregation, [1.3] linearPlan partial cache guards per-row getValue/_valuesCache overrides', () => {
+    // Section A [HIGH 1.1]: Grouped sort + aggregation + footer must invalidate when columnDef.meta changes
+    interface MetaRow {
+      dept: string
+      amount: number
+    }
+    const metaData: Array<MetaRow> = [
+      { dept: 'A', amount: 10 },
+      { dept: 'A', amount: 20 },
+      { dept: 'B', amount: 100 },
+    ]
+    const scaledSum = constructAggregationFn<typeof fullFeatures, MetaRow>({
+      aggregate: ({ rows, getValue, column }) => {
+        const meta: unknown = column.columnDef.meta
+        const factor = (meta as { factor?: number } | undefined)?.factor ?? 1
+        let sum = 0
+        for (const r of rows) sum += Number(getValue(r))
+        return sum * factor
+      },
+    })
+    const makeMetaCols = (factor: number) => [
+      { id: 'dept', accessorKey: 'dept' as const },
+      {
+        id: 'amount',
+        accessorKey: 'amount' as const,
+        aggregationFn: scaledSum,
+        meta: { factor },
+      },
+    ]
+    const metaTable = constructTable({
+      features: fullFeatures,
+      data: metaData,
+      columns: makeMetaCols(1),
+      initialState: {
+        grouping: ['dept'],
+        sorting: [{ id: 'amount', desc: true }],
+      },
+    })
+
+    expect(
+      metaTable
+        .getSortedRowModel()
+        .rows.map((r) => [r.id, r.getValue('amount')]),
+    ).toEqual([
+      ['dept:B', 100],
+      ['dept:A', 30],
+    ])
+    expect(metaTable.getColumn('amount')!.getAggregationValue()).toBe(130)
+
+    // Updating ONLY columnDef.meta.factor from 1 to -1 must re-aggregate and re-sort descending (-30 before -100)
+    metaTable.setOptions((prev) => ({ ...prev, columns: makeMetaCols(-1) }))
+    expect(
+      metaTable
+        .getSortedRowModel()
+        .rows.map((r) => [r.id, r.getValue('amount')]),
+    ).toEqual([
+      ['dept:A', -30],
+      ['dept:B', -100],
+    ])
+    expect(metaTable.getColumn('amount')!.getAggregationValue()).toBe(-130)
+
+    // Ungrouped custom sortFn reading columnDef.meta must also re-sort when ONLY meta changes
+    const metaSortFn = (
+      a: Row<typeof fullFeatures, { id: string; n: number }>,
+      b: Row<typeof fullFeatures, { id: string; n: number }>,
+      colId: string,
+    ) => {
+      const meta: unknown = currentSortTable.getColumn(colId)?.columnDef.meta
+      const sign = (meta as { sign?: number } | undefined)?.sign ?? 1
+      return (a.original.n - b.original.n) * sign
+    }
+    const makeUngroupedCols = (sign: number) => [
+      {
+        id: 'n',
+        accessorKey: 'n' as const,
+        sortFn: metaSortFn,
+        meta: { sign },
+      },
+    ]
+    const currentSortTable = constructTable({
+      features: fullFeatures,
+      data: [
+        { id: 'r1', n: 1 },
+        { id: 'r2', n: 2 },
+        { id: 'r3', n: 3 },
+      ],
+      columns: makeUngroupedCols(1),
+      initialState: { sorting: [{ id: 'n', desc: false }] },
+    })
+    expect(
+      currentSortTable.getSortedRowModel().rows.map((r) => r.original.id),
+    ).toEqual(['r1', 'r2', 'r3'])
+    currentSortTable.setOptions((prev) => ({
+      ...prev,
+      columns: makeUngroupedCols(-1),
+    }))
+    expect(
+      currentSortTable.getSortedRowModel().rows.map((r) => r.original.id),
+    ).toEqual(['r3', 'r2', 'r1'])
+
+    // Section B [MEDIUM 1.3]: linearPlan pre-computed partial cache must NOT serve stale values
+    // when a leaf row in an unread deepest group has row.getValue or _valuesCache overridden after group0 sweep
+    interface LinearRow {
+      region: string
+      dept: string
+      amount: number
+    }
+    const linearData: Array<LinearRow> = []
+    for (let i = 0; i < 1200; i++) {
+      linearData.push({
+        region: `R${Math.floor((i % 4) / 2)}`,
+        dept: `G${i % 4}`,
+        amount: 10,
+      })
+    }
+    const linearTable = constructTable({
+      features: fullFeatures,
+      data: linearData,
+      columns: [
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'sumCol', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'amount', aggregationFn: 'mean' },
+        { id: 'ucCol', accessorKey: 'amount', aggregationFn: 'uniqueCount' },
+        { id: 'uCol', accessorKey: 'amount', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['dept'] },
+    })
+
+    const gRows = linearTable.getGroupedRowModel().rows
+    expect(gRows).toHaveLength(4)
+    // Reading group 0 triggers linearPlan sweep across all 4 groups (pre-populating ':' + key on gRows[1..3])
+    expect(gRows[0]!.getValue('sumCol')).toBe(3000)
+    expect(gRows[0]!.getValue('meanCol')).toBe(10)
+    expect(gRows[0]!.getValue('ucCol')).toBe(1)
+    expect(gRows[0]!.getValue('uCol')).toEqual([10])
+
+    // Override coreRow1.getValue (belongs to unread G1: index 1 -> 1 % 4 === 1)
+    const coreRows = linearTable.getCoreRowModel().rows
+    coreRows[1]!.getValue = () => 99999 as never
+    expect(gRows[1]!.getValue('sumCol')).toBe(3000 - 10 + 99999)
+    expect(gRows[1]!.getValue('meanCol')).toBeCloseTo((2990 + 99999) / 300, 10)
+    expect(gRows[1]!.getValue('ucCol')).toBe(2)
+    expect(gRows[1]!.getValue('uCol')).toEqual([99999, 10])
+
+    // Untouched G2 still returns exact fast-path values
+    expect(gRows[2]!.getValue('sumCol')).toBe(3000)
+    expect(gRows[2]!.getValue('meanCol')).toBe(10)
+    expect(gRows[2]!.getValue('ucCol')).toBe(1)
+
+    // Mutating _valuesCache on a leaf row in unread G3 (index 3 -> 3 % 4 === 3) also bypasses stale partial
+    coreRows[3]!._valuesCache.sumCol = 50000
+    expect(gRows[3]!.getValue('sumCol')).toBe(3000 - 10 + 50000)
+
+    // 2-level grouping: parent aggregation merging unread deepest child after leaf override
+    const multiLevelTable = constructTable({
+      features: fullFeatures,
+      data: linearData,
+      columns: [
+        { id: 'region', accessorKey: 'region' },
+        { id: 'dept', accessorKey: 'dept' },
+        { id: 'sumCol', accessorKey: 'amount', aggregationFn: 'sum' },
+        { id: 'meanCol', accessorKey: 'amount', aggregationFn: 'mean' },
+        { id: 'ucCol', accessorKey: 'amount', aggregationFn: 'uniqueCount' },
+        { id: 'uCol', accessorKey: 'amount', aggregationFn: 'unique' },
+      ],
+      initialState: { grouping: ['region', 'dept'] },
+    })
+    const rRows = multiLevelTable.getGroupedRowModel().rows
+    expect(rRows).toHaveLength(2)
+    // Reading R0 triggers linearPlan sweep across all 4 deepest groups (G0, G1 under R0; G2, G3 under R1)
+    expect(rRows[0]!.getValue('sumCol')).toBe(6000)
+    expect(rRows[0]!.getValue('meanCol')).toBe(10)
+    expect(rRows[0]!.getValue('ucCol')).toBe(1)
+    expect(rRows[0]!.getValue('uCol')).toEqual([10])
+
+    // Override a leaf row inside unread R1 > G2 (index 2 -> region R1, dept G2)
+    multiLevelTable.getCoreRowModel().rows[2]!.getValue = () => 88888 as never
+    expect(rRows[1]!.getValue('sumCol')).toBe(6000 - 10 + 88888)
+    expect(rRows[1]!.getValue('meanCol')).toBeCloseTo((5990 + 88888) / 600, 10)
+    expect(rRows[1]!.getValue('ucCol')).toBe(2)
+    expect(rRows[1]!.getValue('uCol')).toEqual([88888, 10])
   })
 })

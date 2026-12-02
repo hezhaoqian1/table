@@ -32,14 +32,13 @@ const UNRESOLVED_KEY = /* @__PURE__ */ Symbol()
 
 /**
  * Module-private resolved sort spec tuple:
- * `[id, col, pk, dir, uo, fn, bk, lc, s, r]`.
+ * `[id, pk, dir, uo, fn, bk, lc, s, r]`.
  */
 type ResolvedSortEntry<
   TFeatures extends TableFeatures,
   TData extends RowData,
 > = readonly [
   string,
-  Column_Internal<TFeatures, TData>,
   string | undefined,
   1 | -1,
   number,
@@ -62,13 +61,13 @@ function resolveKeyValue<
   const raw = readRowPlainOrCachedValue(
     row,
     entry[0],
-    entry[2],
+    entry[1],
     columnsVersion,
     protoGetValue,
   )
-  if (entry[4] !== 0 && raw === undefined) return UNDEFINED_KEY
-  if (!entry[8]) return 0
-  return entry[9] ? entry[9](raw) : raw
+  if (entry[3] !== 0 && raw === undefined) return UNDEFINED_KEY
+  if (!entry[7]) return 0
+  return entry[8] ? entry[8](raw) : raw
 }
 
 function tryFastFlatSort<
@@ -94,12 +93,12 @@ function tryFastFlatSort<
   const orig0 = row0.original as Record<string, unknown> | null | undefined
   for (let s = 0; s < sortCount; s++) {
     const col = resolvedSorting[s]!
-    const bk = col[6]
+    const bk = col[5]
     if (!bk) return undefined
-    if (col[2] !== undefined) {
+    if (col[1] !== undefined) {
       plainIds.push(col[0])
       // Conservative O(1) first-row bailout before any O(N) scan or typed-array allocation
-      const v0 = orig0?.[col[2]]
+      const v0 = orig0?.[col[1]]
       if (
         bk < 3
           ? typeof v0 !== 'string'
@@ -133,11 +132,11 @@ function tryFastFlatSort<
   // LSD radix from least-significant sort column to primary so ties stay stable
   for (let s = sortCount - 1; s >= 0; s--) {
     const col = resolvedSorting[s]!
-    const bk = col[6]!
+    const bk = col[5]!
     const isDate = bk === 4
-    const dir = col[3]
-    const uo = col[4]
-    const pk = allPlain ? col[2] : undefined
+    const dir = col[2]
+    const uo = col[3]
+    const pk = allPlain ? col[1] : undefined
     keys ??= new Uint32Array(len)
     let minU = 0xffffffff
     let maxU = 0
@@ -154,7 +153,7 @@ function tryFastFlatSort<
           : readRowPlainOrCachedValue(
               row,
               col[0],
-              col[2],
+              col[1],
               columnsVersion,
               protoGetValue,
             )
@@ -168,7 +167,7 @@ function tryFastFlatSort<
           id = unique.length
           if (id === 2048) return undefined
           dict[raw] = id
-          unique.push(col[7] ? raw.toLowerCase() : raw)
+          unique.push(col[6] ? raw.toLowerCase() : raw)
         }
         keys[i] = id
       } else {
@@ -205,7 +204,7 @@ function tryFastFlatSort<
       const cmpAsc = (a: number, b: number) =>
         unique[a] === unique[b]
           ? 0
-          : (col[8] as (x: unknown, y: unknown) => number)(unique[a], unique[b])
+          : (col[7] as (x: unknown, y: unknown) => number)(unique[a], unique[b])
       order.sort(cmpAsc)
       const rank = new Uint32Array(k)
       let r = 0
@@ -297,6 +296,7 @@ export function createSortedRowModel<
               invertSorting?: unknown
               sortUndefined?: unknown
               sortFn?: unknown
+              meta?: unknown
             }
             deps.push(
               col.id,
@@ -304,6 +304,7 @@ export function createSortedRowModel<
               def.invertSorting,
               def.sortUndefined,
               def.sortFn,
+              def.meta,
             )
           }
         }
@@ -366,17 +367,14 @@ export function createSortedRowModel<
             resolveDataValue === meta!.resolveDataValue
               ? meta!.kind
               : undefined
-          const isLowerString = !!(builtInKind && meta!.lowerCase)
-
           resolvedSorting.push([
             sortEntry.id,
-            column,
             getPlainAccessorKey(column),
             direction,
             undefOrder,
             sortFn,
             builtInKind,
-            isLowerString,
+            !!(builtInKind && meta!.lowerCase),
             sort,
             resolveDataValue,
           ])
@@ -390,7 +388,7 @@ export function createSortedRowModel<
         const protoGetValue = getRowProtoGetValue(table)
         const sortCount = resolvedSorting.length
         const col0 = resolvedSorting[0]!
-        const col0NeedsKeys = Boolean(col0[8] || col0[4] !== 0)
+        const col0NeedsKeys = Boolean(col0[7] || col0[3] !== 0)
 
         const sortedFlatRows: Array<Row<TFeatures, TData>> = []
         let clonedOverrides: Record<string, Row<TFeatures, TData>> | undefined
@@ -581,14 +579,14 @@ export function createSortedRowModel<
           indices.sort((ia, ib) => {
             for (let k = 0; k < sortCount; k++) {
               const entry = resolvedSorting[k]!
-              const undefOrder = entry[4]
+              const undefOrder = entry[3]
               let va: unknown
               let vb: unknown
 
               if (k === 0) {
                 va = keys0?.[ia]
                 vb = keys0?.[ib]
-              } else if (entry[8] || undefOrder !== 0) {
+              } else if (entry[7] || undefOrder !== 0) {
                 va = getSecondaryKey(k, entry, ia)
                 vb = getSecondaryKey(k, entry, ib)
               }
@@ -601,14 +599,14 @@ export function createSortedRowModel<
                 return va === UNDEFINED_KEY ? undefOrder : -undefOrder
               }
 
-              const r = entry[8]
-                ? entry[6]
+              const r = entry[7]
+                ? entry[5]
                   ? va === vb
                     ? 0
-                    : (entry[8] as (a: unknown, b: unknown) => number)(va, vb)
-                  : entry[8](va, vb, rows[ia]!, rows[ib]!, entry[0])
-                : entry[5](rows[ia]!, rows[ib]!, entry[0])
-              if (r !== 0) return r * entry[3]
+                    : (entry[7] as (a: unknown, b: unknown) => number)(va, vb)
+                  : entry[7](va, vb, rows[ia]!, rows[ib]!, entry[0])
+                : entry[4](rows[ia]!, rows[ib]!, entry[0])
+              if (r !== 0) return r * entry[2]
             }
             return strictlyIncreasingIndex
               ? ia - ib

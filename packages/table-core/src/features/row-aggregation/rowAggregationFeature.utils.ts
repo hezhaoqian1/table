@@ -103,6 +103,7 @@ export function getTableGroupAggSig<
       getGroupingValue?: unknown
       aggregationFn?: unknown
       maxAggregationDepth?: number
+      meta?: unknown
     }
     sig.push(
       col.id,
@@ -110,6 +111,7 @@ export function getTableGroupAggSig<
       def.getGroupingValue,
       def.aggregationFn,
       resolveMaxAggregationDepth(def.maxAggregationDepth),
+      def.meta,
     )
   }
   const ps = prev?.[2]
@@ -117,7 +119,7 @@ export function getTableGroupAggSig<
   let aggDiff = grpDiff || prev![1] !== reg
   if (!grpDiff) {
     for (let i = 0; i < sig.length; i++) {
-      const m = i % 5
+      const m = i % 6
       if (!(m === 3 ? sameAggFn(sig[i], ps![i]) : Object.is(sig[i], ps![i]))) {
         grpDiff = true
         if (m !== 2) aggDiff = true
@@ -533,8 +535,16 @@ export function aggregateColumnValue<
   const readPart = (row: object, k: string) => {
     const m = aggPartialCache.get(row)
     if (!m) return undefined
+    const raw = getGroupedRowRawRows(row) as
+      | ReadonlyArray<Row<TFeatures, TData>>
+      | undefined
     const v = startPlain
-      ? (m.get(k) ?? (getGroupedRowRawRows(row) ? m.get(':' + k) : undefined))
+      ? (m.get(k) ??
+        (raw &&
+        m.has(':' + k) &&
+        checkPlainRows(raw, columnsVersion, protoGetValue, columnId) === 1
+          ? m.get(':' + k)
+          : undefined))
       : undefined
     if (v !== undefined) return v
     const s = m.get(sPre + k)
