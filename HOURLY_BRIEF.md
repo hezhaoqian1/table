@@ -1,4 +1,64 @@
-# Milestone Brief — Step 2 线性分组聚合落地 & `reduceRange` 热路径修复（真 Chrome `c2 1.82×` / `c7 1.34×`，`29,957 / 30,000 B` 剩 `43 B`）（`2026-12-02 07:10 +08:00`）
+# Milestone Brief — 分组与多特性阶段收官（P1 全胜 8/8 + P2 1M 13特性串联排雷 `17.5×`/`-19.5 MB`，严守 `29,991 / 30,000 B`），转入 `@tanstack/react-table` 60fps 交互卡顿赛道（`2026-12-02 08:12 +08:00`）
+
+> **P1 (`008cc009`) + P2 (`dcb64cce` + `b3e6d98f`) 全部按单主题落盘收官（工作区 0 脏文件，红队全员 `APPROVE`）**：
+> - **最终打包硬线（`HEAD = b3e6d98f`，`size-limit --json` 5/5 全过，未改配置，未硬压冷路径）**：
+>   - `@tanstack/table-core (everything)`：**`29,991 B / 30,000 B`**（`PASS`，剩余 `9 B`）；
+>   - `constructTable (core features only)`：**`5,990 B / 6,000 B`**（`PASS`，剩余 `10 B`，零触碰 `src/core/` 与 `src/utils.ts`）；
+>   - Tree-shaking：`filterFn_includesString` **`222 B`** / `sortFn_text` **`244 B`** / `aggregationFn_sum` **`209 B`**（全部 `<= 300 B` `PASS`）。
+> - **全量门禁全绿（`b3e6d98f`）**：全仓 **73/73 Vitest `1,636/1,636` PASS**（含新增 **Test 60** Sections A–F，0 失败，0 `any`/`@ts-ignore`/`eslint-disable`）、`tsc --noEmit`、`declaration-emit`、`eslint --max-warnings=0`（0/0）、`publint --strict --pack npm`、红队 `APPROVE`。
+> - **3 笔收官提交**：
+>   1. **`008cc009`（P1）** — `perf(table-core): keep GroupTrieNode 2-field and pass local row index to step`：移除 `GroupTrieNode` 第 3 字段 `g`，最深层复用闲置字段 `c` 存 Smi 组序号（熔断后保持 `-1` 避免 V8 Smi→Tagged 退化），循环索引 `i` 改为局部变量传参（反省 `-11 B` 至 `29,946 B`，红队 5 项不变量 `APPROVE`）。
+>   2. **`dcb64cce`（P2a 综合基准）** — `test(lab): add 1M-row all-13-features combo Chromium E2E benchmark (?mode=combo1m)`：新增 `Combo1mBench.tsx` 并接入 `App.tsx`，在 100 万行上同时启用全部 13 项内置特性 + 内联 `columns`，覆盖 11 步串联交互与 6 项惰性不变量巡检。
+>   3. **`b3e6d98f`（P2b 跨特性保懒修复 + Test 60）** — `perf(table-core): avoid eager rowsById and flatRows materialization in row pinning and auto-sort`：根治 `?mode=combo1m` 实测抓出的 3 处跨特性隐藏物化——① `rowPinningFeature.utils.ts:table_getPinnedRows` 在 `keepPinnedRows: true` + `coreFlat` 下先扫描 `prePaginated.rows` 再按需回退，且 `core` 回退复用 O(1) `core.rows[+rowId]` 永不物化 `core.rowsById`；② `rowSortingFeature.utils.ts:getAutoSampleRows` 改为零跨特性导入的前 10 行无 `subRows` 快速采样，保持过滤平表 `filtered.flatRows` 惰性；③ 新增 Test 60 Sections A–F（红队 `APPROVE`）。
+
+### 1. P1 正式 3 轮交替真 Chromium `?mode=group1m` A/B（`23242ed0` vs `008cc009`，全部 8/8 `>= 1.02×`、`8/8 parity = OK`）
+
+| 场景（1,000,000 行，3 轮 `AB/BA/AB` 中位数） | `23242ed0` (6b) Paint (Commit) | `008cc009` (P1) Paint (Commit) | 提速倍数 | Post-GC 堆（MB） | DOM Parity |
+|---|---:|---:|---:|---:|---|
+| `c1_mount1M_ungrouped` | `657.6 ms` (`626.5`) | **`434.1 ms` (`423.7`)** | **`1.51×`** | `254.8 → 254.8` | `OK` |
+| **`c2_enable3LvlGrouping`**（冷启 3 级分组 + 7 聚合） | `1,625.0 ms` (`1,610.9`) | **`701.4 ms` (`692.4`)** | **`2.32×`**（`-923.6 ms`） | `266.5 → 266.5` | `OK` |
+| `c3_expandTop1Group` | `9.9 ms` (`4.3`) | **`5.2 ms` (`2.3`)** | **`1.90×`** | `266.5 → 266.5` | `OK` |
+| `c4_sortGroupedSalaryDesc` | `9.4 ms` (`5.6`) | **`6.1 ms` (`3.5`)** | **`1.54×`** | `266.7 → 266.7` | `OK` |
+| `c5_inlineColsReRender` | `4.4 ms` (`3.1`) | **`4.3 ms` (`1.9`)** | **`1.02×`** | `266.7 → 266.7` | `OK` |
+| `c6_expandDeepest1Sorted` | `23.6 ms` (`18.8`) | **`17.6 ms` (`13.2`)** | **`1.34×`** | `267.2 → 267.2` | `OK` |
+| **`c7_liveDataSwap1M`**（冷换 1M + 分组排序 7 聚合） | `1,303.6 ms` (`1,300.9`) | **`873.8 ms` (`870.3`)** | **`1.49×`**（`-429.8 ms`） | `366.5 → 366.5` | `OK` |
+| **`c8_highCard200kGroups`**（20 万高基数分组） | `800.0 ms` (`794.5`) | **`670.0 ms` (`665.3`)** | **`1.19×`**（`-130.0 ms`，彻底翻正） | `408.6 → 408.6` | `OK` |
+
+### 2. P2 真实 Chromium 1,000,000 行 13 特性全开综合串联（`?mode=combo1m`，3 轮中位数，跨构建 **`11/11 parity = OK`**）
+
+| 关键检查点（1,000,000 行 × 13 特性全开 + 内联 `columns`） | 修复前 (`008cc009`) Paint / 堆 / 惰性状态 | 修复后 (`b3e6d98f`) Paint / 堆 / 惰性状态 | 核心改善 |
+|---|---|---|---|
+| `k4_sortSalaryDesc`（筛选后首次 auto 排序） | `5.3 ms` / `230.8 MB` / `lazyFilteredFlatRows: false` | **`7.4 ms` / `230.4 MB` / `lazy = ALL_TRUE`** | 消除 10 万行 `filtered.flatRows` 拷贝 |
+| **`k6_pinTopRow`**（分组+排序+展开态置顶顶层组） | `190.7 ms` (`189.1` commit) / `246.1 MB (+14.8)` / `lazySortedFlatRows=false, lazyDeepestSubRows=false` | **`10.9 ms` (`7.7` commit) / `231.3 MB (+0.0)` / `lazySortedFlatRows=true, lazyDeepestSubRows=true`** | **`17.5×` 提速（commit `24.6×`）落入单帧；零叶子克隆、`+0.0 MB` 堆** |
+| `k7_resizeSalaryAndRerender`（13 特性全开改列宽+内联刷新） | `7.1 ms` / `246.2 MB` | **`11.0 ms` / `231.4 MB`** | 亚 16.7ms 单帧，堆降 `-14.8 MB` |
+| **`k8_globalSearchAPAC`**（叠加固定失效分组 ID 搜索） | `197.8 ms` / `254.3 MB` / `lazyCoreRowsById: false` | `316.1 ms` / **`234.8 MB` / `lazyCoreRowsById: true`** | 根除 100 万行 `core.rowsById` 永久物化（`-19.5 MB`） |
+| **`k11_resetAllTo1M`**（全量清空回 100 万行） | `142.5 ms` / `257.7 MB` / `lazyCoreRowsById: false` | `171.3 ms` / **`238.2 MB` / `lazy = ALL_TRUE`** | **驻留堆净降 `-19.5 MB`，全部 6/6 惰性不变量 `ALL_TRUE`** |
+
+---
+
+### 3. 待办 Backlog（明确延后，不破坏 30 kB 硬线与可维护性）
+
+- **[Deferred / Backlog] P3 — Step 2b：`min` / `max` / `extent` 3 项范围聚合线性扫**
+  - **为何延后**：为守住 `@tanstack/table-core <= 30,000 B` 硬线并避免为了几百字节强压冷路径损害后续维护性，按拍板暂不合入。
+  - **所需字节预算**：预计 **`+160 ~ +240 B`**（Brotli-11，需保留 3 路单态数值循环防止 `reduceRange` megamorphic `KeyedLoadIC` 回归，并覆盖 `number` / `Date` / `NaN` 播种与回退）。当前 `everything` 仅剩 `9 B`（`29,991 / 30,000 B`），未来若引入按需子路径拆分或放宽/重组特征打包结构时可直接落地。
+  - **预期实测收益**：Node `G2b` 实测 `score (extent)` `85–101 ms` + `rating (max)` `96–121 ms` + `createdAt (min Date)` `121–146 ms`（合计 `~300–368 ms`）为当前 3 级分组最大剩余单点热头；落地后预计真 Chromium `c2_enable3LvlGrouping` 再降 **`~180–215 ms`**（`~605–700 → ~400–480 ms`），`c7_liveDataSwap1M` 再降 **`~180–220 ms`**（`~875–905 → ~660–700 ms`）。
+
+---
+
+### 4. 下一个方向宣告（即日起开干，不受 `@tanstack/table-core` 30 kB 字节预算限制）
+
+- **新赛道**：**`@tanstack/react-table` 60fps 交互卡顿优化（虚拟滚动 + 100 列实时列宽拖拽）**
+  - **为何选它**：
+    1. 完全落在 `packages/react-table/`（独立适配器包，零占用 `@tanstack/table-core` 30 kB / 6 kB 硬线）；
+    2. 静态体检 `packages/react-table/src/` 已发现多处直接作用在每 16.7ms 滚动/拖拽帧上的高杠杆热点候选：
+       - `FlexRender.tsx`（每帧 35 行 × 100 列 = 3,500 格高频调用）：`isReactComponent` 先调 `isClassComponent` 为每个函数组件分配临时 IIFE 闭包并调用 `Object.getPrototypeOf`，`isExoticComponent` 每次分配数组字面量，且 `FlexRender` 对非分组表每格多做属性查验；
+       - `useTable.ts`（每帧虚拟滚动/列宽拖拽触发宿主重渲染必走）：每次重渲染都执行无依赖 `useLayoutEffect`、`table_setOptions` 展开拷贝、`rootSource.get()` 组装 14 切片全表状态快照，且内联 `options` 每次都 `{ ...table }` 浅拷贝 ~70+ 个属性破坏子组件 `React.memo`；
+       - `Subscribe.ts` & `createTableHook.tsx`：排查细粒度订阅与 `cell`/`header` 渲染路径在 60fps 滚动/列宽拖拽中的冗余渲染与分配。
+  - **开工第一步**：先在真实 Chromium 中建立 60fps 连续虚拟滚动（`p50`/`p95`/`p99` 帧耗时、掉帧数 `> 16.7 ms`、React commit vs Core vs Layout 归因）与 100 列实时列宽拖拽（`resize100c` 单列/分组表头 60fps 掉帧率）的稳定量化基线，再按热点逐项单主题优化并 3 轮交替 A/B 实测验证。
+
+---
+
+## Previous Milestone — Step 2 线性分组聚合落地 & `reduceRange` 热路径修复（真 Chrome `c2 1.82×` / `c7 1.34×`，`29,957 / 30,000 B` 剩 `43 B`）（`2026-12-02 07:10 +08:00`）
 
 > **Option A 4 笔单主题提交全部落盘（`08c2eac1`..`ae3792ad`，工作区 0 脏文件，红队全员首轮 `APPROVE`）**：
 > - **当前精确字节门禁（`HEAD = ae3792ad`，`size-limit --json` 5/5 全过，零改配置）**：
