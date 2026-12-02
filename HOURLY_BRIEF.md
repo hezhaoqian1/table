@@ -1,4 +1,24 @@
-# Milestone Brief — `@tanstack/react-table` 60fps 交互卡顿首轮 4 项热点全落地（`live_ticks` Commit `7.0×`/`-100%` 订阅风暴、`resize_100c` Commit `1.31×`、`scroll_flex` 掉帧 `-54%`、`composable_scroll` 滚动期间上下文重渲染 `120 → 0`）（`2026-12-02 09:56 +08:00`）
+# Milestone Brief — `@tanstack/react-table` 60fps 交互卡顿优化再进一步：Commit 5 推式过滤原生 `useSyncExternalStore` 落盘（`resize_100c_sub` 掉帧再砍 `-88%` 至 `11.1 ms` / Commit `1.7 ms`，三场景零回退）（`2026-12-02 10:22 +08:00`）
+
+> **Commit 5（`32ab52ef`）单主题落盘，累计 6 笔单主题提交全绿（`f7562c47`..`32ab52ef`，工作区 0 脏文件，红队 5 轮严审全员 `APPROVE`）**：
+> - **零触碰 `@tanstack/table-core`**：`git diff b3e6d98f -- packages/table-core` 仍为空，`@tanstack/table-core` 严守 **`29,991 / 30,000 B`**（`constructTable = 5,990 / 6,000 B`）。
+> - **`packages/react-table` 全量门禁全绿（`32ab52ef`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`，0 `any`）、**8/8 Vitest `64/64` PASS**（含新增 `tests/subscribe.test.tsx` 8 项边界回归测试，0 stderr 告警）、`tsdown --no-publint` + `publint --strict --pack npm` PASS。
+> - **Commit 5（`32ab52ef`）做了什么**：
+>   - 先用真 Chromium CDP V8 CPU Profiler 对 `resize_100c_std`/`resize_100c_sub`/`scroll_flex`/`composable_scroll` 实测采样，定位到最卡交互 `resize_100c_sub` 的头号 JS 热点：**`30%`（`32.87 / 111 ms`）的 JS 耗时**花在 `dispatch -> checkIfSnapshotChanged -> useSyncExternalStoreWithSelector -> useSelector.getSnapshot` 对 2,620 个 `<Subscribe>` 中 `96%` 未变化单元格的无效唤醒与校验。
+>   - 新增内部 `useShallowSelector.ts`（不从 `index.ts` 导出）替换 `Subscribe.ts` 与 `useTable.ts` 中的 `@tanstack/react-store` `useSelector`（`use-sync-external-store/shim/with-selector`），直连原生 React 18+ `useSyncExternalStore` + 异步 `useEffect` 基线提交：在 store 推式监听内先完成投影与 `Object.is`/`shallow` 过滤，未变切片直接短路，**零唤醒 React `onStoreChange` / `checkIfSnapshotChanged`**；变化切片缓存推式结果避免 `selector` 二次求值；首版用 `useLayoutEffect` 曾致 `scroll_flex` 同步阻塞 `+0.5 ms`，按实测改为异步 `useEffect` 后三场景全部转正。
+
+### Commit 5 专项 3 轮交替真 Chromium A/B（`c4b` vs `c5v2_effect`，**4/4 `parity = OK`**，零回退）
+
+| 场景（3 轮 `AB/BA/AB` 中位数） | React Commit p50 / p95（提速） | Paint p50 / p95（提速） | Mount Paint / 掉帧（`>16.7ms`） | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_sub`**（100 列实时拖拽，2,620 `<Subscribe>`） | **`2.4 → 1.7 ms` (`1.41×`)** / `3.4 → 2.5 ms` (`1.36×`) | **`14.5 → 11.1 ms` (`1.31×`)** / **`20.8 → 16.5 ms` (`1.26×`，压进 60fps!)** | Mount **`192.8 → 172.5 ms` (`-20.3 ms`)**；掉帧 **`25 → 3`（`-88%`）**（P-core Round 3 `10 → 0`！） | `OK` |
+| **`scroll_flex`**（100k×35 列虚拟滚动） | `3.7 → 3.6 ms` (`1.03×`) / `5.8 → 5.4 ms` (`1.07×`) | `9.5 → 9.7 ms` / **`14.4 → 12.7 ms` (`1.13×`)**（mean `10.43 → 10.12 ms`） | Mount **`434.5 → 417.2 ms` (`-17.3 ms`)**；掉帧 `2 → 1` | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | `0.3 → 0.3 ms` / `0.5 → 0.5 ms` | **`6.0 → 5.6 ms` (`1.07×`)** / `7.0 → 6.9 ms` | Mount `39.0 → 36.1 ms`；掉帧 `0 → 0` | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`0.4 → 0.3 ms` (`1.33×`)** / `0.5 → 0.5 ms` | `6.1 → 6.2 ms` / `6.8 → 7.2 ms` | Mount `35.8 → 34.3 ms`；掉帧 `0 → 0` | `OK` |
+
+---
+
+## Previous Milestone — `@tanstack/react-table` 60fps 交互卡顿首轮 4 项热点全落地（`live_ticks` Commit `7.0×`/`-100%` 订阅风暴、`resize_100c` Commit `1.31×`、`scroll_flex` 掉帧 `-54%`、`composable_scroll` 滚动期间上下文重渲染 `120 → 0`）（`2026-12-02 09:56 +08:00`）
 
 > **5 笔单主题提交全部落盘（`f7562c47`..`2cd1df7a`，工作区 0 脏文件，红队 4 轮严审全员 `APPROVE`）**：
 > - **零触碰 `@tanstack/table-core`**：`git diff b3e6d98f -- packages/table-core` 为空，`@tanstack/table-core` 仍严守 **`29,991 / 30,000 B`**（`constructTable = 5,990 / 6,000 B`）。
