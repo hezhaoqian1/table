@@ -1,4 +1,29 @@
-# Milestone Brief — Commit 13 (`f62f9629`): `packages/react-table` 启用 React 18+ `react-jsx` 自动运行时与 `key` 安全展开落盘（`scroll_flex` Commit `1.07×` / Mount `-32.8 ms` 7/8 胜、`resize_100c_std` Commit p95 `1.06×`）（`2026-12-02 20:04 +08:00`）
+# Milestone Brief — `@tanstack/react-table` 60fps 赛道收官总成绩单（`base` → `HEAD @ f62f9629`，15 笔单主题提交全绿 + 全 8/8 测试 `75/75` PASS，JS 已压至 React DOM / Blink 噪声底）（`2026-12-02 21:14 +08:00`）
+
+> **赛道收官结论（数据驱动，严守零回退铁律）**：
+> - Commit 13（`f62f9629`）落盘后，完成了全仓 `packages/react-table` 严格串行单 worker **8/8 测试文件 `75/75` PASS**，并相继对 5 项候选优化（`table-core` `resolveColSize` `hasOwn`、`reactivity` 共享上下文回调、`table-core` `cell_getIsPlaceholder` De Morgan 简化、`reactivity` 版本号缓存 `c14ctrl`、`useTable` 单文件 `syncGen` 化 `c14ut`）做了真 Chromium 4–8 轮 A/B 实测——均因在真机上呈负波动或零净胜（如 `c14ut` 8 轮 `0.82×–1.00×`）而当场干净回滚，工作区与 `dist/` 严格保持在已批准基线 **`HEAD = f62f9629`**（`@tanstack/table-core` 零触碰，严守 `29,970 / 30,000 B` & `constructTable = 5,990 / 6,000 B`）。
+> - **Post-Commit-13 全链路 CDP V8 CPU Profile 饱和度证明**（`dist-r60-prof-c13`，已扣除 `react/jsx-runtime` `jsxProd`）：
+>   - `scroll_flex`（60 帧）：全量 `@tanstack/react-table` 仅占 **`0.29 ms/帧`**（React DOM `4.08 ms/帧` + Blink Layout/Paint `~4.5 ms/帧` 占 **96.7%**）；
+>   - `resize_100c_std`（45 帧）：全量 `@tanstack/react-table` 仅占 **`0.14 ms/帧`**（React DOM `2.67 ms/帧` + Blink `~7.5 ms/帧` 占 **98.6%**）；
+>   - `resize_100c_sub`（45 帧）：全量 `@tanstack/react-table` 仅占 **`0.31 ms/帧`**（`dispatch 0.14 ms` + `handlePush 0.14 ms`，React DOM + Blink 占 **96.9%**）；
+>   - `composable_scroll`（60 帧）：全量 `@tanstack/react-table` 仅占 **`0.22 ms/帧`**（含 `useCellContext` React `useContext` 调用，React DOM + Blink 占 **96.7%**）；
+>   - `live_ticks_sub_uncontrolled` / `controlled`（150 ticks）：`useTable` 仅 **`0.01 / 0.04 ms/tick`**。
+>   - 结论：**`@tanstack/react-table` 交互主路径已压至浏览器与 React DOM 噪声底（单帧 `< 0.31 ms`）**，继续微调单文件收益 `< 0.05 ms` 且易受大小核噪声淹没，适合在此收官并切换至高杠杆新赛道。
+
+### `@tanstack/react-table` 全赛道累计 4 轮平衡交替真 Chromium A/B（`dist-r60-base` vs `dist-r60-c13jsx`，**6/6 `parity = OK`**，`resize_100c_std === resize_100c_sub: OK`）
+
+| 场景（4 轮 `AB/BA/AB/BA` 中位数，括号为同机 P-core R4） | React Commit p50 / p95（提速） | Paint p50 / p95（提速） | 掉帧（`>16.7ms`）/ 关键计数 | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_sub`**（100 列拖拽，2,620 `<Subscribe>`） | **`3.70 → 1.90 ms` (`1.95×`)** / **`5.20 → 2.80 ms` (`1.86×`)** | **`15.70 → 11.80 ms` (`1.33×`)**（R3 `12.6→9.8 ms`） / **`21.15 → 16.85 ms` (`1.26×`)** | 掉帧 **`29.5 → 8` (`-73%`，P-core R3/R4 `0` 掉帧!)**；Mount `187.9 → 167.3 ms (-20.6 ms)` | `OK` |
+| **`composable_scroll`**（100k×25 列 `useAppTable`） | **`4.05 → 2.75 ms` (`1.47×`)** / **`5.30 → 3.70 ms` (`1.43×`)** | **`8.65 → 6.75 ms` (`1.28×`)**（R4 `8.3→6.2 ms`） / **`12.55 → 9.85 ms` (`1.27×`)** | `tableContextRenders` **`124 → 2`**（滚屏 **`120 → 0`**）；`0` 掉帧 | `OK` |
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`5.00 → 4.20 ms` (`1.19×`)** / **`6.80 → 5.85 ms` (`1.16×`)** | **`12.25 → 11.20 ms` (`1.09×`)**（R4 `8.4→7.6 ms`） / **`18.15 → 15.65 ms` (`1.16×`，压进 60fps!)** | R4 `jumpP95 19.0 → 16.8 ms (1.13×)`、`0` 掉帧 | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | **`5.05 → 4.15 ms` (`1.22×`)** / **`7.00 → 5.45 ms` (`1.28×`)** | `16.30 → 16.15 ms`（R1 `21.1→16.9 ms 1.25×`、R4 `11.2→10.3 ms 1.09×`；R3 遇中途切 E-core） | P-core R1 Commit **`6.7 → 4.4 ms (1.52×)`**、R4 `3.1 → 2.5 ms (1.24×)` | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | **`2.40 → 0.35 ms` (`6.86×`)** / **`3.25 → 0.50 ms` (`6.50×`)** | **`6.10 → 5.65 ms` (`1.08×`)** / **`7.20 → 6.85 ms` (`1.05×`)** | `subSelectorCalls` **`24,400 → 400 (-98.4%)`**；Mount `42.3 → 32.35 ms` | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`2.05 → 0.35 ms` (`5.86×`)** / **`2.80 → 0.55 ms` (`5.09×`)** | **`6.15 → 5.90 ms` (`1.04×`)** / **`7.45 → 6.85 ms` (`1.09×`)** | `subSelectorCalls` **`24,400 → 400 (-98.4%)`**；Mount `39.9 → 34.95 ms` | `OK` |
+
+---
+
+## Previous Milestone — Commit 13 (`f62f9629`): `packages/react-table` 启用 React 18+ `react-jsx` 自动运行时与 `key` 安全展开落盘（`scroll_flex` Commit `1.07×` / Mount `-32.8 ms` 7/8 胜、`resize_100c_std` Commit p95 `1.06×`）（`2026-12-02 20:04 +08:00`）
 
 > **Commit 13（`f62f9629`）单主题落盘，仅改 `packages/react-table` 4 个文件（`tsconfig.json`、`FlexRender.tsx`、`createTableHook.tsx`、`tests/flexRender.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）首轮 `APPROVE`**：
 > - **为何切入这块（React 19 生产态微基准实测驱动）**：

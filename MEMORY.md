@@ -9,9 +9,9 @@
 
 ### `reviewer-agent` 轮换交接（`2026-12-02 20:04 +08:00`，新会话 `483c3086` 已连续九轮批准 `d531b4f9`..`f62f9629`）
 - **换代原因**：旧 `reviewer-agent`（`3056ed85`）累计 transcript 达 `2.08 MB`（上下文吃紧），按 `SUBAGENT_POLICY.md` 规范交接轮换为 `483c3086-dc75-4217-a63b-7b997d956ef2`。
-- **当前已批准基线（`HEAD = f62f9629`）**：
+- **当前已批准基线（`HEAD = f62f9629`，`@tanstack/react-table` 60fps 赛道收官）**：
   - `@tanstack/table-core`（至 `d531b4f9`）：73/73 Vitest **`1,637/1,637` PASS**（含 Test 61），`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B` 余量 `30 B`、`constructTable = 5,990 / 6,000 B` 余量 `10 B`、tree-shaking `222 / 244 / 209 B <= 300 B`）。
-  - `@tanstack/react-table`（`f7562c47`..`f62f9629`，15 笔提交含 Commit 1–13 + Audit-Fix Commit A `afa8a88e`）：受内存约束严格串行执行并跑单 worker 定向测试（`flexRender.test.tsx` 12/12 + `createTableHook.test.tsx` 9/9 PASS），`tsc`、`eslint ./src --max-warnings=0`（含 `react-compiler/react-compiler: error`）、`tsdown`、`publint --strict --pack npm` 全绿；`FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部顶层 `WeakMap`/`WeakSet`/`Symbol` 带 `/* @__PURE__ */`。
+  - `@tanstack/react-table`（`f7562c47`..`f62f9629`，15 笔代码提交含 Commit 1–13 + Audit-Fix Commit A `afa8a88e`）：严格串行单 worker 全量 **8/8 Vitest `75/75` PASS**，`tsc`、`eslint ./src --max-warnings=0`（含 `react-compiler/react-compiler: error`）、`tsdown`、`publint --strict --pack npm` 全绿；`FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部顶层 `WeakMap`/`WeakSet`/`Symbol` 带 `/* @__PURE__ */`。全 6 场景累计 A/B（`dist-r60-base` vs `dist-r60-c13jsx`，6/6 `parity = OK`）及 Post-Commit-13 CDP Profile 已证实全量 `@tanstack/react-table` 自耗时压至 **`0.01–0.31 ms/帧`**（React DOM + Blink 占 **96.7%–98.6%**），5 项负收益/平手实验（`c13size`/`c13ctx`/`c14grp`/`c14ctrl`/`c14ut`）均已干净回滚，本赛道已达饱和收官。
 - **审查硬线**：
   1. 只读复审，不改文件；
   2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
