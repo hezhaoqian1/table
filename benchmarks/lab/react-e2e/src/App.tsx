@@ -46,6 +46,7 @@ import { Select1mBench } from './Select1mBench'
 import { Facet1mBench } from './Facet1mBench'
 import { Group1mBench } from './Group1mBench'
 import { Combo1mBench } from './Combo1mBench'
+import { React60fpsBench } from './React60fpsBench'
 import type { EmployeeRow, Scroll1mRow } from './dataset'
 
 export interface BenchPerfMarks {
@@ -198,6 +199,7 @@ function parseQueryConfig(): {
     | 'facet1m'
     | 'group1m'
     | 'combo1m'
+    | 'react60fps'
     | 'sort1m'
     | 'filter1m'
     | 'resize100c'
@@ -223,7 +225,9 @@ function parseQueryConfig(): {
                 ? 'group1m'
                 : rawMode === 'combo1m'
                   ? 'combo1m'
-                  : rawMode === 'sort1m'
+                  : rawMode === 'react60fps'
+                    ? 'react60fps'
+                    : rawMode === 'sort1m'
               ? 'sort1m'
               : rawMode === 'filter1m'
                 ? 'filter1m'
@@ -2107,6 +2111,9 @@ export function App() {
   }
   if (mode === 'combo1m') {
     return <Combo1mBench rowCount={rowCount} />
+  }
+  if (mode === 'react60fps') {
+    return <React60fpsBench />
   }
 
   if (

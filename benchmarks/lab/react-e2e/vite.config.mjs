@@ -19,6 +19,11 @@ const tableCoreEntry = process.env.TABLE_CORE_ENTRY
   : path.resolve(repoRoot, 'packages/table-core/dist/index.js')
 const tableCoreDistDir = path.dirname(tableCoreEntry)
 
+const reactTableEntry = process.env.REACT_TABLE_ENTRY
+  ? path.resolve(process.env.REACT_TABLE_ENTRY)
+  : path.resolve(repoRoot, 'packages/react-table/dist/index.js')
+const reactTableDistDir = path.dirname(reactTableEntry)
+
 const outDir = process.env.E2E_OUT_DIR
   ? path.resolve(process.env.E2E_OUT_DIR)
   : path.resolve(__dirname, 'dist')
@@ -43,13 +48,11 @@ export default defineConfig({
       },
       {
         find: /^@tanstack\/react-table$/,
-        replacement: toPosix(
-          path.resolve(repoRoot, 'packages/react-table/dist/index.js'),
-        ),
+        replacement: toPosix(reactTableEntry),
       },
       {
         find: /^@tanstack\/react-table\/([^/]+)$/,
-        replacement: `${toPosix(path.resolve(repoRoot, 'packages/react-table/dist'))}/$1.js`,
+        replacement: `${toPosix(reactTableDistDir)}/$1.js`,
       },
       {
         find: /^@tanstack\/react-virtual$/,
