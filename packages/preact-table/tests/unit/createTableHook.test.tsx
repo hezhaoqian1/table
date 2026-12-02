@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/preact'
+import { memo } from 'preact/compat'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import { act } from 'preact/test-utils'
 import { rowSelectionFeature, tableFeatures } from '@tanstack/table-core'
@@ -374,5 +375,355 @@ describe('createTableHook runtime', () => {
     expect(() => render(<MissingHeaderContext />)).toThrow(
       '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component',
     )
+  })
+
+  test('keeps AppTable context stable across inline options re-renders and reuses pre-bound AppCell/AppHeader/AppFooter extras cleanly', () => {
+    const contextConsumerCaptor = vi.fn()
+    const stableData = [{ id: '1', name: 'Ada' }]
+
+    function ContextConsumer() {
+      const table = appTable.useTableContext<Person>()
+      contextConsumerCaptor()
+      return (
+        <output aria-label="Consumer row">
+          {table.getRowModel().rows[0]?.original.name}
+        </output>
+      )
+    }
+
+    const MemoConsumer = memo(ContextConsumer)
+
+    function InlineAppTableHarness() {
+      const [tick, setTick] = useState(0)
+      const table = appTable.useAppTable(
+        {
+          data: stableData,
+          columns,
+        },
+        () => null,
+      )
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <table.AppTable>
+          <MemoConsumer />
+          <output aria-label="Owner tick">{tick}</output>
+          <table.AppHeader header={header}>
+            {(h) => (
+              <output aria-label="Header out">
+                <h.FlexRender />
+              </output>
+            )}
+          </table.AppHeader>
+          <table.AppCell cell={cell}>
+            {(c) => (
+              <output aria-label="Cell out">
+                <c.FlexRender />
+              </output>
+            )}
+          </table.AppCell>
+          <table.AppFooter header={header}>
+            {(f) => (
+              <output aria-label="Footer out">
+                <f.FlexRender />
+              </output>
+            )}
+          </table.AppFooter>
+          <button onClick={() => setTick((t) => t + 1)}>Tick owner</button>
+        </table.AppTable>
+      )
+    }
+
+    render(<InlineAppTableHarness />)
+
+    expect(outputText('Consumer row')).toBe('Ada')
+    expect(outputText('Header out')).toBe('Header name')
+    expect(outputText('Cell out')).toBe('ADA')
+    expect(outputText('Footer out')).toBe('Name footer')
+    expect(contextConsumerCaptor).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      click('Tick owner')
+    })
+    act(() => {
+      click('Tick owner')
+    })
+
+    expect(outputText('Owner tick')).toBe('2')
+    expect(outputText('Header out')).toBe('Header name')
+    expect(outputText('Cell out')).toBe('ADA')
+    expect(outputText('Footer out')).toBe('Name footer')
+    expect(contextConsumerCaptor).toHaveBeenCalledTimes(1)
+  })
+
+  test('isolates bound FlexRender tracker cache across distinct tables and custom getContext overrides', () => {
+    const customCtxFeature = {
+      assignCellPrototype: (prototype: Record<string, unknown>) => {
+        prototype.getContext = function () {
+          return {
+            renderValue: () => 'CUSTOM_B_CTX',
+          }
+        }
+      },
+    }
+    const customContexts = createTableHookContexts<typeof features, Person>()
+    const customHook = createTableHook({
+      features: tableFeatures({
+        ...features,
+        customCtxFeature: customCtxFeature as never,
+      }),
+      tableContext: customContexts.tableContext as never,
+      cellContext: customContexts.cellContext as never,
+      headerContext: customContexts.headerContext as never,
+    })
+
+    const plainCols = [
+      { id: 'name', accessorKey: 'name' as const, header: 'Name' },
+    ]
+    const dataA: Array<Person> = [{ id: 'a1', name: 'Alice' }]
+    const dataB: Array<Person> = [{ id: 'b1', name: 'Bob' }]
+
+    function CrossTableHarness() {
+      const tableA = appTable.useAppTable({ data: dataA, columns: plainCols })
+      const tableB = customHook.useAppTable({
+        data: dataB,
+        columns: plainCols as never,
+      })
+      const cellA = tableA.getRowModel().rows[0]!.getAllCells()[0]!
+      const cellB = tableB.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <>
+          <tableA.AppCell cell={cellA}>
+            {(c) => (
+              <output aria-label="Own cell A">
+                <c.FlexRender />
+              </output>
+            )}
+          </tableA.AppCell>
+          <tableA.AppCell cell={cellB as never}>
+            {(c) => (
+              <output aria-label="Cross cell B">
+                <c.FlexRender />
+              </output>
+            )}
+          </tableA.AppCell>
+          <tableA.AppCell cell={cellA}>
+            {(c) => (
+              <output aria-label="Own cell A again">
+                <c.FlexRender />
+              </output>
+            )}
+          </tableA.AppCell>
+        </>
+      )
+    }
+
+    render(<CrossTableHarness />)
+    expect(outputText('Own cell A')).toBe('Alice')
+    expect(outputText('Cross cell B')).toBe('CUSTOM_B_CTX')
+    expect(outputText('Own cell A again')).toBe('Alice')
+  })
+
+  test('shares cellExtras on own table _cellPrototype while preserving cross-table ping-pong and prototype collision safety', () => {
+    function BadgeA() {
+      const cell = contexts.useCellContext<string>()
+      return <span>A:{cell.getValue()}</span>
+    }
+
+    function BadgeB() {
+      const cell = contextsB.useCellContext<string>()
+      return <span>B:{cell.getValue()}</span>
+    }
+
+    const contextsB = createTableHookContexts<typeof features, Person>()
+    const hookA = createTableHook({
+      features,
+      tableContext: contexts.tableContext,
+      cellContext: contexts.cellContext,
+      headerContext: contexts.headerContext,
+      cellComponents: { Badge: BadgeA },
+    })
+    const hookB = createTableHook({
+      features,
+      tableContext: contextsB.tableContext,
+      cellContext: contextsB.cellContext,
+      headerContext: contextsB.headerContext,
+      cellComponents: { Badge: BadgeB },
+    })
+
+    const plainCols = [
+      { id: 'name', accessorKey: 'name' as const, header: 'Name' },
+    ]
+    const dataA: Array<Person> = [
+      { id: 'a1', name: 'Alice' },
+      { id: 'a2', name: 'Alan' },
+    ]
+    const dataB: Array<Person> = [{ id: 'b1', name: 'Bob' }]
+
+    let capturedCellA1: unknown
+    let capturedCellA2: unknown
+    let capturedCellB1: unknown
+
+    function PingPongHarness() {
+      const tableA = hookA.useAppTable({ data: dataA, columns: plainCols })
+      const tableB = hookB.useAppTable({ data: dataB, columns: plainCols })
+      const cellA1 = tableA.getRowModel().rows[0]!.getAllCells()[0]!
+      const cellA2 = tableA.getRowModel().rows[1]!.getAllCells()[0]!
+      const cellB1 = tableB.getRowModel().rows[0]!.getAllCells()[0]!
+      capturedCellA1 = cellA1
+      capturedCellA2 = cellA2
+      capturedCellB1 = cellB1
+
+      return (
+        <>
+          <tableB.AppCell cell={cellA1}>
+            {(c) => (
+              <output aria-label="A1 via B">
+                <c.Badge />
+              </output>
+            )}
+          </tableB.AppCell>
+          <tableA.AppCell cell={cellA1}>
+            {(c) => (
+              <output aria-label="A1 via A">
+                <c.Badge />
+              </output>
+            )}
+          </tableA.AppCell>
+          <tableA.AppCell cell={cellA2}>
+            {(c) => (
+              <output aria-label="A2 via A">
+                <c.Badge />
+              </output>
+            )}
+          </tableA.AppCell>
+          <tableB.AppCell cell={cellB1}>
+            {(c) => (
+              <output aria-label="B1 via B">
+                <c.Badge />
+              </output>
+            )}
+          </tableB.AppCell>
+        </>
+      )
+    }
+
+    render(<PingPongHarness />)
+    expect(outputText('A1 via B')).toBe('B:Alice')
+    expect(outputText('A1 via A')).toBe('A:Alice')
+    expect(outputText('A2 via A')).toBe('A:Alan')
+    expect(outputText('B1 via B')).toBe('B:Bob')
+    expect(Object.hasOwn(capturedCellA2 as object, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(capturedCellA2 as object, 'Badge')).toBe(false)
+    expect(Object.hasOwn(capturedCellB1 as object, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(capturedCellA1 as object, 'FlexRender')).toBe(true)
+
+    cleanup()
+
+    const protoMethodFeature = {
+      assignCellPrototype: (prototype: Record<string, unknown>) => {
+        prototype.customProtoTag = () => 'ORIGINAL_PROTO'
+      },
+    }
+    const collisionContexts = createTableHookContexts<
+      typeof features,
+      Person
+    >()
+    function CollidingTag() {
+      return <span>COMPONENT_TAG</span>
+    }
+    const collisionHook = createTableHook({
+      features: tableFeatures({
+        ...features,
+        protoMethodFeature: protoMethodFeature as never,
+      }),
+      tableContext: collisionContexts.tableContext as never,
+      cellContext: collisionContexts.cellContext as never,
+      headerContext: collisionContexts.headerContext as never,
+      cellComponents: { customProtoTag: CollidingTag },
+    })
+
+    let unvisitedCell: unknown
+    function CollisionHarness() {
+      const table = collisionHook.useAppTable({
+        data: dataA,
+        columns: plainCols as never,
+      })
+      const cell0 = table.getRowModel().rows[0]!.getAllCells()[0]!
+      unvisitedCell = table.getRowModel().rows[1]!.getAllCells()[0]!
+      return (
+        <table.AppCell cell={cell0}>
+          {(c) => (
+            <output aria-label="Colliding cell">
+              <c.customProtoTag />
+            </output>
+          )}
+        </table.AppCell>
+      )
+    }
+
+    render(<CollisionHarness />)
+    expect(outputText('Colliding cell')).toBe('COMPONENT_TAG')
+    expect(
+      (
+        unvisitedCell as { customProtoTag: () => string }
+      ).customProtoTag(),
+    ).toBe('ORIGINAL_PROTO')
+
+    cleanup()
+
+    const initDataFeature = {
+      initCellInstanceData: (cell: Record<string, unknown>) => {
+        cell.InitBadge = 'SHADOWED_OWN_VALUE'
+      },
+    }
+    const initContexts = createTableHookContexts<typeof features, Person>()
+    function InitBadgeComp() {
+      const cell = initContexts.useCellContext<string>()
+      return <span>INIT_COMP:{cell.getValue()}</span>
+    }
+    const initHook = createTableHook({
+      features: tableFeatures({
+        ...features,
+        initDataFeature: initDataFeature as never,
+      }),
+      tableContext: initContexts.tableContext as never,
+      cellContext: initContexts.cellContext as never,
+      headerContext: initContexts.headerContext as never,
+      cellComponents: { InitBadge: InitBadgeComp },
+    })
+
+    function InitCollisionHarness() {
+      const table = initHook.useAppTable({
+        data: dataA,
+        columns: plainCols as never,
+      })
+      const cell0 = table.getRowModel().rows[0]!.getAllCells()[0]!
+      const cell1 = table.getRowModel().rows[1]!.getAllCells()[0]!
+      return (
+        <>
+          <table.AppCell cell={cell0}>
+            {(c) => (
+              <output aria-label="Init badge 0">
+                <c.InitBadge />
+              </output>
+            )}
+          </table.AppCell>
+          <table.AppCell cell={cell1}>
+            {(c) => (
+              <output aria-label="Init badge 1">
+                <c.InitBadge />
+              </output>
+            )}
+          </table.AppCell>
+        </>
+      )
+    }
+
+    render(<InitCollisionHarness />)
+    expect(outputText('Init badge 0')).toBe('INIT_COMP:Alice')
+    expect(outputText('Init badge 1')).toBe('INIT_COMP:Alan')
   })
 })
