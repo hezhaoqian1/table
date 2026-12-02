@@ -1213,4 +1213,32 @@ describe('FlexRender and flexRender fast paths & component semantics', () => {
     expect(screen.getByTestId('pid-forged').textContent).toBe('RealName')
     expect(screen.getByTestId('pid-canon-after').textContent).toBe('RealName')
   })
+
+  test('flexRender handles key in props without React jsx-runtime warnings and tolerates nullish runtime props', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    function LabelComp({ label }: { label?: string }) {
+      return <span data-testid="key-label">{label ?? 'empty'}</span>
+    }
+
+    const keyedEl = flexRender(LabelComp, {
+      key: 'explicit-key',
+      label: 'hello',
+    } as { label: string }) as React.ReactElement
+
+    expect(keyedEl.key).toBe('explicit-key')
+    render(keyedEl)
+    expect(screen.getByTestId('key-label').textContent).toBe('hello')
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(warnSpy).not.toHaveBeenCalled()
+
+    cleanup()
+    const nullishEl = flexRender(
+      LabelComp,
+      undefined as unknown as { label?: string },
+    )
+    render(<>{nullishEl}</>)
+    expect(screen.getByTestId('key-label').textContent).toBe('empty')
+  })
 })

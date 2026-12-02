@@ -1,4 +1,4 @@
-import React from 'react'
+import { createElement } from 'react'
 import {
   getCanonicalStockSources,
   getTableStockTracker,
@@ -170,6 +170,19 @@ function computePlainAccessorKey(
   return undefined
 }
 
+function createComponentElement<TProps extends object>(
+  Component: ComponentType<TProps>,
+  props: TProps,
+): JSX.Element {
+  // Spread props containing a `key` fall back to `createElement` so React 18/19
+  // extracts `key` cleanly without dev warnings from `jsx` runtime.
+  const rawProps: unknown = props
+  if (typeof rawProps === 'object' && rawProps !== null && 'key' in rawProps) {
+    return createElement(Component, props)
+  }
+  return <Component {...props} />
+}
+
 /**
  * If rendering headers, cells, or footers with custom markup, use flexRender instead of `cell.getValue()` or `cell.renderValue()`.
  * @example flexRender(cell.column.columnDef.cell, cell.getContext())
@@ -183,8 +196,7 @@ export function flexRender<TProps extends object>(
   }
 
   if (isReactComponent<TProps>(Comp)) {
-    const Component = Comp
-    return <Component {...props} />
+    return createComponentElement(Comp, props)
   }
 
   return Comp
@@ -303,12 +315,13 @@ function renderCellTemplate<
       }
       return formatDefaultCellValue(cell.getContext().renderValue())
     }
-    const Component = comp as ComponentType<ReturnType<typeof cell.getContext>>
-    return <Component {...cell.getContext()} />
+    return createComponentElement(
+      comp as ComponentType<ReturnType<typeof cell.getContext>>,
+      cell.getContext(),
+    )
   }
   if (isExoticComponent<ReturnType<typeof cell.getContext>>(comp)) {
-    const Component = comp
-    return <Component {...cell.getContext()} />
+    return createComponentElement(comp, cell.getContext())
   }
   return comp as ReactNode
 }
@@ -366,14 +379,13 @@ export function renderHeaderDirect<
         header.getContext().header.column.columnDef,
       )
     }
-    const Component = comp as ComponentType<
-      ReturnType<typeof header.getContext>
-    >
-    return <Component {...header.getContext()} />
+    return createComponentElement(
+      comp as ComponentType<ReturnType<typeof header.getContext>>,
+      header.getContext(),
+    )
   }
   if (isExoticComponent<ReturnType<typeof header.getContext>>(comp)) {
-    const Component = comp
-    return <Component {...header.getContext()} />
+    return createComponentElement(comp, header.getContext())
   }
   return comp as ReactNode
 }
@@ -388,8 +400,7 @@ export function renderFooterDirect<
     return null
   }
   if (isReactComponent<ReturnType<typeof footer.getContext>>(comp)) {
-    const Component = comp
-    return <Component {...footer.getContext()} />
+    return createComponentElement(comp, footer.getContext())
   }
   return comp as ReactNode
 }
