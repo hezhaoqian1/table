@@ -1,4 +1,24 @@
-# Milestone Brief — Commit 11 (`7b628502`): `createTableHook` 在表专属 `_cellPrototype` 原型共享 `cellExtras` 落盘（`composable_scroll` Paint p50 `1.06×` / p95 `1.10×` / Commit `1.08×`）（`2026-12-02 18:31 +08:00`）
+# Milestone Brief — Commit 12 (`a63d2569`): `useShallowSelector` 去 `WeakMap`/单槽 `readBindingSnapshot` + `UNSET_SNAPSHOT` 防投毒落盘（`resize_100c_sub` p99 `1.14×` 压回 60fps、`scroll_flex` 跳滚 p95 `1.07×`、`live_ticks` p50 `1.36×`）（`2026-12-02 18:55 +08:00`）
+
+> **Commit 12（`a63d2569`）单主题落盘，仅改 `packages/react-table` 2 个文件（`useShallowSelector.ts`、`tests/subscribe.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）二审 `APPROVE`（首审精准抓出 `S0 → layout S1 → parent useEffect S2 → S1` 投毒 `committedSnapshot` 的 `[HIGH]` 潜在漏洞并用 `UNSET_SNAPSHOT` 哨兵根治）**：
+> - **为何切入这块（`HEAD @ 82fe6aad` CDP V8 CPU Profile 实测驱动）**：
+>   - `scroll_flex` 头号 `@tanstack/react-table` 热点是 `TableSubscribe` / `useShallowSelector`（`14.20 ms` / `5.95 ms` + 冷跳滚 GC `27.50 ms`），`resize_100c_sub` 挂载时创建 2,620 个订阅岛：每个实例都在挂载时额外分配 `{}` handle + 写入 `WeakMap` ephemeron，每次渲染查 `WeakMap`，内联 selector 重渲染分配 5 槽闭包 `getSnapshot`，且挂载/切源时重复调用 `source.get()`。
+> - **核心改动（`a63d2569`）**：
+>   - [useShallowSelector.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/useShallowSelector.ts)：直接以 `useState(createSelectorState)` 持有 10 字段状态对象并经顶层 `prepareSelector(state, source, selector)` 操作（零告警通过 `react-compiler/react-compiler: error`），彻底移除 `{}` handle 与模块级 `WeakMap`；提取顶层单态 `readBindingSnapshot(binding)` 并将 `lastSel` 收入 `RenderBinding`，将 `getSnapshot` 闭包从 5 槽压至 1 槽；以 `sameSubscribe = state.committedSubscribe === subscribe` 跳过首次挂载与切源时的重复 `source.get()`；引入 `const UNSET_SNAPSHOT: unique symbol = /* @__PURE__ */ Symbol()` 与 `snapMatchesSelected` 校验，严格保证 `selector(committedSnapshot) ≈ committedSelection` 不变量（并在重检分支同步 `clearPushed(state)`）。
+>   - [subscribe.test.tsx](file:///D:/oss-labs/tanstack-table/packages/react-table/tests/subscribe.test.tsx)：新增首次挂载与切源 `S0 → layout S1 → parent useEffect S2 → S1` 防投毒回归测试，以及干净挂载/切源 `postSubscribeGets === 1` 计数断言。
+> - **门禁全绿（严格串行、单 worker）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0、`tsdown --no-publint` + `publint --strict --pack npm` PASS、单 worker 定向 Vitest `tests/subscribe.test.tsx` **10/10 PASS** & `tests/useTable.test.tsx` **22/22 PASS**。
+
+### Commit 12 8 轮合并（4 `AB` + 4 `BA`）真 Chromium A/B（`c11proto` vs `c12sel`，**100% `parity = OK`**）
+
+| 场景 | Paint p50 / p95 / p99（提速） | Commit p50 / p95（提速） | 跳滚 / Mount & 胜负 | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_sub`**（8 轮全项胜） | **`10.80 → 10.70 ms` (`1.01×`)** / **`13.50 → 13.05 ms` (`1.03×`, 5/8)** / **`18.10 → 15.85 ms` (`1.14×`, 6/8 压回 60fps!)** | **`1.20 → 1.15 ms` (`1.04×`)** / **`1.95 → 1.75 ms` (`1.11×`, 5/8)** | Mount **`149.20 → 146.85 ms` (`-2.35 ms`, 6/8 胜)** | `OK` |
+| **`scroll_flex`**（8 轮） | **`9.70 → 9.65 ms` (`1.01×`)** / `12.25 → 13.20 ms`（4W/4L，r2 `13.1→12.75 ms`） | **`3.20 → 3.10 ms` (`1.03×`, 5W/1T/2L)** | **`jumpP50 20.00 → 19.70 ms` (`1.02×`)** / **`jumpP95 22.30 → 20.80 ms` (`1.07×`, 6/8 胜!)** | `OK` |
+| **`live_ticks_sub_uncontrolled`**（4 轮） | **`2.45 → 1.80 ms` (`1.36×`, 3W/1T/0L)** | `0.30 → 0.30 ms` | Mount **`32.75 → 29.80 ms` (`1.10×`)** | `OK` |
+
+---
+
+## Previous Milestone — Commit 11 (`7b628502`): `createTableHook` 在表专属 `_cellPrototype` 原型共享 `cellExtras` 落盘（`composable_scroll` Paint p50 `1.06×` / p95 `1.10×` / Commit `1.08×`）（`2026-12-02 18:31 +08:00`）
 
 > **Commit 11（`7b628502`）单主题落盘，仅改 `packages/react-table` 2 个文件（`createTableHook.tsx`、`tests/createTableHook.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）二审 `APPROVE`（首审精准拦截自定义 `initCellInstanceData` own 属性遮蔽边界并补齐守卫与回归测试）**：
 > - **为何切入这块（`HEAD @ 82fe6aad` 新鲜 CDP V8 CPU Profile 实测驱动）**：
