@@ -6,10 +6,33 @@ import type {
 
 export type PreactTableReactivityBindings = RenderPhaseReactivityBindings
 
+type ListenerEntry<T> = {
+  next: (value: T) => void
+  gen: number
+  prev: ListenerEntry<T> | undefined
+  nextEntry: ListenerEntry<T> | undefined
+  unsubscribed: boolean
+}
+
+const NOOP_SUBSCRIPTION = {
+  unsubscribe: () => {},
+}
+
 const controlledModeSetters = /* @__PURE__ */ new WeakMap<
   object,
   (active: boolean) => void
 >()
+
+const singleArgSources = /* @__PURE__ */ new WeakSet<object>()
+
+/**
+ * Internal check used by `useShallowSelector` to identify `preactReactivity`
+ * readonly atoms whose `subscribe` callback is always invoked with the current
+ * snapshot as argument 0, allowing a zero-rest-array 1-arg listener.
+ */
+export function isSingleArgSource(source: object): boolean {
+  return singleArgSources.has(source)
+}
 
 /**
  * Internal hook used by `useTable` to toggle O(1) cached readonly-atom reads
@@ -36,7 +59,10 @@ export function setPreactReactivityControlledMode(
  * When `useTable` confirms no controlled `options.state` is active or pending
  * commit, readonly-atom `.get()` reads directly from the memoized computed
  * `reactiveAtom` in O(1) instead of recomputing and shallow-comparing snapshots
- * on every read.
+ * on every read. Subscribers to each readonly atom are multiplexed over a
+ * single reactive effect so hundreds or thousands of fine-grained `<Subscribe>`
+ * islands avoid per-subscriber effect creation, dependency relinking, and
+ * teardown during 60fps scrolling and column resizing.
  */
 export function preactReactivity(): PreactTableReactivityBindings {
   const commitAtom = createAtom(0)
@@ -85,10 +111,146 @@ export function preactReactivity(): PreactTableReactivityBindings {
         { compare },
       )
 
-      return {
-        get: () => (controlledActive ? getSnapshot() : reactiveAtom.get()),
-        subscribe: reactiveAtom.subscribe.bind(reactiveAtom),
+      let head: ListenerEntry<T> | undefined
+      let tail: ListenerEntry<T> | undefined
+      let cursor: ListenerEntry<T> | undefined
+      let listenerCount = 0
+      let dirtySub: { unsubscribe: () => void } | undefined
+      let upstreamSub: { unsubscribe: () => void } | undefined
+      let notifyGen = 0
+      const reentrant: { seq: number; value: T | undefined } = {
+        seq: 0,
+        value: undefined,
       }
+
+      const onUpstreamDirty = (nextValue: T) => {
+        reentrant.seq++
+        reentrant.value = nextValue
+      }
+
+      const dispatch = (initialValue: T) => {
+        const activeUpstream = upstreamSub
+        let value = initialValue
+        let skipEntry: ListenerEntry<T> | undefined
+        let updated = true
+        let seenSeq = reentrant.seq
+        try {
+          while (updated) {
+            updated = false
+            const gen = ++notifyGen
+            let entry = head
+            while (entry !== undefined) {
+              cursor = entry.nextEntry
+              if (entry.gen < gen && entry !== skipEntry) {
+                entry.next(value)
+                if (upstreamSub !== activeUpstream) {
+                  return
+                }
+                if (reentrant.seq !== seenSeq) {
+                  seenSeq = reentrant.seq
+                  const nextValue = reentrant.value as T
+                  if (!Object.is(value, nextValue)) {
+                    value = nextValue
+                    skipEntry = entry
+                    updated = true
+                    break
+                  }
+                }
+              }
+              entry = cursor
+            }
+          }
+        } finally {
+          if (upstreamSub === activeUpstream) {
+            cursor = undefined
+            reentrant.value = undefined
+          }
+        }
+      }
+
+      const subscribe = (
+        observerOrFn:
+          | ((value: T) => void)
+          | { next?: (value: T) => void },
+      ) => {
+        const raw: unknown = observerOrFn
+        const next =
+          typeof raw === 'function'
+            ? (raw as (value: T) => void)
+            : typeof raw === 'object' &&
+                raw !== null &&
+                typeof (raw as { next?: unknown }).next === 'function'
+              ? (
+                  raw as { next: (value: T) => void }
+                ).next.bind(raw)
+              : undefined
+
+        if (!next) {
+          return NOOP_SUBSCRIPTION
+        }
+
+        if (listenerCount === 0) {
+          dirtySub = reactiveAtom.subscribe(onUpstreamDirty)
+          upstreamSub = reactiveAtom.subscribe(dispatch)
+        }
+
+        const entry: ListenerEntry<T> = {
+          next,
+          gen: notifyGen,
+          prev: tail,
+          nextEntry: undefined,
+          unsubscribed: false,
+        }
+        if (tail !== undefined) {
+          tail.nextEntry = entry
+        } else {
+          head = entry
+        }
+        tail = entry
+        listenerCount++
+
+        return {
+          unsubscribe: () => {
+            if (entry.unsubscribed) {
+              return
+            }
+            entry.unsubscribed = true
+            if (cursor === entry) {
+              cursor = entry.nextEntry
+            }
+            if (entry.prev !== undefined) {
+              entry.prev.nextEntry = entry.nextEntry
+            } else {
+              head = entry.nextEntry
+            }
+            if (entry.nextEntry !== undefined) {
+              entry.nextEntry.prev = entry.prev
+            } else {
+              tail = entry.prev
+            }
+            entry.prev = undefined
+            entry.nextEntry = undefined
+            listenerCount--
+            if (listenerCount === 0) {
+              cursor = undefined
+              reentrant.value = undefined
+              const sub = upstreamSub
+              const dSub = dirtySub
+              upstreamSub = undefined
+              dirtySub = undefined
+              sub?.unsubscribe()
+              dSub?.unsubscribe()
+            }
+          },
+        }
+      }
+
+      const readonlyAtom = {
+        get: () => (controlledActive ? getSnapshot() : reactiveAtom.get()),
+        subscribe,
+      }
+      singleArgSources.add(readonlyAtom)
+      return readonlyAtom
     },
     createWritableAtom: <T>(value: T, atomOptions?: TableAtomOptions<T>) => {
       return createAtom(value, {

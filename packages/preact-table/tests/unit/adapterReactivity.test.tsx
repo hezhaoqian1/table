@@ -11,6 +11,7 @@ import {
 import { createAtom } from '@tanstack/preact-store'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { useTable } from '../../src'
+import { isSingleArgSource, preactReactivity } from '../../src/reactivity'
 import type {
   ColumnDef,
   OnChangeFn,
@@ -607,5 +608,244 @@ describe('Preact adapter reactivity and lifecycle', () => {
 
     expect(firstHandler).toHaveBeenCalledTimes(1)
     expect(secondHandler).toHaveBeenCalledTimes(1)
+  })
+
+  test('multiplexes readonly-atom subscriptions cleanly across duplicate fns, observer objects, mid-notify add/remove, and full teardown/reattach', () => {
+    const reactivity = preactReactivity()
+    const base = reactivity.createWritableAtom(0)
+    let resolverCalls = 0
+    const readonlyAtom = reactivity.createReadonlyAtom(() => {
+      resolverCalls++
+      return base.get() * 10
+    })
+    expect(isSingleArgSource(readonlyAtom)).toBe(true)
+    expect(isSingleArgSource(base)).toBe(false)
+
+    const calls: Array<string> = []
+    const sharedFn = (v: number) => {
+      calls.push(`shared:${v}`)
+    }
+
+    // 1. Duplicate function references stay independent; double-unsubscribe is idempotent
+    const s1 = readonlyAtom.subscribe(sharedFn)
+    const s2 = readonlyAtom.subscribe(sharedFn)
+    expect(resolverCalls).toBe(1) // single upstream effect regardless of subscriber count
+
+    base.set(1)
+    expect(calls).toEqual(['shared:10', 'shared:10'])
+
+    calls.length = 0
+    s1.unsubscribe()
+    s1.unsubscribe() // idempotent
+    base.set(2)
+    expect(calls).toEqual(['shared:20'])
+
+    // 2. Observer object preserves `this` binding; empty observer is a safe no-op
+    const observer = {
+      prefix: 'obs',
+      next(v: number) {
+        calls.push(`${this.prefix}:${v}`)
+      },
+    }
+    const sObs = readonlyAtom.subscribe(observer)
+    const sEmpty = readonlyAtom.subscribe({})
+
+    calls.length = 0
+    base.set(3)
+    expect(calls).toEqual(['shared:30', 'obs:30'])
+
+    // 3. Mid-notification subscribe (must NOT fire for current emission) & mid-notification unsubscribe
+    let lateSub: { unsubscribe: () => void } | undefined
+    let midRemoved = false
+    const sLateAdder = readonlyAtom.subscribe((v) => {
+      calls.push(`adder:${v}`)
+      if (!lateSub) {
+        lateSub = readonlyAtom.subscribe((lv) => {
+          calls.push(`late:${lv}`)
+        })
+      }
+      if (!midRemoved) {
+        midRemoved = true
+        sVictim.unsubscribe()
+      }
+    })
+    const sVictim = readonlyAtom.subscribe((v) => {
+      calls.push(`victim:${v}`)
+    })
+
+    calls.length = 0
+    base.set(4)
+    expect(calls).toEqual(['shared:40', 'obs:40', 'adder:40'])
+
+    // Next emission notifies the newly added late subscriber
+    calls.length = 0
+    base.set(5)
+    expect(calls).toEqual(['shared:50', 'obs:50', 'adder:50', 'late:50'])
+
+    // 4. Full teardown stops upstream evaluation; re-subscribing re-attaches cleanly
+    s2.unsubscribe()
+    sObs.unsubscribe()
+    sEmpty.unsubscribe()
+    sLateAdder.unsubscribe()
+    lateSub!.unsubscribe()
+
+    const resolverBeforeIdle = resolverCalls
+    base.set(6)
+    expect(resolverCalls).toBe(resolverBeforeIdle)
+
+    const reattached: Array<number> = []
+    const sRe = readonlyAtom.subscribe((v) => reattached.push(v))
+    expect(reattached).toEqual([])
+    base.set(7)
+    expect(reattached).toEqual([70])
+    sRe.unsubscribe()
+  })
+
+  test('delivers monotonic latest values without stale out-of-order emissions or self-recursion loops on re-entrant writes', () => {
+    const reactivity = preactReactivity()
+    const base = reactivity.createWritableAtom(0)
+    const readonlyAtom = reactivity.createReadonlyAtom(() => base.get() * 10)
+
+    const logZ: Array<number> = []
+    const logA: Array<number> = []
+    const logB: Array<number> = []
+    const logLate: Array<number> = []
+    let lateSub: { unsubscribe: () => void } | undefined
+
+    const sZ = readonlyAtom.subscribe((v) => {
+      logZ.push(v)
+    })
+    const sA = readonlyAtom.subscribe((v) => {
+      logA.push(v)
+      if (v === 10) {
+        lateSub = readonlyAtom.subscribe((lv) => {
+          logLate.push(lv)
+        })
+        base.set(2)
+      }
+    })
+    const sB = readonlyAtom.subscribe((v) => {
+      logB.push(v)
+      if (v === 20) {
+        base.set(3)
+      }
+    })
+
+    base.set(1)
+
+    // No listener ever receives stale 10 after 20/30; values are strictly monotonic
+    expect(logZ).toEqual([10, 20, 30])
+    expect(logA).toEqual([10, 30])
+    expect(logB).toEqual([20])
+    expect(logLate).toEqual([30])
+    expect(readonlyAtom.get()).toBe(30)
+
+    sZ.unsubscribe()
+    sA.unsubscribe()
+    sB.unsubscribe()
+    lateSub?.unsubscribe()
+
+    // Self-writing listener must not infinitely recurse on its own write
+    const selfBase = reactivity.createWritableAtom(0)
+    const selfReadonly = reactivity.createReadonlyAtom(() => selfBase.get())
+    const selfSeen: Array<number> = []
+    const sSelf = selfReadonly.subscribe((v) => {
+      selfSeen.push(v)
+      if (selfSeen.length < 5) {
+        selfBase.set(v + 1)
+      }
+    })
+
+    selfBase.set(1)
+    expect(selfSeen).toEqual([1])
+    expect(selfReadonly.get()).toBe(2)
+    sSelf.unsubscribe()
+  })
+
+  test('handles linked-list cursor unlinks, teardown-reattach re-entrancy, revert writes, external atom re-entrancy, and listener throws cleanly', () => {
+    const reactivity = preactReactivity()
+    const extAtom = createAtom(0)
+    const ro = reactivity.createReadonlyAtom(() => extAtom.get() * 10)
+
+    // 1. Reverse-order mid-dispatch unsubscribe of next+1 (C) then next (B) + self (A), while D still runs
+    const log1: Array<string> = []
+    let subA!: { unsubscribe: () => void }
+    let subB!: { unsubscribe: () => void }
+    let subC!: { unsubscribe: () => void }
+    let subD!: { unsubscribe: () => void }
+    subA = ro.subscribe((v) => {
+      log1.push(`A:${v}`)
+      subC.unsubscribe()
+      subB.unsubscribe()
+      subA.unsubscribe()
+    })
+    subB = ro.subscribe((v) => log1.push(`B:${v}`))
+    subC = ro.subscribe((v) => log1.push(`C:${v}`))
+    subD = ro.subscribe((v) => log1.push(`D:${v}`))
+
+    extAtom.set(1)
+    expect(log1).toEqual(['A:10', 'D:10'])
+    subD.unsubscribe()
+
+    // 2. Full teardown + synchronous re-subscribe + re-entrant write inside same listener
+    const log2: Array<string> = []
+    let sOld!: { unsubscribe: () => void }
+    let sNew: { unsubscribe: () => void } | undefined
+    sOld = ro.subscribe((v) => {
+      log2.push(`old:${v}`)
+      sOld.unsubscribe()
+      sNew = ro.subscribe((nv) => log2.push(`new:${nv}`))
+      extAtom.set(2)
+    })
+
+    extAtom.set(10)
+    expect(log2).toEqual(['old:100', 'new:20'])
+    sNew!.unsubscribe()
+
+    // 3. Re-entrant write + revert back to same value inside listener does not double-emit
+    const log3: Array<string> = []
+    const s3a = ro.subscribe((v) => {
+      log3.push(`3a:${v}`)
+      if (v === 30) {
+        extAtom.set(99)
+        extAtom.set(3)
+      }
+    })
+    const s3b = ro.subscribe((v) => log3.push(`3b:${v}`))
+    extAtom.set(3)
+    expect(log3).toEqual(['3a:30', '3b:30'])
+    s3a.unsubscribe()
+    s3b.unsubscribe()
+
+    // 4. External atom re-entrant write is observed by dirty watcher synchronously
+    const log4: Array<string> = []
+    const s4a = ro.subscribe((v) => {
+      log4.push(`4a:${v}`)
+      if (v === 40) {
+        extAtom.set(5)
+      }
+    })
+    const s4b = ro.subscribe((v) => log4.push(`4b:${v}`))
+    extAtom.set(4)
+    expect(log4).toEqual(['4a:40', '4b:50'])
+    s4a.unsubscribe()
+    s4b.unsubscribe()
+
+    // 5. Listener throw cleans up dispatch cursor/dirty state so subsequent emissions succeed
+    const log5: Array<string> = []
+    let shouldThrow = true
+    const s5a = ro.subscribe((v) => {
+      if (shouldThrow) {
+        shouldThrow = false
+        throw new Error('boom')
+      }
+      log5.push(`5a:${v}`)
+    })
+    const s5b = ro.subscribe((v) => log5.push(`5b:${v}`))
+    expect(() => extAtom.set(6)).toThrow('boom')
+    extAtom.set(7)
+    expect(log5).toEqual(['5a:70', '5b:70'])
+    s5a.unsubscribe()
+    s5b.unsubscribe()
   })
 })
