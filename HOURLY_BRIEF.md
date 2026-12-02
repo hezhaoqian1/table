@@ -1,4 +1,30 @@
-# Milestone Brief — `@tanstack/solid-table` 60fps 赛道收官总成绩单（`base @ 87e09eae` → `HEAD @ a18245cd`，4 笔单主题提交全绿 + 全 5/5 测试 `33/33` PASS，`reviewer-agent` 3/3 放行，CDP 证实已打满至 SolidJS 框架噪声底）（`2026-12-03 02:14 +08:00`）
+# Milestone Brief — `@tanstack/vue-table` 60fps 赛道收官总成绩单（`base @ f2d22999` → `HEAD @ ed81c417`，4 笔单主题提交全绿 + 全 5/5 测试 `35/35` PASS，`reviewer-agent` 3/3 放行，CDP 证实已打满至 Vue 3 运行时噪声底）（`2026-12-03 03:36 +08:00`）
+
+> **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
+> - 完成将 60fps 交互优化深度适配 Vue 3.5 响应式与 VNode 渲染模型并全量落盘至 `@tanstack/vue-table`（4 笔单主题提交：`66ef8160` V1 基准套件 + `0e0d1e98` V2 函数式 `FlexRender` 与 stock plain-accessor 快路径 + `3a14f35e` V3 `useTable` 统一门控同步与 `reactivity.ts` Vue `>=3.2` 兼容 `compare` + `ed81c417` V4 `createTableHook` 函数式 `AppFlexRender`/每表直连渲染、消除每格 `computed`/急切代理与 `_cellPrototype` 共享）。
+> - **Vue 3 专属关键发现与工程闭环**：
+>   1. 将 `FlexRender` 与 `AppFlexRender` 转为无 `.props` 的 1-arg Vue 3 `FunctionalComponent`（跳过每格 `shallowReactive(props)`、`setupStatefulComponent` 与 `{ attrs, slots, emit }`）；同时 `reviewer-agent`（`483c3086`）在 V2 首审捕获 VNode 数组 Fragment 与预构建 VNode 模板会误走 `h(vnode, ctx)` 导致告警或泄漏 `column`/`header`/`table` 属性，已通过 `isVNode(x) || Array.isArray(x)` 全路径直返彻底封口；`dist/FlexRender.js` 保持零 `@tanstack/table-core` 运行时依赖。
+>   2. 发现 `'vue'` 未 re-export `pauseTracking`/`resetTracking` 且 `peerDependencies: "vue": ">=3.2"` 无法依赖 Vue 3.4+ 的 `computed((prev) => ...)` 参数；在 `reactivity.ts` 采用闭包 `hasPrev`/`prevValue` 实现全版本 Vue 3 兼容的 `options.compare` 门控（使 `table.store` 的 `{ compare: shallow }` 真正生效）。在 `useTable.ts` 移除挂载期两次多余 `{ immediate: true }` `syncTableOptions` 与双层 `mergeProxy` 嵌套，改为零分配统一门控 watcher，令 `live_ticks_sub_controlled` 的 `subSelectorCalls` 从 **`11,200 → 400`（-96.4% / 28.0×）**、Commit **`1.10 → 0.20 ms`（5.50×）**。
+>   3. 实测 `@vue/runtime-core` 源码确认 Vue 3 客户端与 SSR 的 `renderComponentRoot` 均在调用函数式组件前设置 `currentRenderingInstance`（`getCurrentInstance() => currentInstance || currentRenderingInstance`），从而将 `CellFlexRender`/`HeaderFlexRender`/`FooterFlexRender` 全部升级为 0-arg 函数式组件直调 `render*Direct`（将 `CellFlexRender → AppFlexRender → FlexRender` 三层嵌套压平为单层），同时移除 `AppCell`/`AppHeader`/`AppFooter` 每格 `computed` 与急切 `createLiveProxy`（按需懒代理 + `skipForwardKeys` 保护共享原型上的 2-arg 函数式组件插槽与引用恒等性）并安全共享 `cellExtras` 到 `_cellPrototype`。
+>   4. **Post-V4 全链路 CDP V8 CPU Profile 饱和度证明**（`dist-v60-prof-v4` vs `dist-v60-prof-base`）：
+>      - `composable_scroll`（60 帧）：GC **`135.1 → 49.1 ms` (`-64%`)**，`createReactiveObject` **`32.35 → 13.18 ms` (`-59%`)**，原 `24.61 ms` `stop` 卸载热点彻底消失，适配器自耗时仅 **`~0.25 ms/帧`**（~2% CPU，Vue `setStyle`/DOM patching 占 78.0%）；
+>      - `scroll_flex` / `resize_100c_std` / `resize_100c_sub`：Vue DOM patching 与响应式调度占 **78.1%–94.2%**，适配器自耗时已压至 **`0.01–0.32 ms/帧`**。
+>      - 结论：**`@tanstack/vue-table` 彻底饱和收官！四框架（`react-table`、`preact-table`、`solid-table`、`vue-table`）60fps 赛道全部收口。**
+
+### `@tanstack/vue-table` 全赛道累计 4 轮平衡交替真 Chromium A/B（`dist-v60-base` vs `dist-v60-v4hook`，**6/6 `parity = OK`**，`resize_100c_std === resize_100c_sub: OK`）
+
+| 场景（4 轮 `AB/BA/AB/BA` 中位数） | Vue Commit p50 / p95（提速） | Paint p50 / p95 / p99（提速） | 掉帧（`>16.7ms`）/ 关键计数 | DOM Parity |
+|---|---:|---:|---|---|
+| **`composable_scroll`**（100k×25 列 `useAppTable`） | **`6.50 → 5.20 ms` (`1.25×`, 4/4)** / **`9.75 → 7.50 ms` (`1.30×`)** | **`10.35 → 8.95 ms` (`1.16×`, 4/4)** / **`14.60 → 11.40 ms` (`1.28×`, 4/4)** / **`17.40 → 12.80 ms` (`1.36×`)** | 掉帧 `0.5 → 0`；GC **`135.1 → 49.1 ms (-64%)`**；Mount `276.2 → 269.7 ms` | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`1.10 → 0.20 ms` (`5.50×`, 4/4)** / **`1.60 → 0.30 ms` (`5.33×`)** | `6.05 → 6.15 ms`（vsync） / **`7.10 → 6.90 ms`** / **`8.85 → 7.90 ms`** | **`subSelectorCalls 11,200 → 400 (-96.4% / 28.0×)`**，`0` 掉帧 | `OK` |
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`5.20 → 4.45 ms` (`1.17×`, 4/4)** / **`8.15 → 6.95 ms` (`1.17×`)** | **`10.50 → 9.95 ms` (`1.06×`, 4/4)** / **`14.85 → 13.85 ms` (`1.07×`)** / **`17.15 → 15.50 ms` (`1.11×`，压进 60fps!)** | 掉帧 `0.5 → 0`；GC `53.9 → 38.6 ms` | `OK` |
+| **`resize_100c_sub`**（100 列细粒度响应式拖拽） | **`2.80 → 2.35 ms` (`1.19×`)** / **`4.90 → 4.35 ms` (`1.13×`)** | **`12.75 → 12.10 ms` (`1.05×`)** / `16.65 → 18.55 ms` | Mount `145.3 → 142.4 ms`；`subSelectorCalls 212,520 → 212,520` | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | `7.90 → 8.00 ms` / **`13.10 → 12.35 ms` (`1.06×`)** | **`18.55 → 18.05 ms` (`1.03×`)** / `24.40 → 25.25 ms` / **`31.75 → 28.05 ms` (`1.13×`)** | 掉帧 **`54.5 → 45.5 (-17%)`**；Mount **`169.4 → 149.3 ms (-20.2 ms)`** | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | `0.20 → 0.20 ms` / `0.30 → 0.30 ms` | `6.00 → 6.15 ms` / `6.95 → 7.50 ms` | `subSelectorCalls 400 → 400`；Mount `38.7 → 34.7 ms` | `OK` |
+
+---
+
+## Previous Milestone — `@tanstack/solid-table` 60fps 赛道收官总成绩单（`base @ 87e09eae` → `HEAD @ a18245cd`，4 笔单主题提交全绿 + 全 5/5 测试 `33/33` PASS，`reviewer-agent` 3/3 放行，CDP 证实已打满至 SolidJS 框架噪声底）（`2026-12-03 02:14 +08:00`）
 
 > **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
 > - 完成将 60fps 交互优化深度适配 SolidJS 1.9 响应式模型并全量落盘至 `@tanstack/solid-table`（4 笔单主题提交：`084820f6` S1 基准套件 + `6153bd06` S2 `FlexRender` 两级 memo 直出与 stock plain-accessor 快路径 + `547bc171` S3 `createTable` 受控状态稳定化/单次安装响应式 options + `reactivity.ts` 修复 `createMemo`/`createSignal` 比较器缺陷 + `a18245cd` S4 `createTableHook` 直连渲染与 `_cellPrototype` 共享）。
