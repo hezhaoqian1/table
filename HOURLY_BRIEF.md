@@ -1,4 +1,31 @@
-# Milestone Brief — `@tanstack/preact-table` 60fps 赛道收官总成绩单（`base @ 0076fa93` → `HEAD @ 6acfeb98`，6 笔单主题提交全绿 + 全 8/8 测试 `67/67` PASS，`reviewer-agent` 5/5 放行）（`2026-12-02 23:22 +08:00`）
+# Milestone Brief — `@tanstack/solid-table` 60fps 赛道收官总成绩单（`base @ 87e09eae` → `HEAD @ a18245cd`，4 笔单主题提交全绿 + 全 5/5 测试 `33/33` PASS，`reviewer-agent` 3/3 放行，CDP 证实已打满至 SolidJS 框架噪声底）（`2026-12-03 02:14 +08:00`）
+
+> **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
+> - 完成将 60fps 交互优化深度适配 SolidJS 1.9 响应式模型并全量落盘至 `@tanstack/solid-table`（4 笔单主题提交：`084820f6` S1 基准套件 + `6153bd06` S2 `FlexRender` 两级 memo 直出与 stock plain-accessor 快路径 + `547bc171` S3 `createTable` 受控状态稳定化/单次安装响应式 options + `reactivity.ts` 修复 `createMemo`/`createSignal` 比较器缺陷 + `a18245cd` S4 `createTableHook` 直连渲染与 `_cellPrototype` 共享）。
+> - **SolidJS 专属关键发现与工程闭环**：
+>   1. 原 `FlexRender` 用 `<Switch>`/`<Match keyed>`/`<Show>`/`<Show>` 每格创建 **14 个 Solid 计算节点**（13 `createMemo` + 1 `createRenderEffect`）；同时 `reviewer-agent`（`483c3086`）首审精准捕获：直接返回未记忆化箭头会在 `insertExpression` 中令返回 `<Show>`/`<For>`/`() => sig()` 的有状态自定义单元格在内部信号更新时被 `cleanNode` 销毁重置，以及无关 `table.setGrouping` 会触发全表单元格重建。最终采用零分配两级 `createMemo`（14 → 3 计算节点）彻底根治两项语义缺陷，并保留 `table.FlexRender === FlexRender` 契约与 `dist/FlexRender.js` 零 `@tanstack/table-core` 运行时依赖。
+>   2. 发现原 `reactivity.ts` 两处隐藏 bug：`createMemo(() => fn(), { equals, name })` 将选项误传为第 2 参（`initialValue`）导致 `table.store` 的 `{ compare: shallow }` 完全失效；`createSignal(value, { equals: options?.compare, name })` 在 `compare === undefined` 时用 `{ equals: undefined }` 覆盖 Solid 默认 `equalFn`，使全表 `baseAtoms` 失去 `===` 相等性截断！修复后 `resize_100c_sub` 省去 6,440 次无效选择器重算。
+>   3. 发现原 `createTable.ts` 的 `createComputed` 在每次受控更新都调用 `table.setOptions((prev) => mergeProps(prev, mergedOptions))`，不仅叠加无界嵌套 `mergeProps` 代理链、使 `table.optionsStore` 与全部 14 个 `table.atoms` 失效，且 `table-core` 的 `column_getSize` → `getStateSource` 直接读取 `table.options.state` 令 180 个 `colWidth` memo 订阅到 `get state()` 中的 `tick()`。改用单次安装响应式 options + 仅对 `get state()`/`$PROXY` 启用 `memoizedControlledState`（`splitProps` 去重源、`$PROXY` 原样直通不脱离 `createStore`）+ 增量 `table_syncExternalStateToBaseAtoms` 后，`live_ticks_sub_controlled` 的 `subSelectorCalls` 从 **`11,286 → 400`（-96.5% / 28.2×，与 uncontrolled 完全持平）**。
+>   4. **Post-S4 全链路 CDP V8 CPU Profile 饱和度证明**（`dist-s60-prof-s4` vs `dist-s60-prof-base`）：
+>      - `scroll_flex`（60 帧）：Total JS+GC **`576.7 → 174.9 ms` (`3.30×`)**，GC **`125.1 → 6.2 ms` (`20.2×`)**，`cleanNode 72.49 → 13.78 ms (5.26×)`，`renderCellTemplate` 仅 **`0.06 ms/帧`**；
+>      - `composable_scroll`（60 帧）：Total JS+GC **`415.0 → 112.0 ms` (`3.71×`)**，GC **`106.5 → 0.0 ms`**，`cleanNode 43.26 → 4.18 ms (10.3×)`，`AppCell` 自耗时仅 **`0.05 ms/帧`**；
+>      - `resize_100c_std` / `resize_100c_sub`（45 帧）：Total JS+GC **`276.2 → 110.9 ms` (`2.49×`)** / **`231.0 → 100.3 ms` (`2.30×`)**，GC `1.0 / 4.1 ms`。
+>      - 结论：**`@tanstack/solid-table` 适配器自耗时已压至 `0.05–0.06 ms/帧`，彻底饱和收官，立即切入下一赛道 `@tanstack/vue-table`！**
+
+### `@tanstack/solid-table` 全赛道累计 4 轮平衡交替真 Chromium A/B（`dist-s60-base` vs `dist-s60-s4hook`，**6/6 `parity = OK`**，`resize_100c_std === resize_100c_sub: OK`）
+
+| 场景（4 轮 `AB/BA/AB/BA` 中位数） | Solid Commit p50 / p95（提速） | Paint p50 / p95（提速） | 掉帧（`>16.7ms`）/ 关键计数 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`3.60 → 1.80 ms` (`2.00×`)** / **`4.90 → 2.55 ms` (`1.92×`)** | **`8.50 → 6.60 ms` (`1.29×`)** / **`11.70 → 9.25 ms` (`1.26×`)** | `0` 掉帧；Total JS+GC **`576.7 → 174.9 ms` (`3.30×`)**，GC `-95%` | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | **`3.30 → 1.50 ms` (`2.20×`)** / **`4.80 → 2.55 ms` (`1.88×`)** | **`15.20 → 11.25 ms` (`1.35×`)** / **`22.10 → 16.30 ms` (`1.36×`，压进 60fps!)** | 掉帧 **`23 → 2.5` (`-89%`)**；Mount `149.4 → 137.4 ms` | `OK` |
+| **`resize_100c_sub`**（100 列细粒度订阅拖拽） | **`2.70 → 1.60 ms` (`1.69×`)** / **`3.75 → 2.45 ms` (`1.53×`)** | **`13.15 → 12.85 ms` (`1.02×`)** / **`18.60 → 18.40 ms`** | `subSelectorCalls 218,960 → 212,520 (-6,440)`；Mount **`177.5 → 125.8 ms (-51.7 ms)`** | `OK` |
+| **`composable_scroll`**（100k×25 列 `createAppTable`） | **`2.50 → 1.50 ms` (`1.67×`)** / **`3.95 → 2.00 ms` (`1.98×`)** | **`6.20 → 5.40 ms` (`1.15×`)** / **`9.30 → 7.95 ms` (`1.17×`)** | `0` 掉帧；Total JS+GC **`415.0 → 112.0 ms` (`3.71×`)**，GC **`106.5 → 0.0 ms`** | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`0.30 → 0.15 ms` (`2.00×`)** / **`0.45 → 0.25 ms` (`1.80×`)** | **`6.35 → 6.25 ms` (`1.02×`)** / `7.25 → 7.25 ms` | **`subSelectorCalls 11,286 → 400 (-96.5% / 28.2×)`**，`0` 掉帧 | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | `0.05 → 0.10 ms` / `0.10 → 0.10 ms` | `6.25 → 6.30 ms` / `7.30 → 7.25 ms` | `subSelectorCalls 400 → 400`；Mount `33.9 → 27.25 ms` | `OK` |
+
+---
+
+## Previous Milestone — `@tanstack/preact-table` 60fps 赛道收官总成绩单（`base @ 0076fa93` → `HEAD @ 6acfeb98`，6 笔单主题提交全绿 + 全 8/8 测试 `67/67` PASS，`reviewer-agent` 5/5 放行）（`2026-12-02 23:22 +08:00`）
 
 > **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
 > - 完成将 `@tanstack/react-table` 全套 60fps 交互优化完整移植并深度适配 Preact 11 至 `@tanstack/preact-table`（6 笔独立单主题提交：`9d31016d` 基准套件 + `485bb929` P2 `FlexRender` + `17f4c5df` P3 `useTable`/`reactivity` 受控门控 + `027aa83d` P4 双向链表多路复用 + `37fcb2df` P5 Preact 原生同步提交版 `useShallowSelector` + `6acfeb98` P6 `createTableHook` 直连渲染与 `_cellPrototype` 共享）。

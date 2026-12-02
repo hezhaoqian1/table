@@ -5,26 +5,37 @@
   - `reviewer-agent`（只读黑脸审查官）：`483c3086-dc75-4217-a63b-7b997d956ef2`（2026-12-02 13:12 接替运行 ~18h / transcript `2.08 MB` 的旧会话 `3056ed85`）
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-4944`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-5569`）。
 
-### `reviewer-agent` 轮换交接（`2026-12-02 23:22 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮）
-- **当前已批准基线（`HEAD = 6acfeb98`，`@tanstack/react-table` + `@tanstack/preact-table` 双赛道收官）**：
+### `reviewer-agent` 轮换交接（`2026-12-03 02:14 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮 + `solid-table` 3 轮）
+- **当前已批准基线（`HEAD = a18245cd`，`@tanstack/react-table` + `@tanstack/preact-table` + `@tanstack/solid-table` 三赛道收官）**：
   - `@tanstack/table-core`（至 `d531b4f9`，未再触碰）：73/73 Vitest **`1,637/1,637` PASS**，`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B`、`constructTable = 5,990 / 6,000 B`）。
   - `@tanstack/react-table`（`f7562c47`..`f62f9629`，15 笔代码提交 + `0076fa93` 收官记录）：8/8 Vitest `75/75` PASS，饱和收官。
-  - `@tanstack/preact-table`（`9d31016d`..`6acfeb98`，1 笔基准 + 5 笔代码提交 P2–P6）：严格串行单 worker 全量 **8/8 Vitest `67/67` PASS**，`tsc --noEmit`、`eslint ./src --max-warnings=0`、`tsdown --no-publint`、`publint --strict --pack npm` 全绿；`dist/FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部 `dist/*.d.ts` 零内部符号泄漏；全 6 场景 4 轮累计真 Chromium A/B（`dist-p60-base` vs `dist-p60-p6hook`，6/6 `parity = OK`）：`resize_100c_sub` Commit `1.35→0.50 ms (2.70×)` / Paint `11.05→9.75 ms (1.13×)` / 掉帧 `-60%` / Mount `-16.05 ms`、`live_ticks_sub` Commit `2.65/2.45→0.20 ms (13.25×/12.25×)` / `subSelectorCalls 24,400→400` / `memoGridRenders 61→1`、`resize_100c_std` Commit `4.65→4.05 ms (1.15×)` / 掉帧 `14.5→6.5 (-55%)`、`scroll_flex` Commit `5.55→5.00 ms (1.11×)` / p95 `16.75→15.85 ms (1.06×)`、`composable_scroll` `tableContextRenders 122→2`（R3 Commit `4.0→3.0 ms 1.33×` / Paint `8.0→6.3 ms 1.27×`）。
+  - `@tanstack/preact-table`（`9d31016d`..`6acfeb98`，6 笔代码提交 + `87e09eae` 收官记录）：8/8 Vitest `67/67` PASS，饱和收官。
+  - `@tanstack/solid-table`（`084820f6`..`a18245cd`，1 笔基准 + 3 笔代码提交 S2–S4）：严格串行单 worker 全量 **5/5 Vitest `33/33` PASS**，`tsc --noEmit`、`eslint ./src --max-warnings=0`、`tsdown --no-publint`、`publint --strict --pack npm` 全绿；`table.FlexRender === FlexRender` 保持；`dist/FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部 `dist/*.d.ts` 零内部符号泄漏；4 轮累计真 Chromium A/B（`dist-s60-base` vs `dist-s60-s4hook`，6/6 `parity = OK`）：`scroll_flex` Commit `3.60→1.80 ms (2.00×)` / Paint `8.50→6.60 ms (1.29×)`、`resize_100c_std` Commit `3.30→1.50 ms (2.20×)` / Paint p95 `22.10→16.30 ms (1.36×)` / 掉帧 `23→2.5 (-89%)`、`resize_100c_sub` Commit `2.70→1.60 ms (1.69×)` / Mount `-51.7 ms` / `subSel -6,440`、`composable_scroll` Commit `2.50→1.50 ms (1.67×)` / Paint `6.20→5.40 ms (1.15×)`、`live_ticks_sub_controlled` Commit `0.30→0.15 ms (2.00×)` / `subSel 11,286→400 (-96.5%)`；CDP 实测 Total JS+GC 降 `2.30×–3.71×`、适配器自耗时 `0.05–0.06 ms/帧`。
 - **审查硬线**：
   1. 只读复审，不改文件；
   2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
   3. 严守 `table-core` `everything <= 30,000 B` 与 `constructTable <= 6,000 B`（绝不修改 `size-limit` 配置）。
 - **本赛道新踩坑**：
+  - SolidJS `insertExpression` 在 `createRenderEffect` 内循环解包函数子节点（`while (typeof v === 'function') v = v()`）：若组件返回未记忆化箭头函数且子组件返回 `<Show>`/`<For>`/`() => sig()`，内部信号更新会直接 `cleanNode` 销毁重跑父组件工厂函数！必须用两级 `createMemo`（key memo 截断无关信号 + render memo 持有子树 `Owner`）或对静态无分组 `CellFlexRender` 直接同步返回。
+  - SolidJS `createMemo(fn, initialValue, options)` 的 `options` 在第 3 参，且 `Object.assign({}, { equals: equalFn }, options)` 会在显式传入 `{ equals: undefined }` 时彻底关闭默认 `===` 比较器；构造 Solid 信号选项时 `compare === undefined` 必须省略 `equals` 键。
+  - SolidJS `table.options` 若保留静态 `state: storeState` 或 `state: { get slice() }`，切勿浅拷贝替换，否则用户调用 `table.setOptions((prev) => ({ ...prev, ... }))` 会脱离原 store/getter；仅应对 `get state()` 访问器或 `$PROXY` options 做浅等 memo 化并对 `$PROXY` `rawState` 原样直通。
   - Preact 11 `useEffect` 在每次更新/卸载会排 `rAF + setTimeout(35) + setTimeout(0)` 拖慢 60fps 帧绘制；订阅类热 hook 应使用 `useIsomorphicLayoutEffect`。
   - Preact 11 ErrorBoundary 捕获渲染抛错后不会清空 `c._renderCallbacks` 且 `options.diffed` 会覆写 `_args`，恢复渲染时可能连续两次调用同一个 `useLayoutEffect` 覆盖 `_cleanup`；订阅型 layout effect 必须在状态中保存 `unsubscribe` 句柄并在入口先防御性退订。
   - 绝不要在共享实体原型（`_rowPrototype`/`_cellPrototype`/`_headerPrototype`）上挂 `Object.defineProperty` getter->data 转换陷阱，否则会把原型退化为 V8 慢字典模式，导致 10 万行表挂载退化 `+5~11 ms`；用 `reactivity` 无枚举一次性捕获钩子可保持纯 V8 快原型。
   - `run-react60fps-chrome-ab.mjs` 奇数轮（3 轮 `AB/BA/AB`）在 `scroll_flex` 10 万行堆切页时存在 `A` 先跑两次的顺序偏置；A/B 验证须用偶数平衡轮（4–6 轮）。
 
-## 一、已完成并提交的工作（最新 `HEAD = 6acfeb98`）
+## 一、已完成并提交的工作（最新 `HEAD = a18245cd`）
 
-- **`@tanstack/preact-table` 60fps 交互卡顿赛道（`9d31016d`..`6acfeb98`，6 笔单主题提交全绿 + 红队 5 轮 `APPROVE`）**：
+- **`@tanstack/solid-table` 60fps 交互卡顿赛道（`084820f6`..`a18245cd`，4 笔单主题提交全绿 + 红队 3 轮 `APPROVE`）**：
+  - 41. `084820f6`（Commit S1）：`test(lab): add 60fps real-Chromium solid-table benchmark suite`（`benchmarks/lab/solid-e2e/` 6 场景镜像套件，兼容 `run-react60fps-chrome-ab.mjs`）。
+  - 42. `6153bd06`（Commit S2）：`perf(solid-table): replace Switch/Match/Show in FlexRender with two-memo renderer and stock plain-accessor fast path`（`FlexRender.tsx` + `stockDefaultsProbe.ts` + `createTable.ts` + `index.tsx` + `flex-render.tsx` + 5 tests；14→3 计算节点；`scroll_flex` Commit `2.06×` / Paint `1.30×`，`resize_100c_std` Commit `1.46×` / Paint p95 `1.25×`，`composable_scroll` Commit `1.52×`）。
+  - 43. `547bc171`（Commit S3）：`perf(solid-table): stabilize controlled state reads, avoid repeated mergeProps wrapping, and fix reactivity atom equality options`（`createTable.ts` + `reactivity.ts` + 4 tests；`live_ticks_sub_controlled` `subSel 11,286→400 (-96.5% / 28.2×)` / Commit `1.75×`，`resize_100c_sub` `subSel -6,440` / Mount `-18.65 ms`）。
+  - 44. `a18245cd`（Commit S4）：`perf(solid-table): bypass FlexRender wrapper and share cellExtras on _cellPrototype in createTableHook`（`createTableHook.tsx` + 3 tests；`composable_scroll` Commit `1.65→1.45 ms (1.14×)` / p95 `2.30→2.10 ms`）。
+  - **下一赛道**：按既定顺序无缝切入 **`@tanstack/vue-table`**（离线链接依赖、审计 `packages/vue-table/src/`、建立 `benchmarks/lab/vue-e2e/` 60fps 基准、逐块优化并严格 A/B + 红队审查提交）。
+
+- **`@tanstack/preact-table` 60fps 交互卡顿赛道（`9d31016d`..`87e09eae`，6 笔代码 + 收官记录全绿 + 红队 5 轮 `APPROVE`）**：
   - 34. `9d31016d`（Commit P1）：`test(lab): add 60fps real-Chromium preact-table benchmark suite`（`benchmarks/lab/preact-e2e/` 6 场景镜像套件，兼容 `run-react60fps-chrome-ab.mjs`）。
   - 35. `485bb929`（Commit P2）：`perf(preact-table): bind per-table FlexRender with fast-prototype plain-accessor path and null-proto plainById lookup`（`FlexRender.tsx` + `stockDefaultsProbe.ts` + `useTable.ts` + 12 tests；4/4 场景 Paint & Commit 全线提速）。
   - 36. `17f4c5df`（Commit P3）：`perf(preact-table): gate controlled publishes, cache options sync, and enable O(1) uncontrolled atom reads`（`reactivity.ts` + `useTable.ts` + 10 tests；`live_ticks` Commit `10.0×/10.5×`，`subSelectorCalls 24,400→400`，`tableContextRenders 122→2`）。
