@@ -1,7 +1,21 @@
 import { createColumnHelper as coreCreateColumnHelper } from '@tanstack/table-core'
-import { createContext, mergeProps, useContext } from 'solid-js'
+import {
+  createContext,
+  createMemo,
+  mergeProps,
+  untrack,
+  useContext,
+} from 'solid-js'
 import { createTable } from './createTable'
-import { FlexRender } from './FlexRender'
+import {
+  FlexRender,
+  getCellGroupingMode,
+  renderCellByMode,
+  renderFooterDirect,
+  renderHeaderDirect,
+} from './FlexRender'
+import { getTableStockTracker } from './stockDefaultsProbe'
+import type { TableStockTracker } from './stockDefaultsProbe'
 import type { SolidTable } from './createTable'
 import type { Component, JSXElement } from 'solid-js'
 import type {
@@ -28,6 +42,184 @@ import type {
 } from '@tanstack/table-core'
 
 export type ComponentType<T extends Record<string, any>> = Component<T>
+
+type BoundTrackerCache = {
+  table: unknown
+  tracker: TableStockTracker | undefined
+}
+
+function resolveBoundTracker(
+  cache: BoundTrackerCache,
+  table: unknown,
+): TableStockTracker | undefined {
+  if (cache.table === table) {
+    return cache.tracker
+  }
+  const tracker = getTableStockTracker(table)
+  if (cache.table === undefined && tracker !== undefined) {
+    cache.table = table
+    cache.tracker = tracker
+  }
+  return tracker
+}
+
+function createBoundFlexRenderExtras<
+  TFeatures extends TableFeatures,
+  TCellComponents extends Record<string, ComponentType<any>>,
+  THeaderComponents extends Record<string, ComponentType<any>>,
+>(
+  useCellContext: () => Cell<TFeatures, any, any>,
+  useHeaderContext: () => Header<TFeatures, any, any>,
+  ownTable: object,
+  cellComponents?: TCellComponents,
+  headerComponents?: THeaderComponents,
+) {
+  const trackerCache: BoundTrackerCache = {
+    table: undefined,
+    tracker: undefined,
+  }
+
+  function CellFlexRender(): JSXElement {
+    const cell = useCellContext()
+    const tracker = resolveBoundTracker(trackerCache, cell.table)
+    const groupingCell = cell as typeof cell & {
+      getIsAggregated?: () => boolean
+      getIsPlaceholder?: () => boolean
+    }
+
+    if (
+      groupingCell.getIsAggregated === undefined &&
+      groupingCell.getIsPlaceholder === undefined
+    ) {
+      return untrack(() => renderCellByMode(cell, 0, tracker))
+    }
+
+    let version = 0
+    let prevMode = -1
+    const modeKey = createMemo(() => {
+      const nextMode = getCellGroupingMode(cell)
+      if (nextMode !== prevMode) {
+        prevMode = nextMode
+        version++
+      }
+      return version
+    })
+    return createMemo(() => {
+      modeKey()
+      return untrack(() => renderCellByMode(cell, prevMode, tracker))
+    }) as unknown as JSXElement
+  }
+
+  function HeaderFlexRender(): JSXElement {
+    const header = useHeaderContext()
+    return untrack(() =>
+      renderHeaderDirect(
+        header,
+        resolveBoundTracker(trackerCache, header.column.table),
+      ),
+    )
+  }
+
+  function FooterFlexRender(): JSXElement {
+    const header = useHeaderContext()
+    return untrack(() => renderFooterDirect(header))
+  }
+
+  const cellExtras = {
+    FlexRender: CellFlexRender,
+    ...cellComponents,
+  }
+  const headerExtras = {
+    FlexRender: HeaderFlexRender,
+    ...headerComponents,
+  }
+  const footerExtras = {
+    FlexRender: FooterFlexRender,
+    ...headerComponents,
+  }
+  const hasUniqueCellFlexRender = cellExtras.FlexRender === CellFlexRender
+  const cellExtraKeys = Object.keys(cellExtras)
+  let patchedCellProto: object | null = null
+  let cellProtoBlocked =
+    !hasUniqueCellFlexRender ||
+    Object.getOwnPropertySymbols(cellExtras).length > 0
+
+  function attachCellExtras<TData extends RowData, TValue extends CellData>(
+    cell: Cell<TFeatures, TData, TValue>,
+  ): Cell<TFeatures, TData, TValue> &
+    TCellComponents & { FlexRender: () => JSXElement } {
+    if (!cellProtoBlocked) {
+      const cellTable = (
+        cell as unknown as {
+          table?: {
+            _cellPrototype?: object
+            _cellInstanceInitFns?: ReadonlyArray<unknown>
+          }
+        }
+      ).table
+      if (cellTable === ownTable) {
+        const proto = Object.getPrototypeOf(cell) as object | null
+        if (
+          proto !== null &&
+          proto === cellTable._cellPrototype &&
+          proto !== Object.prototype &&
+          Object.isExtensible(proto)
+        ) {
+          if (patchedCellProto !== proto) {
+            let safe = (cellTable._cellInstanceInitFns?.length ?? 0) === 0
+            if (safe) {
+              for (let i = 0; i < cellExtraKeys.length; i++) {
+                const key = cellExtraKeys[i]!
+                if (
+                  key in proto ||
+                  key === 'column' ||
+                  key === 'id' ||
+                  key === 'row' ||
+                  key === 'table' ||
+                  key === '_context'
+                ) {
+                  safe = false
+                  break
+                }
+              }
+            }
+            if (safe) {
+              Object.assign(proto, cellExtras)
+              patchedCellProto = proto
+            } else {
+              cellProtoBlocked = true
+            }
+          }
+          if (
+            (cell as unknown as { FlexRender?: unknown }).FlexRender ===
+            CellFlexRender
+          ) {
+            return cell as Cell<TFeatures, TData, TValue> &
+              TCellComponents & { FlexRender: () => JSXElement }
+          }
+        }
+      }
+    }
+    return Object.assign(cell, cellExtras) as unknown as Cell<
+      TFeatures,
+      TData,
+      TValue
+    > &
+      TCellComponents & { FlexRender: () => JSXElement }
+  }
+
+  return {
+    CellFlexRender,
+    HeaderFlexRender,
+    FooterFlexRender,
+    headerExtras,
+    footerExtras,
+    hasUniqueCellFlexRender,
+    hasUniqueHeaderFlexRender: headerExtras.FlexRender === HeaderFlexRender,
+    hasUniqueFooterFlexRender: footerExtras.FlexRender === FooterFlexRender,
+    attachCellExtras,
+  }
+}
 
 // =============================================================================
 // Enhanced Context Types with Pre-bound Components
@@ -762,33 +954,6 @@ export function createTableHook<
   }
 
   /**
-   * Context-aware FlexRender component for cells.
-   * Uses the cell from context, so no need to pass cell prop.
-   */
-  function CellFlexRender() {
-    const cell = useCellContext()
-    return <FlexRender cell={cell} />
-  }
-
-  /**
-   * Context-aware FlexRender component for headers.
-   * Uses the header from context, so no need to pass header prop.
-   */
-  function HeaderFlexRender() {
-    const header = useHeaderContext()
-    return <FlexRender header={header} />
-  }
-
-  /**
-   * Context-aware FlexRender component for footers.
-   * Uses the header from context, so no need to pass footer prop.
-   */
-  function FooterFlexRender() {
-    const header = useHeaderContext()
-    return <FlexRender footer={header} />
-  }
-
-  /**
    * Enhanced useTable hook that returns a table with App wrapper components
    * and pre-bound tableComponents attached directly to the table object.
    *
@@ -811,6 +976,27 @@ export function createTableHook<
     const table = createTable<TFeatures, TData>(
       mergedProps as TableOptions<TFeatures, TData>,
     )
+    const {
+      CellFlexRender,
+      HeaderFlexRender,
+      FooterFlexRender,
+      headerExtras,
+      footerExtras,
+      hasUniqueCellFlexRender,
+      hasUniqueHeaderFlexRender,
+      hasUniqueFooterFlexRender,
+      attachCellExtras,
+    } = createBoundFlexRenderExtras<
+      TFeatures,
+      TCellComponents,
+      THeaderComponents
+    >(
+      useCellContext,
+      useHeaderContext,
+      table,
+      cellComponents,
+      headerComponents,
+    )
 
     // AppTable - Root wrapper that provides table context
     function AppTable(props: AppTableProps): JSXElement {
@@ -828,14 +1014,17 @@ export function createTableHook<
     function AppCell<TValue extends CellData = CellData>(
       props: AppCellProps<TFeatures, TData, TValue, TCellComponents>,
     ): JSXElement {
-      const extendedCell = Object.assign(props.cell, {
-        FlexRender: CellFlexRender,
-        ...cellComponents,
-      }) as Cell<TFeatures, TData, TValue> &
-        TCellComponents & { FlexRender: () => JSXElement }
+      const cell = props.cell
+      const extendedCell =
+        hasUniqueCellFlexRender &&
+        (cell as unknown as { FlexRender?: unknown }).FlexRender ===
+          CellFlexRender
+          ? (cell as Cell<TFeatures, TData, TValue> &
+              TCellComponents & { FlexRender: () => JSXElement })
+          : attachCellExtras(cell)
 
       return (
-        <CellContext.Provider value={props.cell}>
+        <CellContext.Provider value={cell}>
           {props.children(extendedCell)}
         </CellContext.Provider>
       )
@@ -848,14 +1037,22 @@ export function createTableHook<
     function AppHeader<TValue extends CellData = CellData>(
       props: AppHeaderProps<TFeatures, TData, TValue, THeaderComponents>,
     ): JSXElement {
-      const extendedHeader = Object.assign(props.header, {
-        FlexRender: HeaderFlexRender,
-        ...headerComponents,
-      }) as Header<TFeatures, TData, TValue> &
-        THeaderComponents & { FlexRender: () => JSXElement }
+      const header = props.header
+      const extendedHeader =
+        hasUniqueHeaderFlexRender &&
+        (header as unknown as { FlexRender?: unknown }).FlexRender ===
+          HeaderFlexRender
+          ? (header as Header<TFeatures, TData, TValue> &
+              THeaderComponents & { FlexRender: () => JSXElement })
+          : (Object.assign(header, headerExtras) as Header<
+              TFeatures,
+              TData,
+              TValue
+            > &
+              THeaderComponents & { FlexRender: () => JSXElement })
 
       return (
-        <HeaderContext.Provider value={props.header}>
+        <HeaderContext.Provider value={header}>
           {props.children(extendedHeader)}
         </HeaderContext.Provider>
       )
@@ -868,14 +1065,22 @@ export function createTableHook<
     function AppFooter<TValue extends CellData = CellData>(
       props: AppHeaderProps<TFeatures, TData, TValue, THeaderComponents>,
     ): JSXElement {
-      const extendedHeader = Object.assign(props.header, {
-        FlexRender: FooterFlexRender,
-        ...headerComponents,
-      }) as Header<TFeatures, TData, TValue> &
-        THeaderComponents & { FlexRender: () => JSXElement }
+      const header = props.header
+      const extendedHeader =
+        hasUniqueFooterFlexRender &&
+        (header as unknown as { FlexRender?: unknown }).FlexRender ===
+          FooterFlexRender
+          ? (header as Header<TFeatures, TData, TValue> &
+              THeaderComponents & { FlexRender: () => JSXElement })
+          : (Object.assign(header, footerExtras) as Header<
+              TFeatures,
+              TData,
+              TValue
+            > &
+              THeaderComponents & { FlexRender: () => JSXElement })
 
       return (
-        <HeaderContext.Provider value={props.header}>
+        <HeaderContext.Provider value={header}>
           {props.children(extendedHeader)}
         </HeaderContext.Provider>
       )

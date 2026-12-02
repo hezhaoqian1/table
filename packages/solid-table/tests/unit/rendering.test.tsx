@@ -4,11 +4,15 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@solidjs/testing-library'
 import { Show, createSignal, onCleanup } from 'solid-js'
 import { createStore } from 'solid-js/store'
-import { stockFeatures } from '@tanstack/table-core'
+import {
+  createCoreRowModel,
+  stockFeatures,
+  tableFeatures,
+} from '@tanstack/table-core'
 import { FlexRender } from '../../src/FlexRender'
 import { createTable } from '../../src/createTable'
 import { createTableHook } from '../../src/createTableHook'
-import type { ColumnDef } from '@tanstack/table-core'
+import type { ColumnDef, TableFeature } from '@tanstack/table-core'
 
 afterEach(() => cleanup())
 
@@ -456,6 +460,430 @@ describe('createTableHook runtime', () => {
     expect(() => render(() => <HeaderContextFailure />)).toThrow(
       '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component',
     )
+  })
+
+  test('shares cellExtras on _cellPrototype with cross-table isolation and ping-pong safety', () => {
+    const hook = createTestHook()
+    const columnHelper = hook.createAppColumnHelper<Data>()
+    const columns = columnHelper.columns([
+      columnHelper.accessor('name', { header: 'Name' }),
+    ])
+
+    let cellA1!: ReturnType<
+      ReturnType<typeof hook.createAppTable<Data>>['getRow']
+    >['getAllCells'] extends () => Array<infer C>
+      ? C
+      : never
+    let cellA2!: typeof cellA1
+    let cellB!: typeof cellA1
+    let tableAProto!: object
+    let tableBProto!: object
+    let renderedBInA_FlexRender: unknown
+    let renderedBBackInB_FlexRender: unknown
+
+    function Harness() {
+      const tableA = hook.createAppTable({
+        data: [
+          { id: '1', name: 'Ada' },
+          { id: '2', name: 'Grace' },
+        ],
+        columns,
+      })
+      const tableB = hook.createAppTable({
+        data: [{ id: '1', name: 'Linus' }],
+        columns,
+      })
+      cellA1 = tableA.getRow('1').getAllCells()[0]!
+      cellA2 = tableA.getRow('2').getAllCells()[0]!
+      cellB = tableB.getRow('1').getAllCells()[0]!
+      tableAProto = Object.getPrototypeOf(cellA1) as object
+      tableBProto = Object.getPrototypeOf(cellB) as object
+
+      return (
+        <>
+          <tableA.AppTable>
+            <tableA.AppCell cell={cellA1}>
+              {(c) => (
+                <output aria-label="a1">
+                  <c.FlexRender />
+                </output>
+              )}
+            </tableA.AppCell>
+            <tableA.AppCell cell={cellA2}>
+              {(c) => (
+                <output aria-label="a2">
+                  <c.FlexRender />
+                </output>
+              )}
+            </tableA.AppCell>
+            <tableA.AppCell cell={cellB}>
+              {(c) => {
+                renderedBInA_FlexRender = c.FlexRender
+                return (
+                  <output aria-label="b-in-a">
+                    <c.FlexRender />
+                  </output>
+                )
+              }}
+            </tableA.AppCell>
+          </tableA.AppTable>
+          <tableB.AppTable>
+            <tableB.AppCell cell={cellB}>
+              {(c) => {
+                renderedBBackInB_FlexRender = c.FlexRender
+                return (
+                  <output aria-label="b-in-b">
+                    <c.FlexRender />
+                  </output>
+                )
+              }}
+            </tableB.AppCell>
+          </tableB.AppTable>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'a1' }).textContent).toBe('Ada')
+    expect(screen.getByRole('status', { name: 'a2' }).textContent).toBe('Grace')
+    expect(screen.getByRole('status', { name: 'b-in-a' }).textContent).toBe(
+      'Linus',
+    )
+    expect(screen.getByRole('status', { name: 'b-in-b' }).textContent).toBe(
+      'Linus',
+    )
+
+    // Own cells inherit cellExtras via _cellPrototype without per-cell own props
+    expect(Object.prototype.hasOwnProperty.call(cellA1, 'FlexRender')).toBe(
+      false,
+    )
+    expect(Object.prototype.hasOwnProperty.call(cellA2, 'FlexRender')).toBe(
+      false,
+    )
+    expect(Object.prototype.hasOwnProperty.call(tableAProto, 'FlexRender')).toBe(
+      true,
+    )
+    // Cross-table ping-pong must never pollute tableB._cellPrototype with tableA's FlexRender
+    expect(tableBProto).not.toBe(tableAProto)
+    expect((tableBProto as { FlexRender?: unknown }).FlexRender).not.toBe(
+      (tableAProto as { FlexRender?: unknown }).FlexRender,
+    )
+    expect(renderedBInA_FlexRender).toBe(
+      (tableAProto as { FlexRender?: unknown }).FlexRender,
+    )
+    expect(renderedBBackInB_FlexRender).not.toBe(renderedBInA_FlexRender)
+  })
+
+  test('falls back to per-cell Object.assign on prototype collisions, FlexRender override, and initCellInstanceData', () => {
+    const CustomFlexRender = () => <span>custom-flex</span>
+    const customInitFeature: TableFeature = {
+      initCellInstanceData: (cell) => {
+        ;(cell as unknown as { customFlag?: boolean }).customFlag = true
+      },
+    }
+
+    const collisionHook = createTableHook({
+      features: stockFeatures,
+      getRowId: (row: Data) => row.id,
+      cellComponents: {
+        getValue: CellBadge,
+      },
+    })
+
+    const overrideFlexHook = createTableHook({
+      features: stockFeatures,
+      getRowId: (row: Data) => row.id,
+      cellComponents: {
+        FlexRender: CustomFlexRender,
+      },
+    })
+
+    const initFeatureHook = createTableHook({
+      features: tableFeatures({
+        ...stockFeatures,
+        customInitFeature,
+      }),
+      getRowId: (row: Data) => row.id,
+      cellComponents: {
+        CellBadge,
+      },
+    })
+
+    let collisionCellProto!: object
+    let overrideCellProto!: object
+    let initCellProto!: object
+
+    function Harness() {
+      const t1 = collisionHook.createAppTable({
+        data: [{ id: '1', name: 'Ada' }],
+        columns: [{ accessorKey: 'name' }],
+      })
+      const c1 = t1.getRow('1').getAllCells()[0]!
+      collisionCellProto = Object.getPrototypeOf(c1) as object
+
+      const t2 = overrideFlexHook.createAppTable({
+        data: [{ id: '1', name: 'Ada' }],
+        columns: [{ accessorKey: 'name' }],
+      })
+      const c2 = t2.getRow('1').getAllCells()[0]!
+      overrideCellProto = Object.getPrototypeOf(c2) as object
+
+      const t3 = initFeatureHook.createAppTable({
+        data: [{ id: '1', name: 'Ada' }],
+        columns: [{ accessorKey: 'name' }],
+      })
+      const c3 = t3.getRow('1').getAllCells()[0]!
+      initCellProto = Object.getPrototypeOf(c3) as object
+
+      return (
+        <>
+          <t1.AppTable>
+            <t1.AppCell cell={c1}>
+              {(c) => {
+                const CollidingBadge = c.getValue as typeof CellBadge
+                return (
+                  <output aria-label="collision">
+                    <CollidingBadge />
+                  </output>
+                )
+              }}
+            </t1.AppCell>
+          </t1.AppTable>
+          <t2.AppTable>
+            <t2.AppCell cell={c2}>
+              {(c) => (
+                <output aria-label="override-flex">
+                  <c.FlexRender />
+                </output>
+              )}
+            </t2.AppCell>
+          </t2.AppTable>
+          <t3.AppTable>
+            <t3.AppCell cell={c3}>
+              {(c) => (
+                <output aria-label="init-feature">
+                  <c.FlexRender />
+                </output>
+              )}
+            </t3.AppCell>
+          </t3.AppTable>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'collision' }).textContent).toBe(
+      'cell-badge',
+    )
+    expect(
+      screen.getByRole('status', { name: 'override-flex' }).textContent,
+    ).toBe('custom-flex')
+    expect(
+      screen.getByRole('status', { name: 'init-feature' }).textContent,
+    ).toBe('Ada')
+
+    expect(
+      Object.prototype.hasOwnProperty.call(collisionCellProto, 'FlexRender'),
+    ).toBe(false)
+    expect(
+      Object.prototype.hasOwnProperty.call(overrideCellProto, 'FlexRender'),
+    ).toBe(false)
+    expect(
+      Object.prototype.hasOwnProperty.call(initCellProto, 'FlexRender'),
+    ).toBe(false)
+  })
+
+  test('CellFlexRender handles both non-grouping direct path and grouping-capable reactive path while preserving stateful custom cells', () => {
+    const minimalFeatures = tableFeatures({
+      coreRowModel: createCoreRowModel(),
+    })
+    const nonGroupingHook = createTableHook({
+      features: minimalFeatures,
+      getRowId: (row: Data) => row.id,
+      cellComponents: { CellBadge },
+    })
+    const groupingHook = createTestHook()
+
+    let ngShowExecs = 0
+    let ngShowCleanups = 0
+    let ngAccExecs = 0
+    let ngAccCleanups = 0
+    let grpShowExecs = 0
+    let grpShowCleanups = 0
+
+    function Harness() {
+      const [accSig, setAccSig] = createSignal('ng-1')
+
+      const ngTable = nonGroupingHook.createAppTable({
+        data: [{ id: '1', name: 'Ada' }],
+        columns: [
+          { id: 'plain', accessorKey: 'name' },
+          {
+            id: 'ngShow',
+            accessorKey: 'name',
+            cell: () => {
+              ngShowExecs++
+              const [editing, setEditing] = createSignal(false)
+              onCleanup(() => {
+                ngShowCleanups++
+              })
+              return (
+                <Show
+                  when={editing()}
+                  fallback={
+                    <button onClick={() => setEditing(true)}>Edit NG</button>
+                  }
+                >
+                  <span>NG-EDITING</span>
+                </Show>
+              )
+            },
+          },
+          {
+            id: 'ngAcc',
+            accessorKey: 'name',
+            cell: () => {
+              ngAccExecs++
+              onCleanup(() => {
+                ngAccCleanups++
+              })
+              return () => accSig()
+            },
+          },
+        ],
+      })
+
+      const grpTable = groupingHook.createAppTable({
+        data: [{ id: '1', name: 'Grace' }],
+        columns: [
+          { id: 'plain', accessorKey: 'name' },
+          {
+            id: 'grpShow',
+            accessorKey: 'name',
+            cell: () => {
+              grpShowExecs++
+              const [editing, setEditing] = createSignal(false)
+              onCleanup(() => {
+                grpShowCleanups++
+              })
+              return (
+                <Show
+                  when={editing()}
+                  fallback={
+                    <button onClick={() => setEditing(true)}>Edit GRP</button>
+                  }
+                >
+                  <span>GRP-EDITING</span>
+                </Show>
+              )
+            },
+          },
+        ],
+      })
+
+      const ngCells = ngTable.getRow('1').getAllCells()
+      const grpCells = grpTable.getRow('1').getAllCells()
+
+      return (
+        <>
+          <ngTable.AppTable>
+            <ngTable.AppCell cell={ngCells[0]!}>
+              {(c) => (
+                <output aria-label="ng-plain">
+                  <c.FlexRender />
+                </output>
+              )}
+            </ngTable.AppCell>
+            <ngTable.AppCell cell={ngCells[1]!}>
+              {(c) => (
+                <output aria-label="ng-show">
+                  <c.FlexRender />
+                </output>
+              )}
+            </ngTable.AppCell>
+            <ngTable.AppCell cell={ngCells[2]!}>
+              {(c) => (
+                <output aria-label="ng-acc">
+                  <c.FlexRender />
+                </output>
+              )}
+            </ngTable.AppCell>
+          </ngTable.AppTable>
+          <grpTable.AppTable>
+            <grpTable.AppCell cell={grpCells[0]!}>
+              {(c) => (
+                <output aria-label="grp-plain">
+                  <c.FlexRender />
+                </output>
+              )}
+            </grpTable.AppCell>
+            <grpTable.AppCell cell={grpCells[1]!}>
+              {(c) => (
+                <output aria-label="grp-show">
+                  <c.FlexRender />
+                </output>
+              )}
+            </grpTable.AppCell>
+          </grpTable.AppTable>
+          <button onClick={() => setAccSig('ng-2')}>Bump NG acc</button>
+          <button onClick={() => grpTable.setGrouping(['plain'])}>
+            Group hook plain
+          </button>
+          <button onClick={() => grpTable.setGrouping([])}>
+            Ungroup hook plain
+          </button>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'ng-plain' }).textContent).toBe(
+      'Ada',
+    )
+    expect(screen.getByRole('status', { name: 'ng-acc' }).textContent).toBe(
+      'ng-1',
+    )
+    expect(screen.getByRole('status', { name: 'grp-plain' }).textContent).toBe(
+      'Grace',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit NG' }))
+    expect(screen.getByRole('status', { name: 'ng-show' }).textContent).toBe(
+      'NG-EDITING',
+    )
+    expect(ngShowExecs).toBe(1)
+    expect(ngShowCleanups).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bump NG acc' }))
+    expect(screen.getByRole('status', { name: 'ng-acc' }).textContent).toBe(
+      'ng-2',
+    )
+    expect(ngAccExecs).toBe(1)
+    expect(ngAccCleanups).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GRP' }))
+    expect(screen.getByRole('status', { name: 'grp-show' }).textContent).toBe(
+      'GRP-EDITING',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Group hook plain' }))
+    expect(screen.getByRole('status', { name: 'grp-plain' }).textContent).toBe(
+      '',
+    )
+    expect(screen.getByRole('status', { name: 'grp-show' }).textContent).toBe(
+      'GRP-EDITING',
+    )
+    expect(grpShowExecs).toBe(1)
+    expect(grpShowCleanups).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ungroup hook plain' }))
+    expect(screen.getByRole('status', { name: 'grp-plain' }).textContent).toBe(
+      'Grace',
+    )
+    expect(grpShowExecs).toBe(1)
+    expect(grpShowCleanups).toBe(0)
   })
 })
 
