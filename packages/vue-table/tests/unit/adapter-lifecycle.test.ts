@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { computed, effectScope, nextTick, ref, watchEffect } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watchEffect } from 'vue'
 import { createAtom } from '@tanstack/store'
 import { stockFeatures } from '@tanstack/table-core'
 import { useTable } from '../../src/useTable'
@@ -7,6 +7,7 @@ import type {
   ColumnDef,
   OnChangeFn,
   RowSelectionState,
+  SortingState,
 } from '@tanstack/table-core'
 
 describe('Vue adapter lifecycle and reactive options', () => {
@@ -237,6 +238,133 @@ describe('Vue adapter lifecycle and reactive options', () => {
     table.toggleAllRowsSelected(true)
     expect(firstSelectionHandler).toHaveBeenCalledTimes(1)
     expect(secondSelectionHandler).toHaveBeenCalledTimes(1)
+
+    scope.stop()
+  })
+
+  test('unrelated controlled state recomputations with unchanged slices avoid redundant option syncs', async () => {
+    const tick = ref(0)
+    const sorting = ref<SortingState>([])
+    const rowSelection = ref<RowSelectionState>({})
+    const controlledState = computed(() => {
+      void tick.value
+      return {
+        sorting: sorting.value,
+        rowSelection: rowSelection.value,
+      }
+    })
+
+    const storeCaptor = vi.fn()
+    const colSizeCaptor = vi.fn<(size: number) => void>()
+    const sortingCaptor = vi.fn<(state: SortingState) => void>()
+
+    const scope = effectScope()
+    const table = scope.run(() => {
+      const table = useTable<typeof stockFeatures, Data>({
+        data: [{ id: '1', title: 'First' }],
+        columns,
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+        state: controlledState,
+        onSortingChange: (updater) => {
+          sorting.value =
+            typeof updater === 'function' ? updater(sorting.value) : updater
+        },
+      })
+
+      watchEffect(() => storeCaptor(table.store.get()), { flush: 'sync' })
+      watchEffect(() => colSizeCaptor(table.getColumn('id')!.getSize()), {
+        flush: 'sync',
+      })
+      watchEffect(() => sortingCaptor(table.atoms.sorting.get()), {
+        flush: 'sync',
+      })
+
+      return table
+    })!
+
+    const initialOptionsRef = table.options
+    expect(storeCaptor).toHaveBeenCalledTimes(1)
+    expect(colSizeCaptor).toHaveBeenCalledTimes(1)
+    expect(sortingCaptor).toHaveBeenCalledTimes(1)
+
+    // Imperative setOptions override should also survive unchanged controlled ticks.
+    table.setOptions((prev) => ({ ...prev, debugTable: true }))
+    const overriddenOptionsRef = table.options
+
+    for (let i = 0; i < 20; i++) {
+      tick.value++
+      await nextTick()
+    }
+
+    expect(overriddenOptionsRef).not.toBe(initialOptionsRef)
+    expect(table.options).toBe(overriddenOptionsRef)
+    expect(table.options.debugTable).toBe(true)
+    expect(storeCaptor).toHaveBeenCalledTimes(1)
+    expect(colSizeCaptor).toHaveBeenCalledTimes(2) // mount + imperative setOptions
+    expect(sortingCaptor).toHaveBeenCalledTimes(1)
+
+    // Actual controlled slice update still propagates immediately.
+    sorting.value = [{ id: 'id', desc: true }]
+    await nextTick()
+
+    expect(table.atoms.sorting.get()).toEqual([{ id: 'id', desc: true }])
+    expect(sortingCaptor).toHaveBeenCalledTimes(2)
+    expect(storeCaptor).toHaveBeenCalledTimes(2)
+
+    scope.stop()
+  })
+
+  test('controlled state handles undefined transitions and reactive state mutations', async () => {
+    const stateRef = ref<{ rowSelection?: RowSelectionState } | undefined>({
+      rowSelection: undefined,
+    })
+    const scope = effectScope()
+    const table = scope.run(() =>
+      useTable<typeof stockFeatures, Data>({
+        data: [{ id: '1', title: 'First' }],
+        columns,
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+        state: stateRef,
+      }),
+    )!
+
+    // Explicit `undefined` controlled slice falls back to initialState `{}` and blocks internal writes.
+    expect(table.atoms.rowSelection.get()).toEqual({})
+    table.toggleAllRowsSelected(true)
+    expect(table.atoms.rowSelection.get()).toEqual({})
+
+    // Transitioning `state` ref to `undefined` releases ownership back to baseAtoms.
+    stateRef.value = undefined
+    await nextTick()
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    // Reactive state object supports adding, updating, and deleting slice keys.
+    const reactiveState = reactive<{ rowSelection?: RowSelectionState }>({})
+    const reactiveTable = scope.run(() =>
+      useTable<typeof stockFeatures, Data>({
+        data: [{ id: '1', title: 'First' }],
+        columns,
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+        state: reactiveState,
+      }),
+    )!
+
+    reactiveTable.toggleAllRowsSelected(true)
+    expect(reactiveTable.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    reactiveState.rowSelection = {}
+    await nextTick()
+    expect(reactiveTable.atoms.rowSelection.get()).toEqual({})
+
+    delete reactiveState.rowSelection
+    await nextTick()
+    expect(reactiveTable.atoms.rowSelection.get()).toEqual({})
+
+    reactiveTable.toggleAllRowsSelected(true)
+    expect(reactiveTable.atoms.rowSelection.get()).toEqual({ 1: true })
 
     scope.stop()
   })

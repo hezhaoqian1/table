@@ -33,13 +33,25 @@ function refToReadonlyAtom<T>(
   })
 }
 
-function refToWritableAtom<T>(source: ShallowRef<T>): Atom<T> {
+function refToWritableAtom<T>(
+  source: ShallowRef<T>,
+  compare?: (prevVal: T, nextVal: T) => boolean,
+): Atom<T> {
   return Object.assign(source, {
     set: (updater: T | ((prevVal: T) => T)) => {
-      source.value =
-        typeof updater === 'function'
-          ? (updater as (prevVal: T) => T)(source.value)
-          : updater
+      if (typeof updater === 'function') {
+        const prevValue = source.value
+        const nextValue = (updater as (prevVal: T) => T)(prevValue)
+        if (compare?.(prevValue, nextValue)) {
+          return
+        }
+        source.value = nextValue
+      } else {
+        if (compare && compare(source.value, updater)) {
+          return
+        }
+        source.value = updater
+      }
     },
     get: () => source.value,
     subscribe: ((observerOrNext: Observer<T> | ((value: T) => void)) => {
@@ -73,14 +85,36 @@ export function vueReactivity(): TableReactivityBindings {
       subscriptions.clear()
     },
     schedule: (fn) => queueMicrotask(() => fn()),
-    createReadonlyAtom: <T>(fn: () => T, _options?: TableAtomOptions<T>) => {
-      return refToReadonlyAtom(computed(() => fn()))
+    createReadonlyAtom: <T>(fn: () => T, options?: TableAtomOptions<T>) => {
+      const compare = options?.compare
+      if (!compare) {
+        return refToReadonlyAtom(computed(() => fn()))
+      }
+      // Keep previous value in closure rather than relying on Vue 3.4+'s
+      // `computed((prev) => ...)` parameter so `peerDependencies: "vue": ">=3.2"`
+      // stays compatible across all supported Vue 3 versions.
+      let hasPrev = false
+      let prevValue: T
+      return refToReadonlyAtom(
+        computed(() => {
+          const nextValue = fn()
+          if (hasPrev && compare(prevValue, nextValue)) {
+            return prevValue
+          }
+          hasPrev = true
+          prevValue = nextValue
+          return nextValue
+        }),
+      )
     },
     createWritableAtom: <T>(
       value: T,
-      _options?: TableAtomOptions<T>,
+      options?: TableAtomOptions<T>,
     ): Atom<T> => {
-      return refToWritableAtom(shallowRef(value) as ShallowRef<T>)
+      return refToWritableAtom(
+        shallowRef(value) as ShallowRef<T>,
+        options?.compare,
+      )
     },
     untrack: (fn) => fn(),
     batch: (fn) => fn(),

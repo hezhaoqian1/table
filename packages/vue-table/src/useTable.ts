@@ -5,7 +5,7 @@ import {
   coreFeatures,
 } from '@tanstack/table-core'
 import { table_getDefaultColumnDef } from '@tanstack/table-core/static-functions'
-import { flatMerge, mergeProxy } from './merge-proxy'
+import { flatMerge } from './merge-proxy'
 import { vueReactivity } from './reactivity'
 import {
   bindTableStockTracker,
@@ -173,27 +173,16 @@ export type TableOptionsWithReactiveData<
     : MaybeRef<TableOptions<TFeatures, TData>[K]>
 }
 
-function getOptionsWithReactiveValues<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(options: TableOptionsWithReactiveData<TFeatures, TData>) {
-  const resolvedOptions: Record<string, unknown> = {}
-
-  for (const key of Object.keys(options)) {
-    resolvedOptions[key] = unref(
-      options[key as keyof TableOptionsWithReactiveData<TFeatures, TData>],
-    )
-  }
-
-  return mergeProxy(options, resolvedOptions)
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key)
 }
 
-function getReactiveOptionDeps<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(options: TableOptionsWithReactiveData<TFeatures, TData>) {
-  return Object.keys(options).map((key) =>
-    unref(options[key as keyof TableOptionsWithReactiveData<TFeatures, TData>]),
+function isStaticTableOptionKey(key: string): boolean {
+  return (
+    key === 'features' ||
+    key === 'atoms' ||
+    key === 'initialState' ||
+    key === 'state'
   )
 }
 
@@ -239,44 +228,50 @@ export function useTable<
     | TableOptions<TFeatures, TData>
     | TableOptionsWithReactiveData<TFeatures, TData>,
 ): VueTable<TFeatures, TData> {
-  const syncTableOptions = (
-    table: Table<TFeatures, TData>,
-    options: TableOptionsWithReactiveData<TFeatures, TData>,
-  ) => {
-    table.setOptions((prev) =>
-      flatMerge(prev, getOptionsWithReactiveValues(options)),
-    )
-  }
-
   const reactivity = vueReactivity()
   registerStockDefaultsProbe(probeStockDefaults)
   const stockTracker = createTableStockTracker()
   const { cleanupTableHook, cleanupAllHooks, getCapturedColumnFn } =
     attachStockCaptureHooks(reactivity, stockTracker)
 
-  const mergedOptions = mergeProxy(tableOptions, {
-    features: {
-      coreReactivityFeature: reactivity,
-      ...unref(tableOptions.features),
-    },
-  }) as TableOptionsWithReactiveData<TFeatures, TData>
+  const rawOptions = tableOptions as Record<string, unknown>
+  const resolvedFeatures = {
+    coreReactivityFeature: reactivity,
+    ...unref(tableOptions.features),
+  }
 
-  const resolvedOptions = mergeProxy(
-    getOptionsWithReactiveValues(mergedOptions),
-    {
-      // Remove state and onStateChange - store handles it internally
-      mergeOptions: (
-        defaultOptions: TableOptions<TFeatures, TData>,
-        newOptions: Partial<TableOptions<TFeatures, TData>>,
-      ) => {
-        return flatMerge(defaultOptions, newOptions)
-      },
+  let prevOptKeys: Array<string> = []
+  let prevOptValues: Array<unknown> = []
+  const initialOptions: Record<string, unknown> = {
+    // Remove state and onStateChange - store handles it internally
+    mergeOptions: (
+      defaultOptions: TableOptions<TFeatures, TData>,
+      newOptions: Partial<TableOptions<TFeatures, TData>>,
+    ) => {
+      return flatMerge(defaultOptions, newOptions)
     },
-  ) as TableOptions<TFeatures, TData>
+  }
+
+  for (const key in rawOptions) {
+    if (!hasOwn(rawOptions, key) || key === 'features') {
+      continue
+    }
+    const value = unref(rawOptions[key])
+    if (value !== undefined) {
+      initialOptions[key] = value
+    }
+    if (!isStaticTableOptionKey(key)) {
+      prevOptKeys.push(key)
+      prevOptValues.push(value)
+    }
+  }
+  initialOptions.features = resolvedFeatures
 
   let coreTable: Table<TFeatures, TData>
   try {
-    coreTable = constructTable(resolvedOptions)
+    coreTable = constructTable(
+      initialOptions as TableOptions<TFeatures, TData>,
+    )
   } catch (err) {
     cleanupAllHooks()
     throw err
@@ -301,46 +296,160 @@ export function useTable<
     })
   }
 
-  watch(
-    () => getReactiveOptionDeps(mergedOptions),
-    () => {
-      syncTableOptions(coreTable, mergedOptions)
-    },
-    { immediate: true },
-  )
+  const initialAtoms = coreTable.options.atoms as
+    | Record<string, unknown>
+    | undefined
+  let prevStateKeys: Array<string> = []
+  let prevStateValues: Array<unknown> = []
+  let prevHadState = false
+  const initialStateOption = initialOptions.state as
+    | Record<string, unknown>
+    | undefined
 
-  watch(
-    () => {
-      const controlledState = unref(tableOptions.state) as
-        Record<string, unknown> | undefined
-      const controlledAtoms = unref(tableOptions.atoms) as
-        Record<string, unknown> | undefined
-
-      if (!controlledState) {
-        return []
+  if (initialStateOption && typeof initialStateOption === 'object') {
+    prevHadState = true
+    for (const key in initialStateOption) {
+      if (!hasOwn(initialStateOption, key) || initialAtoms?.[key] !== undefined) {
+        continue
       }
+      prevStateKeys.push(key)
+      prevStateValues.push(initialStateOption[key])
+    }
+  }
 
-      const controlledValues: Array<unknown> = []
+  let syncVersion = 0
+  let pendingSyncOptions: Record<string, unknown> | null = null
+  let isCollectingInitialDeps = true
 
-      for (const key of Object.keys(table.initialState)) {
-        if (!(key in controlledState) || controlledAtoms?.[key] !== undefined) {
-          continue
+  try {
+    watch(
+      () => {
+        let optIdx = 0
+        let optionsChanged = false
+        let nextOptKeys: Array<string> | undefined
+        let nextOptValues: Array<unknown> | undefined
+
+        for (const key in rawOptions) {
+          if (!hasOwn(rawOptions, key) || isStaticTableOptionKey(key)) {
+            continue
+          }
+          const value = unref(rawOptions[key])
+          if (!isCollectingInitialDeps) {
+            if (
+              !optionsChanged &&
+              (optIdx >= prevOptKeys.length ||
+                prevOptKeys[optIdx] !== key ||
+                !Object.is(prevOptValues[optIdx], value))
+            ) {
+              optionsChanged = true
+              nextOptKeys = prevOptKeys.slice(0, optIdx)
+              nextOptValues = prevOptValues.slice(0, optIdx)
+            }
+            if (optionsChanged && nextOptKeys && nextOptValues) {
+              nextOptKeys.push(key)
+              nextOptValues.push(value)
+            }
+          }
+          optIdx++
+        }
+        if (
+          !isCollectingInitialDeps &&
+          !optionsChanged &&
+          optIdx !== prevOptKeys.length
+        ) {
+          optionsChanged = true
+          nextOptKeys = prevOptKeys.slice(0, optIdx)
+          nextOptValues = prevOptValues.slice(0, optIdx)
         }
 
-        // Reading only controlled state slices here lets Vue subscribe to
-        // getters/computed values that are passed through `options.state`.
-        controlledValues.push(controlledState[key])
-      }
+        const controlledState = unref(rawOptions.state) as
+          | Record<string, unknown>
+          | undefined
+        const stateObj =
+          controlledState && typeof controlledState === 'object'
+            ? controlledState
+            : undefined
+        let stateIdx = 0
+        let stateChanged = false
+        let nextStateKeys: Array<string> | undefined
+        let nextStateValues: Array<unknown> | undefined
 
-      return controlledValues
-    },
-    (controlledValues) => {
-      if (controlledValues.length > 0) {
-        syncTableOptions(coreTable, mergedOptions)
-      }
-    },
-    { immediate: true },
-  )
+        if (stateObj) {
+          for (const key in stateObj) {
+            if (!hasOwn(stateObj, key) || initialAtoms?.[key] !== undefined) {
+              continue
+            }
+            // Reading controlled state slices here subscribes to getters and
+            // reactive properties inside `options.state` without triggering
+            // `setOptions` when every slice reference is unchanged.
+            const value = stateObj[key]
+            if (!isCollectingInitialDeps) {
+              if (
+                !stateChanged &&
+                (stateIdx >= prevStateKeys.length ||
+                  prevStateKeys[stateIdx] !== key ||
+                  !Object.is(prevStateValues[stateIdx], value))
+              ) {
+                stateChanged = true
+                nextStateKeys = prevStateKeys.slice(0, stateIdx)
+                nextStateValues = prevStateValues.slice(0, stateIdx)
+              }
+              if (stateChanged && nextStateKeys && nextStateValues) {
+                nextStateKeys.push(key)
+                nextStateValues.push(value)
+              }
+            }
+            stateIdx++
+          }
+        }
+        if (
+          !isCollectingInitialDeps &&
+          !stateChanged &&
+          (stateIdx !== prevStateKeys.length || (prevHadState && !stateObj))
+        ) {
+          stateChanged = true
+          nextStateKeys = prevStateKeys.slice(0, stateIdx)
+          nextStateValues = prevStateValues.slice(0, stateIdx)
+        }
+
+        if (isCollectingInitialDeps || (!optionsChanged && !stateChanged)) {
+          return syncVersion
+        }
+
+        const nextOptions: Record<string, unknown> = {}
+        if (optionsChanged && nextOptKeys && nextOptValues) {
+          for (let i = 0; i < nextOptKeys.length; i++) {
+            const val = nextOptValues[i]
+            if (val !== undefined) {
+              nextOptions[nextOptKeys[i]!] = val
+            }
+          }
+          prevOptKeys = nextOptKeys
+          prevOptValues = nextOptValues
+        }
+
+        if (stateChanged && nextStateKeys && nextStateValues) {
+          nextOptions.state = stateObj ?? {}
+          prevStateKeys = nextStateKeys
+          prevStateValues = nextStateValues
+          prevHadState = Boolean(stateObj)
+        }
+
+        pendingSyncOptions = nextOptions
+        return ++syncVersion
+      },
+      () => {
+        if (!pendingSyncOptions) {
+          return
+        }
+        const nextOptions = pendingSyncOptions
+        pendingSyncOptions = null
+        coreTable.setOptions((prev) => flatMerge(prev, nextOptions))
+      },
+    )
+  } finally {
+    isCollectingInitialDeps = false
+  }
 
   table.Subscribe = (props: {
     children: (atoms: Table<TFeatures, TData>['atoms']) => VNode | Array<VNode>
