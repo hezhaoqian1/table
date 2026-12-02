@@ -1,12 +1,18 @@
 import { createColumnHelper as coreCreateColumnHelper } from '@tanstack/table-core'
-import { computed, defineComponent, h, inject, provide } from 'vue'
-import { FlexRender } from './FlexRender'
+import { defineComponent, inject, provide } from 'vue'
+import {
+  renderCellDirect,
+  renderFooterDirect,
+  renderHeaderDirect,
+} from './FlexRender'
 import { createLiveProxy } from './live-proxy'
 import { mergeProxy } from './merge-proxy'
+import { getTableStockTracker } from './stockDefaultsProbe'
 import { useTable } from './useTable'
+import type { TableStockTracker } from './stockDefaultsProbe'
 import type { TableOptionsWithReactiveData, VueTable } from './useTable'
 import type { FlexRenderCell, FlexRenderHeader } from './FlexRender'
-import type { Component, InjectionKey, PropType } from 'vue'
+import type { Component, FunctionalComponent, InjectionKey, PropType } from 'vue'
 import type {
   AccessorFn,
   AccessorFnColumnDef,
@@ -293,46 +299,237 @@ export interface CreateTableHookResult<
     THeaderComponents & { FlexRender: Component }
 }
 
-export const AppFlexRender = defineComponent({
-  name: 'TableFlexRender',
-  props: {
-    cell: {
-      type: Object as PropType<FlexRenderCell>,
-      default: undefined,
-    },
-    header: {
-      type: Object as PropType<FlexRenderHeader>,
-      default: undefined,
-    },
-    footer: {
-      type: Object as PropType<FlexRenderHeader>,
-      default: undefined,
-    },
-  },
-  setup(props) {
-    return () => {
-      if (props.cell) {
-        return h(FlexRender, {
-          cell: props.cell,
-        })
-      }
+export interface AppFlexRenderProps {
+  cell?: FlexRenderCell
+  header?: FlexRenderHeader
+  footer?: FlexRenderHeader
+}
 
-      if (props.header) {
-        return h(FlexRender, {
-          header: props.header,
-        })
-      }
-
-      if (props.footer) {
-        return h(FlexRender, {
-          footer: props.footer,
-        })
-      }
-
-      return null
+export const AppFlexRender: FunctionalComponent<AppFlexRenderProps> =
+  function TableFlexRender(props) {
+    if (props.cell) {
+      return renderCellDirect(
+        props.cell,
+        getTableStockTracker((props.cell as { table?: unknown }).table),
+      ) as ReturnType<FunctionalComponent<AppFlexRenderProps>>
     }
-  },
-})
+
+    if (props.header) {
+      return renderHeaderDirect(
+        props.header,
+        getTableStockTracker(
+          (props.header.column as { table?: unknown } | undefined)?.table,
+        ),
+      ) as ReturnType<FunctionalComponent<AppFlexRenderProps>>
+    }
+
+    if (props.footer) {
+      return renderFooterDirect(props.footer) as ReturnType<
+        FunctionalComponent<AppFlexRenderProps>
+      >
+    }
+
+    return null
+  }
+
+interface BoundTrackerCache {
+  table: unknown
+  tracker: TableStockTracker | undefined
+}
+
+function resolveBoundTracker(
+  cache: BoundTrackerCache,
+  table: unknown,
+): TableStockTracker | undefined {
+  if (cache.table === table) {
+    return cache.tracker
+  }
+  const tracker = getTableStockTracker(table)
+  if (cache.table === undefined && tracker !== undefined) {
+    cache.table = table
+    cache.tracker = tracker
+  }
+  return tracker
+}
+
+interface CellContextBox<TFeatures extends TableFeatures> {
+  props: { readonly cell: object }
+  read: (cell: object) => Cell<TFeatures, any, any>
+  proxy?: Cell<TFeatures, any, any>
+}
+
+interface HeaderContextBox<TFeatures extends TableFeatures> {
+  props: { readonly header: object }
+  read: (header: object) => Header<TFeatures, any, any>
+  proxy?: Header<TFeatures, any, any>
+}
+
+function createBoundFlexRenderExtras<
+  TFeatures extends TableFeatures,
+  TCellComponents extends Record<string, ComponentType<any>>,
+  THeaderComponents extends Record<string, ComponentType<any>>,
+>(
+  readCellContext: () => Cell<TFeatures, any, any>,
+  readHeaderContext: () => Header<TFeatures, any, any>,
+  ownTable: object,
+  cellComponents?: TCellComponents,
+  headerComponents?: THeaderComponents,
+) {
+  const trackerCache: BoundTrackerCache = {
+    table: undefined,
+    tracker: undefined,
+  }
+
+  const CellFlexRender: FunctionalComponent = function AppCellFlexRender() {
+    const cell = readCellContext()
+    return renderCellDirect(
+      cell,
+      resolveBoundTracker(
+        trackerCache,
+        (cell as { table?: unknown }).table,
+      ),
+    ) as ReturnType<FunctionalComponent>
+  }
+
+  const HeaderFlexRender: FunctionalComponent = function AppHeaderFlexRender() {
+    const header = readHeaderContext()
+    return renderHeaderDirect(
+      header,
+      resolveBoundTracker(
+        trackerCache,
+        (header.column as { table?: unknown } | undefined)?.table,
+      ),
+    ) as ReturnType<FunctionalComponent>
+  }
+
+  const FooterFlexRender: FunctionalComponent = function AppFooterFlexRender() {
+    const header = readHeaderContext()
+    return renderFooterDirect(header) as ReturnType<FunctionalComponent>
+  }
+
+  const cellExtras = {
+    FlexRender: CellFlexRender,
+    ...(cellComponents ?? {}),
+  }
+  const headerExtras = {
+    FlexRender: HeaderFlexRender,
+    ...(headerComponents ?? {}),
+  }
+  const footerExtras = {
+    FlexRender: FooterFlexRender,
+    ...(headerComponents ?? {}),
+  }
+  const hasUniqueCellFlexRender = cellExtras.FlexRender === CellFlexRender
+  const hasUniqueHeaderFlexRender = headerExtras.FlexRender === HeaderFlexRender
+  const hasUniqueFooterFlexRender = footerExtras.FlexRender === FooterFlexRender
+  const cellExtraKeys = Object.keys(cellExtras)
+  let patchedCellProto: object | null = null
+  let cellProtoBlocked =
+    !hasUniqueCellFlexRender ||
+    Object.getOwnPropertySymbols(cellExtras).length > 0
+
+  function attachCellExtras(cell: object): Cell<TFeatures, any, any> {
+    if (!cellProtoBlocked) {
+      const cellTable = (
+        cell as {
+          table?: {
+            _cellPrototype?: object
+            _cellInstanceInitFns?: ReadonlyArray<unknown>
+          }
+        }
+      ).table
+      if (cellTable === ownTable) {
+        const proto = Object.getPrototypeOf(cell) as object | null
+        if (
+          proto !== null &&
+          proto === cellTable._cellPrototype &&
+          proto !== Object.prototype &&
+          Object.isExtensible(proto)
+        ) {
+          if (patchedCellProto !== proto) {
+            let safe = (cellTable._cellInstanceInitFns?.length ?? 0) === 0
+            if (safe) {
+              for (let i = 0; i < cellExtraKeys.length; i++) {
+                const key = cellExtraKeys[i]!
+                if (
+                  key in proto ||
+                  key === 'column' ||
+                  key === 'id' ||
+                  key === 'row' ||
+                  key === 'table' ||
+                  key === '_context'
+                ) {
+                  safe = false
+                  break
+                }
+              }
+            }
+            if (safe) {
+              Object.assign(proto, cellExtras)
+              patchedCellProto = proto
+            } else {
+              cellProtoBlocked = true
+            }
+          }
+          if (
+            (cell as { FlexRender?: unknown }).FlexRender === CellFlexRender
+          ) {
+            return cell as Cell<TFeatures, any, any>
+          }
+        }
+      }
+    }
+    return Object.assign(cell, cellExtras) as unknown as Cell<
+      TFeatures,
+      any,
+      any
+    >
+  }
+
+  function resolveCell(cell: object): Cell<TFeatures, any, any> {
+    if (
+      hasUniqueCellFlexRender &&
+      (cell as { FlexRender?: unknown }).FlexRender === CellFlexRender
+    ) {
+      return cell as Cell<TFeatures, any, any>
+    }
+    return attachCellExtras(cell)
+  }
+
+  function resolveHeader(header: object): Header<TFeatures, any, any> {
+    if (
+      hasUniqueHeaderFlexRender &&
+      (header as { FlexRender?: unknown }).FlexRender === HeaderFlexRender
+    ) {
+      return header as Header<TFeatures, any, any>
+    }
+    return Object.assign(header, headerExtras) as unknown as Header<
+      TFeatures,
+      any,
+      any
+    >
+  }
+
+  function resolveFooter(header: object): Header<TFeatures, any, any> {
+    if (
+      hasUniqueFooterFlexRender &&
+      (header as { FlexRender?: unknown }).FlexRender === FooterFlexRender
+    ) {
+      return header as Header<TFeatures, any, any>
+    }
+    return Object.assign(header, footerExtras) as unknown as Header<
+      TFeatures,
+      any,
+      any
+    >
+  }
+
+  return {
+    resolveCell,
+    resolveHeader,
+    resolveFooter,
+  }
+}
 
 /**
  * Creates app-scoped Vue table helpers with features, row models, and
@@ -376,11 +573,19 @@ export function createTableHook<
     VueTable<TFeatures, any>
   >
   const CellContext = Symbol('CellContext') as InjectionKey<
-    Cell<TFeatures, any, any>
+    CellContextBox<TFeatures>
   >
   const HeaderContext = Symbol('HeaderContext') as InjectionKey<
-    Header<TFeatures, any, any>
+    HeaderContextBox<TFeatures>
   >
+  const cellExtraKeySet = new Set<PropertyKey>([
+    'FlexRender',
+    ...(cellComponents ? Reflect.ownKeys(cellComponents) : []),
+  ])
+  const headerExtraKeySet = new Set<PropertyKey>([
+    'FlexRender',
+    ...(headerComponents ? Reflect.ownKeys(headerComponents) : []),
+  ])
 
   function createAppColumnHelper<TData extends RowData>(): AppColumnHelper<
     TFeatures,
@@ -424,25 +629,60 @@ export function createTableHook<
     >
   }
 
-  function useCellContext<TValue extends CellData = CellData>(): Cell<
-    TFeatures,
-    any,
-    TValue
-  > &
-    TCellComponents & { FlexRender: Component } {
-    const cell = inject(CellContext)
+  function readCellBox(): CellContextBox<TFeatures> {
+    const box = inject(CellContext)
 
-    if (!cell) {
+    if (!box) {
       throw new Error(
         '`useCellContext` must be used within an `AppCell` component. ' +
           'Make sure your component is wrapped with `<table.AppCell :cell="cell">...</table.AppCell>`.',
       )
     }
 
-    // `<table.AppCell>` Object.assign-es `cellComponents` and `FlexRender` onto
-    // its cell and provides a live view of the current cell, so this asserts
-    // the runtime shape.
-    return cell as unknown as Cell<TFeatures, any, TValue> &
+    return box
+  }
+
+  function readHeaderBox(): HeaderContextBox<TFeatures> {
+    const box = inject(HeaderContext)
+
+    if (!box) {
+      throw new Error(
+        '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component.',
+      )
+    }
+
+    return box
+  }
+
+  function readCellContextDirect(): Cell<TFeatures, any, any> {
+    const box = readCellBox()
+    return box.read(box.props.cell)
+  }
+
+  function readHeaderContextDirect(): Header<TFeatures, any, any> {
+    const box = readHeaderBox()
+    return box.read(box.props.header)
+  }
+
+  function useCellContext<TValue extends CellData = CellData>(): Cell<
+    TFeatures,
+    any,
+    TValue
+  > &
+    TCellComponents & { FlexRender: Component } {
+    const box = readCellBox()
+
+    if (!box.proxy) {
+      box.proxy = createLiveProxy(
+        () => box.read(box.props.cell),
+        cellExtraKeySet,
+      )
+    }
+
+    // `<table.AppCell>` attaches `cellComponents` and `FlexRender` onto its
+    // cell (shared on `_cellPrototype` when safe) and provides a live view of
+    // the current cell, so this asserts the runtime shape.
+    return box.proxy as unknown as Cell<TFeatures, any, TValue> &
       TCellComponents & { FlexRender: Component }
   }
 
@@ -452,43 +692,20 @@ export function createTableHook<
     TValue
   > &
     THeaderComponents & { FlexRender: Component } {
-    const header = inject(HeaderContext)
+    const box = readHeaderBox()
 
-    if (!header) {
-      throw new Error(
-        '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component.',
+    if (!box.proxy) {
+      box.proxy = createLiveProxy(
+        () => box.read(box.props.header),
+        headerExtraKeySet,
       )
     }
 
-    // `<table.AppHeader>` / `<table.AppFooter>` Object.assign `headerComponents`
+    // `<table.AppHeader>` / `<table.AppFooter>` attach `headerComponents`
     // and `FlexRender` onto their header and provide a live view of it.
-    return header as unknown as Header<TFeatures, any, TValue> &
+    return box.proxy as unknown as Header<TFeatures, any, TValue> &
       THeaderComponents & { FlexRender: Component }
   }
-
-  const CellFlexRender = defineComponent({
-    name: 'AppCellFlexRender',
-    setup() {
-      const cell = useCellContext()
-      return () => h(AppFlexRender, { cell })
-    },
-  })
-
-  const HeaderFlexRender = defineComponent({
-    name: 'AppHeaderFlexRender',
-    setup() {
-      const header = useHeaderContext()
-      return () => h(AppFlexRender, { header })
-    },
-  })
-
-  const FooterFlexRender = defineComponent({
-    name: 'AppFooterFlexRender',
-    setup() {
-      const header = useHeaderContext()
-      return () => h(AppFlexRender, { footer: header })
-    },
-  })
 
   function useAppTable<TData extends RowData>(
     tableOptions: Omit<
@@ -508,6 +725,18 @@ export function createTableHook<
     ) as TableOptionsWithReactiveData<TFeatures, TData>
 
     const table = useTable<TFeatures, TData>(mergedOptions)
+    const { resolveCell, resolveHeader, resolveFooter } =
+      createBoundFlexRenderExtras<
+        TFeatures,
+        TCellComponents,
+        THeaderComponents
+      >(
+        readCellContextDirect,
+        readHeaderContextDirect,
+        table,
+        cellComponents,
+        headerComponents,
+      )
 
     const AppTable = defineComponent({
       name: 'AppTable',
@@ -529,24 +758,13 @@ export function createTableHook<
       },
       setup(props, { slots }) {
         // A keyed `v-for` reuses this component when `data` is replaced, passing
-        // a new cell with the same id. Read the prop reactively and provide a
-        // live view so consumers never keep the cell from the first render.
-        const extendedCell = computed(
-          () =>
-            Object.assign(props.cell as Cell<TFeatures, TData, any>, {
-              FlexRender: CellFlexRender,
-              ...(cellComponents ?? {}),
-            }) as Cell<TFeatures, TData, any> &
-              TCellComponents & { FlexRender: Component },
-        )
-
-        provide(
-          CellContext,
-          createLiveProxy(() => extendedCell.value),
-        )
+        // a new cell with the same id. Reading `props.cell` inside the render
+        // function and context readers tracks prop updates reactively without
+        // allocating a per-cell `computed` or eager `Proxy`.
+        provide(CellContext, { props, read: resolveCell })
 
         return () => {
-          return slots.default?.({ cell: extendedCell.value })
+          return slots.default?.({ cell: resolveCell(props.cell) })
         }
       },
     })
@@ -560,22 +778,10 @@ export function createTableHook<
         },
       },
       setup(props, { slots }) {
-        const extendedHeader = computed(
-          () =>
-            Object.assign(props.header as Header<TFeatures, TData, any>, {
-              FlexRender: HeaderFlexRender,
-              ...(headerComponents ?? {}),
-            }) as Header<TFeatures, TData, any> &
-              THeaderComponents & { FlexRender: Component },
-        )
-
-        provide(
-          HeaderContext,
-          createLiveProxy(() => extendedHeader.value),
-        )
+        provide(HeaderContext, { props, read: resolveHeader })
 
         return () => {
-          return slots.default?.({ header: extendedHeader.value })
+          return slots.default?.({ header: resolveHeader(props.header) })
         }
       },
     })
@@ -589,22 +795,10 @@ export function createTableHook<
         },
       },
       setup(props, { slots }) {
-        const extendedHeader = computed(
-          () =>
-            Object.assign(props.header as Header<TFeatures, TData, any>, {
-              FlexRender: FooterFlexRender,
-              ...(headerComponents ?? {}),
-            }) as Header<TFeatures, TData, any> &
-              THeaderComponents & { FlexRender: Component },
-        )
-
-        provide(
-          HeaderContext,
-          createLiveProxy(() => extendedHeader.value),
-        )
+        provide(HeaderContext, { props, read: resolveFooter })
 
         return () => {
-          return slots.default?.({ header: extendedHeader.value })
+          return slots.default?.({ header: resolveFooter(props.header) })
         }
       },
     })

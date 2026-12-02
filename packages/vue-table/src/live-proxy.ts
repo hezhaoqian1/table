@@ -1,3 +1,5 @@
+const hasOwn = Object.prototype.hasOwnProperty
+
 /**
  * Creates a stable object that forwards every read to `getTarget()`.
  *
@@ -8,25 +10,41 @@
  *
  * Prototype methods are called with the current instance as `this`, so
  * per-instance memos never see the proxy. The forwarders are cached per key so
- * method identity stays stable across target changes.
+ * method identity stays stable across target changes. Keys in `skipForwardKeys`
+ * (e.g. registered Vue components shared on the entity prototype) are returned
+ * directly without prototype-method forwarding so component metadata and
+ * reference identity remain intact.
  */
-export function createLiveProxy<T extends object>(getTarget: () => T): T {
-  const forwarders = new Map<PropertyKey, (...args: Array<any>) => any>()
+export function createLiveProxy<T extends object>(
+  getTarget: () => T,
+  skipForwardKeys?: ReadonlySet<PropertyKey>,
+): T {
+  let forwarders: Record<PropertyKey, (...args: Array<any>) => any> | undefined
 
   return new Proxy({} as T, {
     get(_, key) {
       const target = getTarget()
       const value = Reflect.get(target, key, target)
-      if (typeof value !== 'function' || Object.hasOwn(target, key)) {
+      if (
+        typeof value !== 'function' ||
+        skipForwardKeys?.has(key) ||
+        hasOwn.call(target, key)
+      ) {
         return value
       }
-      let forwarder = forwarders.get(key)
+      if (!forwarders) {
+        forwarders = Object.create(null) as Record<
+          PropertyKey,
+          (...args: Array<any>) => any
+        >
+      }
+      let forwarder = forwarders[key]
       if (!forwarder) {
         forwarder = function (...args) {
-          const current = getTarget() as any
+          const current = getTarget() as Record<PropertyKey, any>
           return current[key](...args)
         }
-        forwarders.set(key, forwarder)
+        forwarders[key] = forwarder
       }
       return forwarder
     },

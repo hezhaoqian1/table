@@ -7,7 +7,8 @@ import { stockFeatures } from '@tanstack/table-core'
 import { FlexRender } from '../../src/FlexRender'
 import { createTableHook } from '../../src/createTableHook'
 import { useTable } from '../../src/useTable'
-import type { ColumnDef } from '@tanstack/table-core'
+import type { ColumnDef, TableFeature } from '@tanstack/table-core'
+import type { FunctionalComponent } from 'vue'
 
 afterEach(cleanup)
 
@@ -815,6 +816,281 @@ describe('FlexRender stock fast path & functional component semantics', () => {
       expect(warnSpy).not.toHaveBeenCalled()
     } finally {
       warnSpy.mockRestore()
+    }
+  })
+})
+
+describe('createTableHook prototype sharing, functional AppFlexRender, and isolation guards', () => {
+  type RowItem = { id: string; title: string }
+
+  test('shares cellExtras on _cellPrototype, preserves 2-arg functional cellComponents through live proxy, and isolates/ping-pongs across tables', async () => {
+    const BadgeA = defineComponent({
+      setup() {
+        return () => h('span', 'badge-a')
+      },
+    })
+    const BadgeB = defineComponent({
+      setup() {
+        return () => h('span', 'badge-b')
+      },
+    })
+    const SlottedCell: FunctionalComponent<{ prefix?: string }> = (
+      props,
+      { slots },
+    ) => h('span', [props.prefix ?? '', slots.default?.()])
+
+    const hookA = createTableHook({
+      features: stockFeatures,
+      getRowId: (row: RowItem) => row.id,
+      cellComponents: { Badge: BadgeA, SlottedCell },
+    })
+    const hookB = createTableHook({
+      features: stockFeatures,
+      getRowId: (row: RowItem) => row.id,
+      cellComponents: { Badge: BadgeB },
+    })
+
+    const cols: Array<ColumnDef<typeof stockFeatures, RowItem>> = [
+      {
+        id: 'title',
+        accessorKey: 'title',
+        header: 'Title',
+        footer: 'Foot',
+      },
+    ]
+
+    let cellA1!: ReturnType<
+      ReturnType<typeof hookA.useAppTable<RowItem>>['getRowModel']
+    >['rows'][number]['getAllCells'] extends () => Array<infer C>
+      ? C
+      : never
+    let cellA2!: typeof cellA1
+    let proxySlottedRef: unknown
+    const hostMode = ref<'A' | 'B' | 'A-again'>('A')
+
+    const ContextReaderA = defineComponent({
+      setup() {
+        const cell = hookA.useCellContext<string>()
+        proxySlottedRef = cell.SlottedCell
+        return () => [
+          h(cell.Badge),
+          h(cell.SlottedCell, { prefix: 'S:' }, { default: () => cell.getValue() }),
+          h(cell.FlexRender),
+        ]
+      },
+    })
+    const ContextReaderB = defineComponent({
+      setup() {
+        const cell = hookB.useCellContext<string>()
+        return () => [h(cell.Badge), h(cell.FlexRender)]
+      },
+    })
+
+    const Root = defineComponent({
+      setup() {
+        const tableA = hookA.useAppTable({
+          data: [
+            { id: '1', title: 'Alpha' },
+            { id: '2', title: 'Beta' },
+          ],
+          columns: cols,
+        })
+        const tableB = hookB.useAppTable({
+          data: [{ id: '1', title: 'Gamma' }],
+          columns: cols,
+        })
+        const rowsA = tableA.getRowModel().rows
+        cellA1 = rowsA[0]!.getAllCells()[0]!
+        cellA2 = rowsA[1]!.getAllCells()[0]!
+        const headerA = tableA.getHeaderGroups()[0]!.headers[0]!
+        const footerA = tableA.getFooterGroups()[0]!.headers[0]!
+
+        return () =>
+          h('div', [
+            h(
+              'output',
+              { 'aria-label': 'table-flex-shorthand' },
+              [
+                h(tableA.FlexRender, { header: headerA }),
+                '|',
+                h(tableA.FlexRender, { cell: cellA2 }),
+                '|',
+                h(tableA.FlexRender, { footer: footerA }),
+                h(tableA.FlexRender, {}),
+              ],
+            ),
+            h(
+              'output',
+              { 'aria-label': 'ping-pong' },
+              hostMode.value === 'B'
+                ? h(
+                    tableB.AppCell,
+                    { cell: cellA1 },
+                    { default: () => h(ContextReaderB) },
+                  )
+                : h(
+                    tableA.AppCell,
+                    { cell: cellA1 },
+                    { default: () => h(ContextReaderA) },
+                  ),
+            ),
+          ])
+      },
+    })
+
+    render(Root)
+
+    expect(outputText('table-flex-shorthand')).toBe('Title|Beta|Foot')
+    expect(outputText('ping-pong')).toBe('badge-aS:AlphaAlpha')
+    // Shared on _cellPrototype rather than assigned as own properties on every cell.
+    expect(Object.prototype.hasOwnProperty.call(cellA1, 'FlexRender')).toBe(
+      false,
+    )
+    expect(Object.prototype.hasOwnProperty.call(cellA1, 'Badge')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(cellA2, 'FlexRender')).toBe(
+      false,
+    )
+    expect(proxySlottedRef).toBe(SlottedCell)
+
+    // Ping-pong cellA1 into tableB.AppCell and back into tableA.AppCell.
+    hostMode.value = 'B'
+    await nextTick()
+    expect(outputText('ping-pong')).toBe('badge-bAlpha')
+
+    hostMode.value = 'A-again'
+    await nextTick()
+    expect(outputText('ping-pong')).toBe('badge-aS:AlphaAlpha')
+  })
+
+  test('falls back cleanly on FlexRender override, colliding keys, Symbol keys, and initCellInstanceData', () => {
+    const CustomFlex = defineComponent({
+      setup() {
+        return () => h('span', 'custom-flex')
+      },
+    })
+    const ExtraComp = defineComponent({
+      setup() {
+        return () => h('span', 'extra')
+      },
+    })
+    const symKey = Symbol('symComp')
+    const initFeature: TableFeature = {
+      initCellInstanceData: (cell) => {
+        ;(cell as unknown as { _customTag?: string })._customTag = 'tagged'
+      },
+    }
+
+    const overrideHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: { FlexRender: CustomFlex },
+    })
+    const collideHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: { getValue: ExtraComp },
+    })
+    const symbolHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: { [symKey]: ExtraComp } as unknown as Record<
+        string,
+        typeof ExtraComp
+      >,
+    })
+    const initFnHook = createTableHook({
+      features: { ...stockFeatures, initFeature },
+      cellComponents: { ExtraComp },
+    })
+
+    const cols: Array<ColumnDef<typeof stockFeatures, RowItem>> = [
+      { id: 'title', accessorKey: 'title' },
+    ]
+    const cells: Array<object> = []
+
+    const Root = defineComponent({
+      setup() {
+        const tOverride = overrideHook.useAppTable({
+          data: [{ id: '1', title: 'A' }],
+          columns: cols,
+        })
+        const tCollide = collideHook.useAppTable({
+          data: [{ id: '1', title: 'B' }],
+          columns: cols,
+        })
+        const tSymbol = symbolHook.useAppTable({
+          data: [{ id: '1', title: 'C' }],
+          columns: cols,
+        })
+        const tInitFn = initFnHook.useAppTable({
+          data: [{ id: '1', title: 'D' }],
+          columns: [{ id: 'title', accessorKey: 'title' }],
+        })
+
+        const c1 = tOverride.getRowModel().rows[0]!.getAllCells()[0]!
+        const c2 = tCollide.getRowModel().rows[0]!.getAllCells()[0]!
+        const c3 = tSymbol.getRowModel().rows[0]!.getAllCells()[0]!
+        const c4 = tInitFn.getRowModel().rows[0]!.getAllCells()[0]!
+        cells.push(c1, c2, c3, c4)
+
+        return () =>
+          h('div', [
+            h(
+              'output',
+              { 'aria-label': 'override-flex' },
+              h(
+                tOverride.AppCell,
+                { cell: c1 },
+                { default: ({ cell }: { cell: { FlexRender: typeof CustomFlex } }) => h(cell.FlexRender) },
+              ),
+            ),
+            h(
+              'output',
+              { 'aria-label': 'collide-cell' },
+              h(
+                tCollide.AppCell,
+                { cell: c2 },
+                { default: ({ cell }: { cell: { getValue: typeof ExtraComp } }) => h(cell.getValue) },
+              ),
+            ),
+            h(
+              'output',
+              { 'aria-label': 'symbol-cell' },
+              h(
+                tSymbol.AppCell,
+                { cell: c3 },
+                {
+                  default: ({ cell }: { cell: Record<PropertyKey, typeof ExtraComp> }) =>
+                    h(cell[symKey]!),
+                },
+              ),
+            ),
+            h(
+              'output',
+              { 'aria-label': 'initfn-cell' },
+              h(
+                tInitFn.AppCell,
+                { cell: c4 },
+                { default: ({ cell }: { cell: { ExtraComp: typeof ExtraComp } }) => h(cell.ExtraComp) },
+              ),
+            ),
+          ])
+      },
+    })
+
+    render(Root)
+
+    expect(outputText('override-flex')).toBe('custom-flex')
+    expect(outputText('collide-cell')).toBe('extra')
+    expect(outputText('symbol-cell')).toBe('extra')
+    expect(outputText('initfn-cell')).toBe('extra')
+
+    // None of the four fallback tables should have patched their _cellPrototype with FlexRender.
+    for (const c of cells) {
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          Object.getPrototypeOf(c),
+          'FlexRender',
+        ),
+      ).toBe(false)
+      expect(Object.prototype.hasOwnProperty.call(c, 'FlexRender')).toBe(true)
     }
   })
 })
