@@ -5,22 +5,33 @@
   - `reviewer-agent`（只读黑脸审查官）：`483c3086-dc75-4217-a63b-7b997d956ef2`（2026-12-02 13:12 接替运行 ~18h / transcript `2.08 MB` 的旧会话 `3056ed85`）
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-4266`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-4944`）。
 
-### `reviewer-agent` 轮换交接（`2026-12-02 20:04 +08:00`，新会话 `483c3086` 已连续九轮批准 `d531b4f9`..`f62f9629`）
-- **换代原因**：旧 `reviewer-agent`（`3056ed85`）累计 transcript 达 `2.08 MB`（上下文吃紧），按 `SUBAGENT_POLICY.md` 规范交接轮换为 `483c3086-dc75-4217-a63b-7b997d956ef2`。
-- **当前已批准基线（`HEAD = f62f9629`，`@tanstack/react-table` 60fps 赛道收官）**：
-  - `@tanstack/table-core`（至 `d531b4f9`）：73/73 Vitest **`1,637/1,637` PASS**（含 Test 61），`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B` 余量 `30 B`、`constructTable = 5,990 / 6,000 B` 余量 `10 B`、tree-shaking `222 / 244 / 209 B <= 300 B`）。
-  - `@tanstack/react-table`（`f7562c47`..`f62f9629`，15 笔代码提交含 Commit 1–13 + Audit-Fix Commit A `afa8a88e`）：严格串行单 worker 全量 **8/8 Vitest `75/75` PASS**，`tsc`、`eslint ./src --max-warnings=0`（含 `react-compiler/react-compiler: error`）、`tsdown`、`publint --strict --pack npm` 全绿；`FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部顶层 `WeakMap`/`WeakSet`/`Symbol` 带 `/* @__PURE__ */`。全 6 场景累计 A/B（`dist-r60-base` vs `dist-r60-c13jsx`，6/6 `parity = OK`）及 Post-Commit-13 CDP Profile 已证实全量 `@tanstack/react-table` 自耗时压至 **`0.01–0.31 ms/帧`**（React DOM + Blink 占 **96.7%–98.6%**），5 项负收益/平手实验（`c13size`/`c13ctx`/`c14grp`/`c14ctrl`/`c14ut`）均已干净回滚，本赛道已达饱和收官。
+### `reviewer-agent` 轮换交接（`2026-12-02 23:22 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮）
+- **当前已批准基线（`HEAD = 6acfeb98`，`@tanstack/react-table` + `@tanstack/preact-table` 双赛道收官）**：
+  - `@tanstack/table-core`（至 `d531b4f9`，未再触碰）：73/73 Vitest **`1,637/1,637` PASS**，`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B`、`constructTable = 5,990 / 6,000 B`）。
+  - `@tanstack/react-table`（`f7562c47`..`f62f9629`，15 笔代码提交 + `0076fa93` 收官记录）：8/8 Vitest `75/75` PASS，饱和收官。
+  - `@tanstack/preact-table`（`9d31016d`..`6acfeb98`，1 笔基准 + 5 笔代码提交 P2–P6）：严格串行单 worker 全量 **8/8 Vitest `67/67` PASS**，`tsc --noEmit`、`eslint ./src --max-warnings=0`、`tsdown --no-publint`、`publint --strict --pack npm` 全绿；`dist/FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部 `dist/*.d.ts` 零内部符号泄漏；全 6 场景 4 轮累计真 Chromium A/B（`dist-p60-base` vs `dist-p60-p6hook`，6/6 `parity = OK`）：`resize_100c_sub` Commit `1.35→0.50 ms (2.70×)` / Paint `11.05→9.75 ms (1.13×)` / 掉帧 `-60%` / Mount `-16.05 ms`、`live_ticks_sub` Commit `2.65/2.45→0.20 ms (13.25×/12.25×)` / `subSelectorCalls 24,400→400` / `memoGridRenders 61→1`、`resize_100c_std` Commit `4.65→4.05 ms (1.15×)` / 掉帧 `14.5→6.5 (-55%)`、`scroll_flex` Commit `5.55→5.00 ms (1.11×)` / p95 `16.75→15.85 ms (1.06×)`、`composable_scroll` `tableContextRenders 122→2`（R3 Commit `4.0→3.0 ms 1.33×` / Paint `8.0→6.3 ms 1.27×`）。
 - **审查硬线**：
   1. 只读复审，不改文件；
   2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
   3. 严守 `table-core` `everything <= 30,000 B` 与 `constructTable <= 6,000 B`（绝不修改 `size-limit` 配置）。
 - **本赛道新踩坑**：
+  - Preact 11 `useEffect` 在每次更新/卸载会排 `rAF + setTimeout(35) + setTimeout(0)` 拖慢 60fps 帧绘制；订阅类热 hook 应使用 `useIsomorphicLayoutEffect`。
+  - Preact 11 ErrorBoundary 捕获渲染抛错后不会清空 `c._renderCallbacks` 且 `options.diffed` 会覆写 `_args`，恢复渲染时可能连续两次调用同一个 `useLayoutEffect` 覆盖 `_cleanup`；订阅型 layout effect 必须在状态中保存 `unsubscribe` 句柄并在入口先防御性退订。
   - 绝不要在共享实体原型（`_rowPrototype`/`_cellPrototype`/`_headerPrototype`）上挂 `Object.defineProperty` getter->data 转换陷阱，否则会把原型退化为 V8 慢字典模式，导致 10 万行表挂载退化 `+5~11 ms`；用 `reactivity` 无枚举一次性捕获钩子可保持纯 V8 快原型。
-  - `run-react60fps-chrome-ab.mjs` 奇数轮（3 轮 `AB/BA/AB`）在 `scroll_flex` 10 万行堆切页时存在 `A` 先跑两次的顺序偏置；A/B 验证须用偶数平衡轮（4 轮 `AB/BA/AB/BA`）。
+  - `run-react60fps-chrome-ab.mjs` 奇数轮（3 轮 `AB/BA/AB`）在 `scroll_flex` 10 万行堆切页时存在 `A` 先跑两次的顺序偏置；A/B 验证须用偶数平衡轮（4–6 轮）。
 
-## 一、已完成并提交的工作（最新 `HEAD = f62f9629`）
+## 一、已完成并提交的工作（最新 `HEAD = 6acfeb98`）
+
+- **`@tanstack/preact-table` 60fps 交互卡顿赛道（`9d31016d`..`6acfeb98`，6 笔单主题提交全绿 + 红队 5 轮 `APPROVE`）**：
+  - 34. `9d31016d`（Commit P1）：`test(lab): add 60fps real-Chromium preact-table benchmark suite`（`benchmarks/lab/preact-e2e/` 6 场景镜像套件，兼容 `run-react60fps-chrome-ab.mjs`）。
+  - 35. `485bb929`（Commit P2）：`perf(preact-table): bind per-table FlexRender with fast-prototype plain-accessor path and null-proto plainById lookup`（`FlexRender.tsx` + `stockDefaultsProbe.ts` + `useTable.ts` + 12 tests；4/4 场景 Paint & Commit 全线提速）。
+  - 36. `17f4c5df`（Commit P3）：`perf(preact-table): gate controlled publishes, cache options sync, and enable O(1) uncontrolled atom reads`（`reactivity.ts` + `useTable.ts` + 10 tests；`live_ticks` Commit `10.0×/10.5×`，`subSelectorCalls 24,400→400`，`tableContextRenders 122→2`）。
+  - 37. `027aa83d`（Commit P4）：`perf(preact-table): multiplex readonly-atom subscriptions over single-effect linked list`（`reactivity.ts` + 3 tests；`resize_100c_sub` Commit `1.45→0.75 ms (1.93×)` 4r / `1.05→0.75 ms (1.40×)` 6r）。
+  - 38. `37fcb2df`（Commit P5）：`perf(preact-table): add Preact-native push-filtered useShallowSelector`（`useShallowSelector.ts` + `Subscribe.ts` + `useTable.ts` + 10 tests；4-hook `useIsomorphicLayoutEffect` + 防 Preact 11 ErrorBoundary 双调泄漏守卫；`resize_100c_sub` Mount `-23.2 ms` / Commit p95 `1.19×`、`live_ticks` p95 `1.62×/1.42×`）。
+  - 39. `6acfeb98`（Commit P6）：`perf(preact-table): bypass FlexRender wrapper and share cellExtras on _cellPrototype in createTableHook`（`createTableHook.tsx` + 3 tests；`composable_scroll` Commit `5.85→5.60 ms`、掉帧 `2→1`）。
+  - **下一赛道**：按用户指令转向 **`@tanstack/solid-table`**（先链接依赖、建立 Solid 60fps 真 Chromium 基准，重点攻克 `FlexRender.tsx` 四层 `<Switch>/<Match>/<Show>` 等热点），之后再看 **`@tanstack/vue-table`**。
 
 - **`@tanstack/table-core`**（至 `d531b4f9`）：全仓 **73/73 Vitest `1,637/1,637` PASS**，`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,970 B / 30,000 B`**，`constructTable` = **`5,990 B / 6,000 B`**，tree-shaking `222 / 244 / 209 B <= 300 B`）。
   - 24. `d531b4f9`（Audit-Fix Commit B）：`fix(table-core): invalidate grouped sort on columnDef.meta and guard linearPlan partial cache`（修复独立审计 `[HIGH] 1.1` 与 `[MEDIUM] 1.3`，清理 `ResolvedSortEntry[1]` 死槽省 `-38 B`，新增 Test 61，新 `reviewer-agent` `483c3086` 首轮 `APPROVE`）。

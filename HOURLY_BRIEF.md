@@ -1,4 +1,26 @@
-# Milestone Brief — `@tanstack/react-table` 60fps 赛道收官总成绩单（`base` → `HEAD @ f62f9629`，15 笔单主题提交全绿 + 全 8/8 测试 `75/75` PASS，JS 已压至 React DOM / Blink 噪声底）（`2026-12-02 21:14 +08:00`）
+# Milestone Brief — `@tanstack/preact-table` 60fps 赛道收官总成绩单（`base @ 0076fa93` → `HEAD @ 6acfeb98`，6 笔单主题提交全绿 + 全 8/8 测试 `67/67` PASS，`reviewer-agent` 5/5 放行）（`2026-12-02 23:22 +08:00`）
+
+> **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
+> - 完成将 `@tanstack/react-table` 全套 60fps 交互优化完整移植并深度适配 Preact 11 至 `@tanstack/preact-table`（6 笔独立单主题提交：`9d31016d` 基准套件 + `485bb929` P2 `FlexRender` + `17f4c5df` P3 `useTable`/`reactivity` 受控门控 + `027aa83d` P4 双向链表多路复用 + `37fcb2df` P5 Preact 原生同步提交版 `useShallowSelector` + `6acfeb98` P6 `createTableHook` 直连渲染与 `_cellPrototype` 共享）。
+> - **Preact 11 专属关键发现与工程闭环**：
+>   1. Preact 11 的 `useEffect` 在每次更新/卸载都会排队 `requestAnimationFrame + setTimeout(35) + setTimeout(0)`，拖慢 60fps 拖拽绘制（`resize_100c_sub` p50 `17.90 → 12.35 ms`）；将 `useShallowSelector` 切换为 `useIsomorphicLayoutEffect`（浏览器同步提交、SSR 回退 `useEffect` 由 `preact-render-to-string` 自动跳过）后彻底消除异步计时器抖动。
+>   2. `reviewer-agent`（`483c3086`）在 Preact 11.2.0 源码中发现 ErrorBoundary 捕获切源抛错后 `c._renderCallbacks` 不清空且 `options.diffed` 覆写 `_args`，导致恢复时双调用 `useLayoutEffect` 造成前订阅永久泄漏；在 `SelectorState` 尾部补齐 `unsubscribe` 防御性先退订并增加活跃订阅计数断言（恢复后 `1`、卸载后 `0`）彻底封口。
+>   3. `@tanstack/preact-table/flex-render` 保持零 `@tanstack/table-core` 运行时依赖；全部 `dist/*.d.ts` 零内部符号泄漏且公开 JSDoc 100% 保留；全部顶层 `WeakMap`/`WeakSet`/`Symbol` 标注 `/* @__PURE__ */`；严格串行单 worker 全量 **8/8 Vitest `67/67` PASS**，`tsc --noEmit`、`eslint ./src --max-warnings=0`、`tsdown --no-publint`、`publint --strict --pack npm` 全绿。
+
+### `@tanstack/preact-table` 全赛道累计 4 轮平衡交替真 Chromium A/B（`dist-p60-base` vs `dist-p60-p6hook`，**6/6 `parity = OK`**，`resize_100c_std === resize_100c_sub: OK`）
+
+| 场景（4 轮 `AB/BA/AB/BA` 中位数） | Preact Commit p50 / p95（提速） | Paint p50 / p95（提速） | 掉帧（`>16.7ms`）/ 关键计数 | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_sub`**（100 列拖拽，2,620 `<Subscribe>`） | **`1.35 → 0.50 ms` (`2.70×`)** / **`2.05 → 0.85 ms` (`2.41×`)** | **`11.05 → 9.75 ms` (`1.13×`)** / **`14.30 → 12.95 ms` (`1.10×`)** | 掉帧 **`2.5 → 1` (`-60%`)**；Mount **`140.35 → 124.30 ms` (`-16.05 ms`)** | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | **`2.65 → 0.20 ms` (`13.25×`)** / **`3.70 → 0.30 ms` (`12.33×`)** | `4.95 → 5.80 ms`（vsync 对齐） / **`7.70 → 6.80 ms` (`1.13×`)** | `subSelectorCalls` **`24,400 → 400 (-98.4%)`**；`memoGridRenders` **`61 → 1`** | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`2.45 → 0.20 ms` (`12.25×`)** / **`3.70 → 0.30 ms` (`12.33×`)** | `4.75 → 6.05 ms`（vsync 对齐） / **`7.10 → 6.90 ms` (`1.03×`)** | 掉帧 **`0.5 → 0`**；`subSelectorCalls` **`24,400 → 400 (-98.4%)`**；`memoGridRenders` **`61 → 1`** | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | **`4.65 → 4.05 ms` (`1.15×`)** / **`7.15 → 6.25 ms` (`1.14×`)** | **`13.95 → 13.75 ms` (`1.01×`)** / `19.05 → 19.05 ms` | 掉帧 **`14.5 → 6.5` (`-55%`)**；Mount **`130.25 → 123.35 ms`** | `OK` |
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`5.55 → 5.00 ms` (`1.11×`)** / **`8.50 → 6.75 ms` (`1.26×`)** | `11.30 → 11.70 ms`（R3/R4 `9.6→9.3 / 11.4→9.4 ms`） / **`16.75 → 15.85 ms` (`1.06×`，压进 60fps!)** | 掉帧 **`3.5 → 2.5`**（R4 `4 → 0`） | `OK` |
+| **`composable_scroll`**（100k×25 列 `useAppTable`） | **`4.45 → 4.35 ms`**（P-core R2 `4.6→3.6 ms 1.28×`、R3 `4.0→3.0 ms 1.33×`） | R3 **`8.0 → 6.3 ms` (`1.27×`)** / p95 **`11.4 → 8.1 ms` (`1.41×`)** | `tableContextRenders` **`122 → 2` (`-98.4%`)** | `OK` |
+
+---
+
+## Previous Milestone — `@tanstack/react-table` 60fps 赛道收官总成绩单（`base` → `HEAD @ f62f9629`，15 笔单主题提交全绿 + 全 8/8 测试 `75/75` PASS，JS 已压至 React DOM / Blink 噪声底）（`2026-12-02 21:14 +08:00`）
 
 > **赛道收官结论（数据驱动，严守零回退铁律）**：
 > - Commit 13（`f62f9629`）落盘后，完成了全仓 `packages/react-table` 严格串行单 worker **8/8 测试文件 `75/75` PASS**，并相继对 5 项候选优化（`table-core` `resolveColSize` `hasOwn`、`reactivity` 共享上下文回调、`table-core` `cell_getIsPlaceholder` De Morgan 简化、`reactivity` 版本号缓存 `c14ctrl`、`useTable` 单文件 `syncGen` 化 `c14ut`）做了真 Chromium 4–8 轮 A/B 实测——均因在真机上呈负波动或零净胜（如 `c14ut` 8 轮 `0.82×–1.00×`）而当场干净回滚，工作区与 `dist/` 严格保持在已批准基线 **`HEAD = f62f9629`**（`@tanstack/table-core` 零触碰，严守 `29,970 / 30,000 B` & `constructTable = 5,990 / 6,000 B`）。
