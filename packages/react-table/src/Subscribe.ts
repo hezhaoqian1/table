@@ -1,6 +1,6 @@
 'use client'
 
-import { shallow, useSelector } from '@tanstack/react-store'
+import { useShallowSelector } from './useShallowSelector'
 import type {
   Atom,
   ReadonlyAtom,
@@ -72,10 +72,6 @@ export type SubscribeProps<
   | SubscribePropsWithSourceIdentity<TSourceValue>
   | SubscribePropsWithSourceWithSelector<TSourceValue, TSelected>
 
-const SHALLOW_COMPARE_OPTIONS = {
-  compare: shallow,
-} as const
-
 function identitySelector<T>(state: T): T {
   return state
 }
@@ -143,12 +139,11 @@ export function Subscribe<
 >(
   props: SubscribeProps<TFeatures, TSelected, TSourceValue>,
 ): ReturnType<FunctionComponent> {
-  const selected = useSelector(
+  const selected = useShallowSelector(
     // Atom and store share the same selection protocol; union args need a widen for TS.
-    props.source,
-    (props.selector ?? identitySelector) as Parameters<typeof useSelector>[1],
-    SHALLOW_COMPARE_OPTIONS,
-  ) as TSelected
+    props.source as SubscribeSource<TSourceValue>,
+    (props.selector ?? identitySelector) as (state: TSourceValue) => TSelected,
+  )
 
   return typeof props.children === 'function'
     ? (props.children as (state: TSelected) => ReactNode)(selected)

@@ -7,10 +7,11 @@ import {
   table_publishExternalState,
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
-import { shallow, useSelector } from '@tanstack/react-store'
+import { shallow } from '@tanstack/react-store'
 import { reactReactivity, setReactReactivityControlledMode } from './reactivity'
 import { FlexRender } from './FlexRender'
 import { Subscribe } from './Subscribe'
+import { useShallowSelector } from './useShallowSelector'
 import type { FlexRenderProps } from './FlexRender'
 import type { SubscribePropsWithStore, SubscribeSource } from './Subscribe'
 import type {
@@ -25,10 +26,6 @@ import type { FunctionComponent, ReactNode } from 'react'
 
 const useIsomorphicLayoutEffect =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
-
-const SHALLOW_COMPARE_OPTIONS = {
-  compare: shallow,
-} as const
 
 const hasOwn = Object.prototype.hasOwnProperty
 
@@ -527,12 +524,11 @@ export function useTable<
   const controlledState = coreTable.options.state
   const renderSnapshot = rootSource.get()
 
-  const state = useSelector(
+  const state = useShallowSelector(
     rootSource,
     (selector ?? identitySelector) as (
       state: TableState<TFeatures>,
     ) => TSelected,
-    SHALLOW_COMPARE_OPTIONS,
   )
 
   useIsomorphicLayoutEffect(() => {
