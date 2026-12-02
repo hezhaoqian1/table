@@ -1,0 +1,621 @@
+// @vitest-environment jsdom
+
+import * as React from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  coreColumnsFeature,
+  stockFeatures,
+  tableFeatures,
+} from '@tanstack/table-core'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { FlexRender, flexRender, useTable } from '../src'
+import type { ColumnDef, TableFeature } from '@tanstack/table-core'
+
+type RowItem = {
+  id: string
+  text: string
+  num: number
+  negZero: number
+  notNum: number
+  flag: boolean
+  big: bigint
+  sym: symbol
+  missing: string | null | undefined
+  nullProto: object
+  customToString: { toString: () => string }
+  undefinedToString: { toString: () => undefined }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('FlexRender and flexRender fast paths & component semantics', () => {
+  test('renders all stock default cell value edge cases and renderFallbackValue identically', () => {
+    const nullProtoObj = Object.create(null) as object
+    const customObj = { toString: () => 'custom-str' }
+    const undefToStringObj = { toString: () => undefined }
+    const symVal = Symbol('cell-sym')
+    const data: Array<RowItem> = [
+      {
+        id: 'r0',
+        text: 'hello',
+        num: 0,
+        negZero: -0,
+        notNum: Number.NaN,
+        flag: false,
+        big: 9007199254740993n,
+        sym: symVal,
+        missing: undefined,
+        nullProto: nullProtoObj,
+        customToString: customObj,
+        undefinedToString: undefToStringObj,
+      },
+      {
+        id: 'r1',
+        text: '',
+        num: 42,
+        negZero: 1,
+        notNum: 2,
+        flag: true,
+        big: 1n,
+        sym: symVal,
+        missing: null,
+        nullProto: nullProtoObj,
+        customToString: customObj,
+        undefinedToString: undefToStringObj,
+      },
+    ]
+
+    const columns: Array<ColumnDef<typeof stockFeatures, RowItem, unknown>> = [
+      { id: 'text', accessorKey: 'text' },
+      { id: 'num', accessorKey: 'num' },
+      { id: 'negZero', accessorKey: 'negZero' },
+      { id: 'notNum', accessorKey: 'notNum' },
+      { id: 'flag', accessorKey: 'flag' },
+      { id: 'big', accessorKey: 'big' },
+      { id: 'sym', accessorKey: 'sym' },
+      { id: 'missing', accessorKey: 'missing' },
+      { id: 'nullProto', accessorKey: 'nullProto' },
+      { id: 'customToString', accessorKey: 'customToString' },
+      { id: 'undefinedToString', accessorKey: 'undefinedToString' },
+      { id: 'fnCol', accessorFn: (r) => r.text.toUpperCase() },
+      { id: 'emptyKey', accessorKey: '' as keyof RowItem },
+      { id: 'displayOnly' },
+    ]
+
+    function Harness() {
+      const table = useTable({
+        features: stockFeatures,
+        data,
+        columns,
+        renderFallbackValue: 'N/A',
+      })
+
+      const headers = table.getHeaderGroups()[0]!.headers
+      const rows = table.getRowModel().rows
+
+      return (
+        <div>
+          <div data-testid="headers-component">
+            {headers.map((h) => (
+              <span key={h.id} data-testid={`hc-${h.id}`}>
+                <table.FlexRender header={h} />
+              </span>
+            ))}
+          </div>
+          <div data-testid="headers-fn">
+            {headers.map((h) => (
+              <span key={h.id} data-testid={`hf-${h.id}`}>
+                {flexRender(h.column.columnDef.header, h.getContext())}
+              </span>
+            ))}
+          </div>
+          {rows.map((row, ri) => (
+            <div key={row.id}>
+              {row.getAllCells().map((cell) => (
+                <React.Fragment key={cell.id}>
+                  <span data-testid={`cc-${ri}-${cell.column.id}`}>
+                    <table.FlexRender cell={cell} />
+                  </span>
+                  <span data-testid={`cf-${ri}-${cell.column.id}`}>
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </span>
+                </React.Fragment>
+              ))}
+            </div>
+          ))}
+        </div>
+      )
+    }
+
+    render(<Harness />)
+
+    // Headers: accessorKey, accessorFn -> id, empty accessorKey -> null, display -> null
+    expect(screen.getByTestId('hc-text').textContent).toBe('text')
+    expect(screen.getByTestId('hf-text').textContent).toBe('text')
+    expect(screen.getByTestId('hc-fnCol').textContent).toBe('fnCol')
+    expect(screen.getByTestId('hf-fnCol').textContent).toBe('fnCol')
+    expect(screen.getByTestId('hc-emptyKey').textContent).toBe('')
+    expect(screen.getByTestId('hf-emptyKey').textContent).toBe('')
+    expect(screen.getByTestId('hc-displayOnly').textContent).toBe('')
+    expect(screen.getByTestId('hf-displayOnly').textContent).toBe('')
+
+    // Row 0 values (both <FlexRender> and flexRender() must match identically)
+    const expectedR0: Record<string, string> = {
+      text: 'hello',
+      num: '0',
+      negZero: '0',
+      notNum: 'NaN',
+      flag: 'false',
+      big: '9007199254740993',
+      sym: 'Symbol(cell-sym)',
+      missing: 'N/A',
+      nullProto: '',
+      customToString: 'custom-str',
+      undefinedToString: '',
+      fnCol: 'HELLO',
+      displayOnly: 'N/A',
+    }
+    for (const [colId, val] of Object.entries(expectedR0)) {
+      expect(screen.getByTestId(`cc-0-${colId}`).textContent).toBe(val)
+      expect(screen.getByTestId(`cf-0-${colId}`).textContent).toBe(val)
+    }
+
+    // Row 1 values
+    expect(screen.getByTestId('cc-1-text').textContent).toBe('')
+    expect(screen.getByTestId('cf-1-text').textContent).toBe('')
+    expect(screen.getByTestId('cc-1-missing').textContent).toBe('N/A')
+    expect(screen.getByTestId('cf-1-missing').textContent).toBe('N/A')
+  })
+
+  test('throws identical TypeError when value.toString is a non-callable value', () => {
+    const badObj = { toString: 123 }
+    let invokeRender: (() => unknown) | undefined
+
+    function Capture() {
+      const table = useTable({
+        features: stockFeatures,
+        data: [{ bad: badObj }],
+        columns: [{ id: 'bad', accessorKey: 'bad' }],
+      })
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      invokeRender = () =>
+        flexRender(cell.column.columnDef.cell, cell.getContext())
+      return null
+    }
+
+    render(<Capture />)
+    expect(() => invokeRender!()).toThrow(TypeError)
+  })
+
+  test('never bypasses custom defaultColumn cell/header components that use React hooks', () => {
+    function HookDefaultCell({ getValue }: { getValue: () => unknown }) {
+      const [clicks, setClicks] = React.useState(0)
+      return (
+        <button
+          data-testid="hook-default-cell"
+          onClick={() => setClicks((c) => c + 1)}
+        >
+          {`${String(getValue())}:${clicks}`}
+        </button>
+      )
+    }
+
+    function HookDefaultHeader() {
+      const [label] = React.useState('hook-hdr')
+      return <span data-testid="hook-default-header">{label}</span>
+    }
+
+    const columns: Array<ColumnDef<typeof stockFeatures, { name: string }>> = [
+      { id: 'name', accessorKey: 'name' },
+    ]
+    const data = [{ name: 'Ada' }]
+
+    function Harness() {
+      const [useCustomDefault, setUseCustomDefault] = React.useState(false)
+      const defaultColumn = React.useMemo(
+        () =>
+          useCustomDefault
+            ? { cell: HookDefaultCell, header: HookDefaultHeader }
+            : { minSize: 50 },
+        [useCustomDefault],
+      )
+      const table = useTable({
+        features: stockFeatures,
+        data,
+        columns,
+        defaultColumn,
+      })
+
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+
+      return (
+        <>
+          <div data-testid="hdr-out">
+            <FlexRender header={header} />
+          </div>
+          <div data-testid="cell-out">
+            <FlexRender cell={cell} />
+          </div>
+          <button
+            data-testid="toggle-default"
+            onClick={() => setUseCustomDefault((v) => !v)}
+          >
+            Toggle
+          </button>
+        </>
+      )
+    }
+
+    render(<Harness />)
+
+    expect(screen.getByTestId('hdr-out').textContent).toBe('name')
+    expect(screen.getByTestId('cell-out').textContent).toBe('Ada')
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('toggle-default'))
+    })
+
+    expect(screen.getByTestId('hook-default-header').textContent).toBe(
+      'hook-hdr',
+    )
+    expect(screen.getByTestId('hook-default-cell').textContent).toBe('Ada:0')
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('hook-default-cell'))
+    })
+    expect(screen.getByTestId('hook-default-cell').textContent).toBe('Ada:1')
+  })
+
+  test('never bypasses custom feature getDefaultColumnDef, constructTableAPIs, getDefaultTableOptions, or coreColumnsFeature overrides', () => {
+    function HookCell({ getValue }: { getValue: () => unknown }) {
+      const [tag] = React.useState('hook')
+      return (
+        <span data-testid="override-cell">{`${tag}:${String(getValue())}`}</span>
+      )
+    }
+
+    function HookHeader() {
+      const [tag] = React.useState('hook-h')
+      return <span data-testid="override-hdr">{tag}</span>
+    }
+
+    // 1. Custom feature getDefaultColumnDef
+    const feat1: TableFeature = {
+      getDefaultColumnDef: () => ({ cell: HookCell, header: HookHeader }),
+    }
+    const f1 = tableFeatures({ columnSizingFeature: feat1 })
+    function H1() {
+      const table = useTable({
+        features: f1,
+        data: [{ name: 'Grace' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      return (
+        <>
+          <FlexRender header={header} />
+          <FlexRender cell={cell} />
+        </>
+      )
+    }
+    render(<H1 />)
+    expect(screen.getByTestId('override-hdr').textContent).toBe('hook-h')
+    expect(screen.getByTestId('override-cell').textContent).toBe('hook:Grace')
+    cleanup()
+
+    // 2. Custom TableFeature.constructTableAPIs overriding table.getDefaultColumnDef
+    const feat2: TableFeature = {
+      constructTableAPIs: (table) => {
+        const orig = table.getDefaultColumnDef
+        table.getDefaultColumnDef = () => ({
+          ...orig(),
+          cell: HookCell,
+          header: HookHeader,
+        })
+      },
+    }
+    const f2 = tableFeatures({ columnSizingFeature: feat2 })
+    function H2() {
+      const table = useTable({
+        features: f2,
+        data: [{ name: 'Alan' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      return (
+        <>
+          <FlexRender header={header} />
+          <FlexRender cell={cell} />
+        </>
+      )
+    }
+    render(<H2 />)
+    expect(screen.getByTestId('override-hdr').textContent).toBe('hook-h')
+    expect(screen.getByTestId('override-cell').textContent).toBe('hook:Alan')
+    cleanup()
+
+    // 3. Feature getDefaultTableOptions providing defaultColumn + unmerged reactTable passed to flexRender
+    const feat3: TableFeature = {
+      getDefaultTableOptions: () => ({
+        defaultColumn: { cell: HookCell, header: HookHeader } as never,
+      }),
+    }
+    const f3 = tableFeatures({ columnSizingFeature: feat3 })
+    function H3() {
+      const table = useTable({
+        features: f3,
+        data: [{ name: 'Linus' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      return (
+        <>
+          {flexRender(cell.column.columnDef.cell, {
+            ...cell.getContext(),
+            table,
+          })}
+        </>
+      )
+    }
+    render(<H3 />)
+    expect(screen.getByTestId('override-cell').textContent).toBe('hook:Linus')
+    cleanup()
+
+    // 4. Custom coreColumnsFeature override
+    const customCoreColumns: TableFeature = {
+      ...coreColumnsFeature,
+      constructTableAPIs: (table) => {
+        coreColumnsFeature.constructTableAPIs?.(table)
+        const orig = table.getDefaultColumnDef
+        table.getDefaultColumnDef = () => ({
+          ...orig(),
+          cell: HookCell,
+        })
+      },
+    }
+    const f4 = tableFeatures({ coreColumnsFeature: customCoreColumns })
+    function H4() {
+      const table = useTable({
+        features: f4,
+        data: [{ name: 'Barbara' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      return <FlexRender cell={cell} />
+    }
+    render(<H4 />)
+    expect(screen.getByTestId('override-cell').textContent).toBe('hook:Barbara')
+  })
+
+  test('does not invoke table.getDefaultColumnDef per cell on steady-state renders', () => {
+    let getDefaultSpy: ReturnType<typeof vi.spyOn> | undefined
+    const rowsData = Array.from({ length: 10 }, (_, i) => ({
+      a: `A${i}`,
+      b: `B${i}`,
+    }))
+    const cols: Array<
+      ColumnDef<Record<string, never>, { a: string; b: string }>
+    > = [
+      { id: 'a', accessorKey: 'a' },
+      { id: 'b', accessorKey: 'b' },
+    ]
+    const emptyFeatures = tableFeatures({})
+
+    function Harness() {
+      const [tick, setTick] = React.useState(0)
+      const table = useTable({
+        features: emptyFeatures,
+        data: rowsData,
+        columns: cols,
+      })
+      const coreTable = table.getRowModel().rows[0]!.table
+      // Construct columns before spying so only FlexRender's own calls are counted
+      table.getAllLeafColumns()
+      if (!getDefaultSpy) {
+        getDefaultSpy = vi.spyOn(coreTable, 'getDefaultColumnDef')
+      }
+      return (
+        <div>
+          <button data-testid="rerender-btn" onClick={() => setTick((t) => t + 1)}>
+            {tick}
+          </button>
+          {table.getRowModel().rows.map((row) => (
+            <div key={row.id}>
+              {row.getAllCells().map((cell) => (
+                <span key={cell.id}>
+                  <FlexRender cell={cell} />
+                </span>
+              ))}
+            </div>
+          ))}
+        </div>
+      )
+    }
+
+    render(<Harness />)
+    // First render calls getDefaultColumnDef at most once to populate WeakMap cache
+    expect(getDefaultSpy!.mock.calls.length).toBeLessThanOrEqual(1)
+
+    getDefaultSpy!.mockClear()
+    act(() => {
+      fireEvent.click(screen.getByTestId('rerender-btn'))
+    })
+    // Steady-state re-render across 20 cells must not call getDefaultColumnDef at all
+    expect(getDefaultSpy).not.toHaveBeenCalled()
+  })
+
+  test('respects custom cell.getContext and header.getContext overrides and spies', () => {
+    const emptyFeatures = tableFeatures({})
+    const cellContextSpy = vi.fn()
+    const headerContextSpy = vi.fn()
+
+    function Harness() {
+      const table = useTable({
+        features: emptyFeatures,
+        data: [{ name: 'Original' }],
+        columns: [{ id: 'name', accessorKey: 'name' }],
+      })
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+
+      const origCellGetContext = cell.getContext.bind(cell)
+      cell.getContext = () => {
+        cellContextSpy()
+        return {
+          ...origCellGetContext(),
+          renderValue: (() => 'OverriddenCell') as typeof cell.renderValue,
+        }
+      }
+
+      const origHeaderGetContext = header.getContext.bind(header)
+      header.getContext = () => {
+        headerContextSpy()
+        const ctx = origHeaderGetContext()
+        return {
+          ...ctx,
+          header: {
+            ...ctx.header,
+            column: {
+              ...ctx.header.column,
+              columnDef: {
+                ...ctx.header.column.columnDef,
+                accessorKey: 'OverriddenHeader',
+              },
+            },
+          },
+        }
+      }
+
+      return (
+        <>
+          <div data-testid="ctx-hdr">
+            <FlexRender header={header} />
+          </div>
+          <div data-testid="ctx-cell">
+            <FlexRender cell={cell} />
+          </div>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(screen.getByTestId('ctx-hdr').textContent).toBe('OverriddenHeader')
+    expect(screen.getByTestId('ctx-cell').textContent).toBe('OverriddenCell')
+    expect(headerContextSpy).toHaveBeenCalledTimes(1)
+    expect(cellContextSpy).toHaveBeenCalledTimes(1)
+  })
+
+  test('handles class components, null-prototype functions, exotic components, primitives, aggregated fallback, and non-exotic objects', () => {
+    class ClassComp extends React.Component<{ label: string }> {
+      override render() {
+        return <span data-testid="class-comp">{this.props.label}</span>
+      }
+    }
+
+    const nullProtoFn = ({ label }: { label: string }) => (
+      <span data-testid="null-proto-fn">{label}</span>
+    )
+    Object.setPrototypeOf(nullProtoFn, null)
+
+    const MemoComp = React.memo(function MemoComp({ label }: { label: string }) {
+      return <span data-testid="memo-comp">{label}</span>
+    })
+
+    // eslint-disable-next-line @eslint-react/no-forward-ref -- Covers React 18 forwardRef exotic component shape.
+    const ForwardComp = React.forwardRef<HTMLSpanElement, { label: string }>(
+      function ForwardComp({ label }, ref) {
+        return (
+          <span ref={ref} data-testid="forward-comp">
+            {label}
+          </span>
+        )
+      },
+    )
+
+    const customRenderValue = vi.fn(() => 'mocked-val')
+
+    function Harness() {
+      const table = useTable({
+        features: stockFeatures,
+        data: [
+          { name: 'Ada' },
+          { name: 'Grace' },
+        ],
+        columns: [
+          { id: 'name', accessorKey: 'name' },
+          { id: 'aggFallback', accessorKey: 'name', aggregatedCell: undefined },
+        ],
+      })
+      const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+      const aggCell = table.getRowModel().rows[0]!.getAllCells()[1]!
+      const placeholderCell = table.getRowModel().rows[1]!.getAllCells()[0]!
+      vi.spyOn(aggCell, 'getIsAggregated').mockReturnValue(true)
+      vi.spyOn(placeholderCell, 'getIsAggregated').mockReturnValue(false)
+      vi.spyOn(placeholderCell, 'getIsPlaceholder').mockReturnValue(true)
+
+      const stockDefCell = cell.column.columnDef.cell
+      return (
+        <>
+          {flexRender(ClassComp, { label: 'cls' })}
+          {flexRender(nullProtoFn, { label: 'npf' })}
+          {flexRender(MemoComp, { label: 'mem' })}
+          {flexRender(ForwardComp, { label: 'fwd' })}
+          <span data-testid="prim-zero">{flexRender(0, {})}</span>
+          <span data-testid="prim-empty">{flexRender('', {})}</span>
+          <span data-testid="prim-false">{flexRender(false, {})}</span>
+          <span data-testid="prim-null">{flexRender(null, {})}</span>
+          <span data-testid="prim-undef">{flexRender(undefined, {})}</span>
+          <span data-testid="jsx-node">
+            {flexRender(<em>raw-jsx</em>, {})}
+          </span>
+          <span data-testid="agg-fallback">
+            <FlexRender cell={aggCell} />
+          </span>
+          <span data-testid="placeholder-out">
+            <FlexRender cell={placeholderCell} />
+          </span>
+          <span data-testid="mocked-rv">
+            {flexRender(stockDefCell, {
+              ...cell.getContext(),
+              renderValue: customRenderValue as typeof cell.renderValue,
+            })}
+          </span>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    expect(screen.getByTestId('class-comp').textContent).toBe('cls')
+    expect(screen.getByTestId('null-proto-fn').textContent).toBe('npf')
+    expect(screen.getByTestId('memo-comp').textContent).toBe('mem')
+    expect(screen.getByTestId('forward-comp').textContent).toBe('fwd')
+    expect(screen.getByTestId('prim-zero').textContent).toBe('0')
+    expect(screen.getByTestId('prim-empty').textContent).toBe('')
+    expect(screen.getByTestId('prim-false').textContent).toBe('')
+    expect(screen.getByTestId('prim-null').textContent).toBe('')
+    expect(screen.getByTestId('prim-undef').textContent).toBe('')
+    expect(screen.getByTestId('jsx-node').textContent).toBe('raw-jsx')
+    expect(screen.getByTestId('agg-fallback').textContent).toBe('Ada')
+    expect(screen.getByTestId('placeholder-out').textContent).toBe('')
+    expect(screen.getByTestId('mocked-rv').textContent).toBe('mocked-val')
+    expect(customRenderValue).toHaveBeenCalled()
+
+    // Non-global Symbol('react.memo') / Symbol('react.forward_ref') exotic shape
+    const localMemo = { $$typeof: Symbol('react.memo') }
+    const localForward = { $$typeof: Symbol('react.forward_ref') }
+    const plainObj = { $$typeof: Symbol('not.exotic') }
+    const thenable = Promise.resolve('x')
+    expect(React.isValidElement(flexRender(localMemo as never, {}))).toBe(true)
+    expect(React.isValidElement(flexRender(localForward as never, {}))).toBe(
+      true,
+    )
+    expect(flexRender(plainObj as never, {})).toBe(plainObj)
+    expect(flexRender(thenable as never, {})).toBe(thenable)
+  })
+})
