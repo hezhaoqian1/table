@@ -20,7 +20,6 @@ import {
   createTableStockTracker,
   registerStockDefaultsProbe,
 } from './stockDefaultsProbe'
-import { Subscribe } from './Subscribe'
 import { useShallowSelector } from './useShallowSelector'
 import type { FlexRenderProps } from './FlexRender'
 import type {
@@ -42,6 +41,46 @@ const useIsomorphicLayoutEffect =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 const hasOwn = Object.prototype.hasOwnProperty
+const propIsEnumerable = Object.prototype.propertyIsEnumerable
+
+function cloneReturnedTable<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TSelected,
+>(
+  table: ReactTable<TFeatures, TData, TSelected>,
+  tableOptions: TableOptions<TFeatures, TData>,
+  state: TSelected,
+): ReactTable<TFeatures, TData, TSelected> {
+  const src = table as unknown as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  const keys = Object.keys(src)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!
+    if (key === '__proto__') {
+      Object.defineProperty(out, key, {
+        value: src[key],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
+    } else {
+      out[key] = src[key]
+    }
+  }
+  const symbols = Object.getOwnPropertySymbols(src)
+  for (let i = 0; i < symbols.length; i++) {
+    const sym = symbols[i]!
+    if (propIsEnumerable.call(src, sym)) {
+      ;(out as unknown as Record<symbol, unknown>)[sym] = (
+        src as unknown as Record<symbol, unknown>
+      )[sym]
+    }
+  }
+  out.options = tableOptions
+  out.state = state
+  return out as unknown as ReactTable<TFeatures, TData, TSelected>
+}
 
 type TableRuntimeState = {
   lastSyncedOptions: Record<string, unknown> | undefined
@@ -473,7 +512,7 @@ function resolveReturnedTable<
       runtime.lastReturnedOptions,
       runtime.lastReturnedStateSnapshot,
       optsRecord,
-      false,
+      true,
     )
   ) {
     return runtime.lastReturnedTable as ReactTable<TFeatures, TData, TSelected>
@@ -481,11 +520,7 @@ function resolveReturnedTable<
 
   // we know this is not the most efficient way to return the table,
   // but it is required for the react compiler to work
-  const nextTable: ReactTable<TFeatures, TData, TSelected> = {
-    ...table,
-    options: tableOptions,
-    state,
-  }
+  const nextTable = cloneReturnedTable(table, tableOptions, state)
 
   if (runtime) {
     runtime.lastReturnedTable = nextTable
@@ -600,6 +635,29 @@ function identitySelector<T>(state: T): T {
   return state
 }
 
+function createTableSubscribe<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TSelected,
+>(
+  store: SubscribeSource<TableState<TFeatures>>,
+): ReactTable<TFeatures, TData, TSelected>['Subscribe'] {
+  return function TableSubscribe(props: {
+    source?: SubscribeSource<unknown>
+    selector?: (state: unknown) => unknown
+    children: ((state: unknown) => ReactNode) | ReactNode
+  }) {
+    const selected = useShallowSelector(
+      props.source ?? (store as SubscribeSource<unknown>),
+      props.selector ?? identitySelector,
+    )
+
+    return typeof props.children === 'function'
+      ? props.children(selected)
+      : props.children
+  } as ReactTable<TFeatures, TData, TSelected>['Subscribe']
+}
+
 /**
  * Creates a React table instance backed by TanStack Store atoms.
  *
@@ -671,16 +729,9 @@ export function useTable<
     }
     bindTableStockTracker(tableInstance, stockTracker)
 
-    tableInstance.Subscribe = ((props: any) => {
-      if (props.source) {
-        return Subscribe(props)
-      }
-      return Subscribe({
-        source: tableInstance.store,
-        selector: props.selector,
-        children: props.children,
-      })
-    }) as ReactTable<TFeatures, TData, TSelected>['Subscribe']
+    tableInstance.Subscribe = createTableSubscribe<TFeatures, TData, TSelected>(
+      tableInstance.store,
+    )
 
     tableInstance.FlexRender = createTableFlexRender<TFeatures, TData>(
       tableInstance,

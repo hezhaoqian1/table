@@ -1293,4 +1293,111 @@ describe('useTable state subscriptions', () => {
     expect(text('Tick')).toBe('1')
     expect(text('Isolated page index')).toBe('4')
   })
+
+  it('stabilizes returned table identity when inline mount-only setup keys change and preserves own keys on refresh', () => {
+    const customSym = Symbol('customTableProp')
+    const seenTables: Array<NullSelectedTable> = []
+    let memoRenders = 0
+
+    const MemoSurface = React.memo(function MemoSurface({
+      table,
+    }: {
+      table: NullSelectedTable
+    }) {
+      memoRenders++
+      return (
+        <>
+          <table.Subscribe selector={(s) => s.pagination.pageIndex}>
+            {(pageIndex) => (
+              <output aria-label="Setup-stable page">{pageIndex}</output>
+            )}
+          </table.Subscribe>
+          <table.Subscribe source={table.atoms.pagination}>
+            {(p) => <output aria-label="Setup-stable size">{p.pageSize}</output>}
+          </table.Subscribe>
+          <table.Subscribe selector={(s) => s.pagination.pageIndex}>
+            <output aria-label="Static child">static</output>
+          </table.Subscribe>
+        </>
+      )
+    })
+
+    function InlineSetupHarness() {
+      const [tick, setTick] = React.useState(0)
+      const [metaTag, setMetaTag] = React.useState('v1')
+      const table = useTable(
+        {
+          features: { ...features },
+          columns,
+          data,
+          initialState: {
+            pagination: { pageIndex: 1, pageSize: 15 },
+          },
+          meta: metaTag as never,
+        },
+        () => null,
+      )
+      seenTables.push(table)
+
+      return (
+        <>
+          <output aria-label="Setup tick">{tick}</output>
+          <MemoSurface table={table} />
+          <button onClick={() => setTick((t) => t + 1)}>Tick</button>
+          <button onClick={() => setMetaTag('v2')}>Change meta</button>
+          <button
+            onClick={() => {
+              const core = (table.getRowModel().rows[0] as unknown as { table: Record<symbol, unknown> }).table
+              core[customSym] = 'kept'
+              table.nextPage()
+            }}
+          >
+            Attach symbol and advance
+          </button>
+        </>
+      )
+    }
+
+    render(<InlineSetupHarness />)
+    expect(seenTables).toHaveLength(1)
+    expect(memoRenders).toBe(1)
+    expect(text('Setup-stable page')).toBe('1')
+    expect(text('Setup-stable size')).toBe('15')
+    expect(text('Static child')).toBe('static')
+
+    // Unrelated re-renders with new inline `features` and `initialState` objects
+    // must keep the returned table reference identical and skip MemoSurface renders.
+    act(() => {
+      click('Tick')
+    })
+    act(() => {
+      click('Tick')
+    })
+    expect(text('Setup tick')).toBe('2')
+    expect(seenTables).toHaveLength(3)
+    expect(seenTables[1]).toBe(seenTables[0])
+    expect(seenTables[2]).toBe(seenTables[0])
+    expect(memoRenders).toBe(1)
+
+    // Changing a non-setup option must return a fresh table with updated options.
+    act(() => {
+      click('Change meta')
+    })
+    expect(seenTables).toHaveLength(4)
+    expect(seenTables[3]).not.toBe(seenTables[2])
+    expect(seenTables[3]!.options.meta).toBe('v2')
+    expect(Object.keys(seenTables[3]!)).toEqual(Object.keys(seenTables[0]!))
+
+    // Uncontrolled state change + dynamic enumerable symbol on coreTable must
+    // invalidate and preserve the symbol on the cloned returned table.
+    act(() => {
+      click('Attach symbol and advance')
+      click('Tick')
+    })
+    const latest = seenTables[seenTables.length - 1]!
+    expect(text('Setup-stable page')).toBe('2')
+    expect((latest as unknown as Record<symbol, unknown>)[customSym]).toBe(
+      'kept',
+    )
+  })
 })
