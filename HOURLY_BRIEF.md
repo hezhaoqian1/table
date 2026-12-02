@@ -1,4 +1,24 @@
-# Milestone Brief — Commit 8 (`c1df0308`): `reactivity.ts` 双向链表 + `dirtySub` 免逐项 `reactiveAtom.get()` + `useShallowSelector` 单参零 rest 数组推式监听落盘（`resize_100c_sub` Commit `1.10×` 7/8 胜、`scroll_flex` 跳滚 p95 `1.08×`）（`2026-12-02 16:48 +08:00`）
+# Milestone Brief — Commit 9 (`cf89a2fc`): `useShallowSelector` 缓存行紧凑化与扁平监听 Context 落盘（`resize_100c_sub` p95 4/4 全胜 `15.5→14.15 ms (1.10×)` 掉帧 `1→0`、`scroll_flex` 跳滚 `18.5→16.85 ms` 压回 60fps）（`2026-12-02 17:30 +08:00`）
+
+> **Commit 9（`cf89a2fc`）单主题落盘，仅改 `packages/react-table/src/useShallowSelector.ts` 1 个文件，零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）连续第 5 轮首轮 `APPROVE`**：
+> - **为何切入这块（`HEAD @ 98b02338` 新鲜 CDP V8 CPU Profile 实测驱动）**：
+>   - Commit 8 将 `dispatch` 自耗时压至 `1.52 ms` 后，`resize_100c_sub` 头号剩余热点收敛为 `handlePush`（`11.35 ms` self，占全 JS+GC `11.6%`）：2,620 个 `<table.Subscribe>` 实例分散堆内存，原 `SelectorState` 含 15 字段（跨 2–3 缓存行）且嵌套双层闭包 Context；同期先试测 `table-core` `bindProtoAPIs(a,b,c)` 与 `useTable` `Object.create` 两个实验，因真 Chrome A/B 出现 `scroll_flex`/`resize_100c_sub` 反退已按零回退铁律当场回滚。
+> - **核心改动（`cf89a2fc`）**：
+>   - [useShallowSelector.ts](file:///D:/oss-labs/tanstack-table/packages/react-table/src/useShallowSelector.ts)：`SelectorState` 从 15 字段压缩至 10 字段并将 5 个推式热字段（`committedSource`、`committedSelector`、`committedSnapshot`、`committedSelection`、`pushed`）排在首缓存行；移除冗余 `hasCommitted`（以 `committedSelector !== undefined` 替代）；用惰性可复用的 `PushedSelection` 壳对象取代每订阅者 5 个平铺 `pushed*` 字段（99% 空闲订阅者永久保持 `pushed === null`，活跃 1% 首次变化分配一次并在 `clearPushed` 就地清空 4 引用与 `active = false`，零内存滞留且根除首版每帧丢弃引发的 Minor GC p95 抖动）；提取顶层 `attachSourceListener` 使 `handlePush` 仅捕获单层扁平 V8 Context。
+> - **门禁全绿（单 worker 定向，低内存）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0、`tsdown --no-publint` + `publint --strict --pack npm` PASS（`dist/index.d.ts` 零内部导出泄漏）、定向单 worker Vitest（`subscribe`/`adapterReactivity`/`useTable`）**3/3 文件 `39/39` PASS**。
+
+### Commit 9 8 轮合并（4 `AB` + 4 `BA`）与终版 `c9_compact2` 4 轮真 Chromium A/B（`c8_head` vs `c9_compact2`，**100% `parity = OK`**）
+
+| 场景 | Paint p50 / p95（提速） | Commit p50 / p95（提速） | 跳滚 / 掉帧 & 胜负 | DOM Parity |
+|---|---:|---:|---|---|
+| **`resize_100c_sub`**（8 轮合并） | **`10.20 → 9.60 ms` (`1.06×`, 6/8 胜)** / **`14.80 → 14.35 ms` (`1.03×`, 5/8 胜)** | **`1.50 → 1.40 ms` (`1.07×`, 6/8 胜)** / **`2.25 → 2.05 ms` (`1.10×`, 5/8 胜)** | 终版 `c9_compact2` 4 轮 **p95 4/4 全胜** `15.50 → 14.15 ms (1.10×)`，掉帧 **`1 → 0`**（总掉帧 `4 → 1`） | `OK` |
+| **`scroll_flex`**（8 轮合并） | `8.50 → 8.80 ms`（5/8 胜） | `3.05 → 3.10 ms`（终版 `c9_compact2` `2.95 → 2.95 ms`） | **`jumpP50 18.50 → 16.85 ms` (`1.10×`, 6/8 胜)**；终版 `18.35 → 16.20 ms (1.13×)` 压回 60fps；Mount `364.9 → 351.2 ms` | `OK` |
+| **`resize_100c_std`**（8 轮合并） | **`11.40 → 11.25 ms` (`1.01×`)** | **`3.00 → 2.90 ms` (`1.03×`)** | Mount `125.6 → 124.0 ms`（5/8 胜） | `OK` |
+| **`live_ticks_sub_uncontrolled`**（4 轮） | **`5.30 → 4.30 ms` (`1.23×`)** / `7.00 → 6.90 ms` | `0.30 → 0.30 ms` | 掉帧 `0.5 → 0` | `OK` |
+
+---
+
+## Previous Milestone — Commit 8 (`c1df0308`): `reactivity.ts` 双向链表 + `dirtySub` 免逐项 `reactiveAtom.get()` + `useShallowSelector` 单参零 rest 数组推式监听落盘（`resize_100c_sub` Commit `1.10×` 7/8 胜、`scroll_flex` 跳滚 p95 `1.08×`）（`2026-12-02 16:48 +08:00`）
 
 > **Commit 8（`c1df0308`）单主题落盘，仅改 `packages/react-table` 3 个文件（`reactivity.ts`、`useShallowSelector.ts`、`tests/adapterReactivity.test.tsx`），零触碰 `@tanstack/table-core`，`reviewer-agent`（`483c3086`）首轮 `APPROVE`（对照 `@tanstack/store@0.11.2` `atom.js`/`alien.js` 逐条核验全部重入与游标不变量）**：
 > - **为何切入这块（`resize_100c_sub` 2,620 订阅岛推式分发微基准驱动）**：
