@@ -1,4 +1,33 @@
-# Milestone Brief — 分组与多特性阶段收官（P1 全胜 8/8 + P2 1M 13特性串联排雷 `17.5×`/`-19.5 MB`，严守 `29,991 / 30,000 B`），转入 `@tanstack/react-table` 60fps 交互卡顿赛道（`2026-12-02 08:12 +08:00`）
+# Milestone Brief — `@tanstack/react-table` 60fps 交互卡顿首轮 4 项热点全落地（`live_ticks` Commit `7.0×`/`-100%` 订阅风暴、`resize_100c` Commit `1.31×`、`scroll_flex` 掉帧 `-54%`、`composable_scroll` 滚动期间上下文重渲染 `120 → 0`）（`2026-12-02 09:56 +08:00`）
+
+> **5 笔单主题提交全部落盘（`f7562c47`..`2cd1df7a`，工作区 0 脏文件，红队 4 轮严审全员 `APPROVE`）**：
+> - **零触碰 `@tanstack/table-core`**：`git diff b3e6d98f -- packages/table-core` 为空，`@tanstack/table-core` 仍严守 **`29,991 / 30,000 B`**（`constructTable = 5,990 / 6,000 B`）。
+> - **`packages/react-table` 全量门禁全绿（`2cd1df7a`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**7/7 Vitest `56/56` PASS**（含 19 个新增回归测试）、`tsdown --no-publint` + `publint --strict --pack npm` PASS、`.d.ts` 公共 JSDoc/`@deprecated` 完整保留。
+> - **5 笔单主题提交明细**：
+>   1. **`f7562c47`（Commit 1 — 60fps 真实 Chromium E2E 基准套件）**：新增 `benchmarks/lab/react-e2e/src/React60fpsBench.tsx` 并接入 `?mode=react60fps`，支持 `REACT_TABLE_ENTRY` 构建切换与同源单渲染进程 3 轮交替（`AB/BA/AB`）A/B，覆盖 6 个真实交互场景（`scroll_flex` 100k×35 列、`resize_100c_std` 100 列全表实时拖拽、`resize_100c_sub` 100 列 2,620 细粒度 `<Subscribe>` 实时拖拽、`composable_scroll` 100k×25 列 `useAppTable`、`live_ticks_sub_uncontrolled` & `live_ticks_sub_controlled` 400 订阅岛高频 tick）。
+>   2. **`69f73965`（Commit 2 — `FlexRender.tsx`）** — `perf(react-table): optimize FlexRender component checks and stock default renderer fast path`：去掉 `isClassComponent` IIFE/`Object.getPrototypeOf` 和 `isExoticComponent` 数组分配；基于 `table_getDefaultColumnDef` 规范源码 + `WeakMap` 缓存为未覆写的默认 `cell`/`header` 渲染器跳过子 Fiber 与 `{ ...props }` 拷贝，并在原型/自有 `getContext` 可证未改写时跳过 `getContext()`（100% 保持 tree-shaking，新增 7 项测试，红队 `APPROVE`）。
+>   3. **`de26551f`（Commit 3 — `useTable.ts` / `reactivity.ts` / `Subscribe.ts`）** — `perf(react-table): eliminate commitAtom subscriber storm, redundant option merges, and uncached atom reads in useTable`：新增 WeakMap 驱动的受控态感知（无受控 `options.state` 时 `readonlyAtom.get()` O(1) 读缓存 `reactiveAtom.get()`）；浅相等选项跳过冗余 `table_setOptions`；无受控变化时跳过 `table_publishExternalState` 根除 `commitAtom` 全表订阅者风暴；仅在选项、选中态与完整快照均未变时稳定返回 `ReactTable` 引用以保护 `React.memo`/`AppTable`；模块级复用 `SHALLOW_COMPARE_OPTIONS`/`identitySelector`（新增 9 项回归测试，红队 `APPROVE`）。
+>   4. **`d18bccf0`（Commit 4a — `reactivity.ts` 单 Effect 多路复用）** — `perf(react-table): multiplex readonly-atom subscribers over a single reactive effect`：将每个 `createReadonlyAtom` 的所有 `subscribe()` 监听者复用至单一共享 `upstreamSub = reactiveAtom.subscribe(dispatch)` Effect，消除 2,620 个细粒度 `<Subscribe>` 挂载/拖拽时的独立 Effect 创建与依赖重连，并完整保持 `unwatched` 卸载与重入写单调续播语义（新增 2 项测试，红队 `APPROVE`）。
+>   5. **`2cd1df7a`（Commit 4b — `createTableHook.tsx` / `useLegacyTable.ts`）** — `perf(react-table): eliminate per-cell allocations and extra FlexRender fiber in createTableHook`：`CellFlexRender`/`HeaderFlexRender`/`FooterFlexRender` 直调 `FlexRender(...)` 省掉每格一层中间 React Fiber；预构建 `cellExtras`/`headerExtras`/`footerExtras` 并按唯一 `FlexRender` 引用跳过重复 `Object.assign`；提升 `AppTable` `getTable` 回调；恢复 `useLegacyTable`/`useTable`/`Subscribe` 导出函数上方 JSDoc/`@deprecated` 归属（新增 1 项测试，红队 `APPROVE`）。
+
+### 正式 3 轮交替真 Chromium 60fps A/B（`base` vs `react_table_all`，同源单渲染进程，**6/6 `parity = OK`**，`resize_100c_std === resize_100c_sub: OK`）
+
+| 场景（3 轮 `AB/BA/AB` 中位数） | React Commit p50（提速） | Paint p50 / p95（提速） | 关键交互计数 / 掉帧（`>16.7ms`） | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（100k×35 列虚拟滚动） | `6.6 → 5.5 ms` (**`1.20×`**) | `16.4 → 15.1 ms` (`1.09×`) / `19.5 → 18.4 ms` (`1.06×`) | 掉帧 **`26 → 12`（`-54%`）**；Mount `476.6 → 419.8 ms`（`-56.8 ms`） | `OK` |
+| **`resize_100c_std`**（100 列实时拖拽，2,500 `<FlexRender>`） | `6.4 → 4.9 ms` (**`1.31×`**) | `22.8 → 21.3 ms` (`1.07×`) / **`27.2 → 23.9 ms` (`1.14×`)** | Commit p95 `8.3 → 6.3 ms`（`1.32×`）；P-core 首轮 Paint `13.4 → 10.8 ms`（`1.24×`），掉帧 `14 → 1` | `OK` |
+| **`resize_100c_sub`**（100 列实时拖拽，2,620 `<Subscribe>`） | `3.8 → 2.9 ms` (**`1.31×`**) | `21.4 → 21.1 ms` (`1.01×`) / `23.9 → 23.4 ms` (`1.02×`) | p99 `26.5 → 23.7 ms`（`1.12×`）；Mount **`224.7 → 186.1 ms`（`-38.6 ms` / `1.21×`）** | `OK` |
+| **`composable_scroll`**（100k×25 列 `useAppTable`） | `5.6 → 5.1 ms` (**`1.10×`**) | `14.1 → 13.4 ms` (`1.05×`) / `16.1 → 15.3 ms` (`1.05×`) | `tableContextRenders` **`124 → 2`**（滚动期间 **`120 → 0`**，`-100%`）；掉帧 `1 → 0` | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | `2.8 → 0.4 ms` (**`7.00×`**) | **`6.4 → 2.9 ms` (`2.21×`)** / `12.3 → 9.6 ms` (`1.28×`) | `memoGridRenders 61 → 1`；`subSelector/RenderCalls` **`24,400 → 400`**（`-100%` 无效触发）；掉帧 `3 → 0` | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | `2.8 → 0.5 ms` (**`5.60×`**) | **`6.0 → 3.2 ms` (`1.88×`)** / `11.0 → 9.6 ms` (`1.15×`) | `memoGridRenders 61 → 1`；`subSelector/RenderCalls` **`24,400 → 400`**（`-100%` 无效触发） | `OK` |
+
+### 下一步最卡交互深挖（按实测最慢排序）
+1. **`resize_100c_std` / `resize_100c_sub`（最卡交互：`21.1–21.3 ms` / 帧）**：拆解剩余 `~3–5 ms` React Commit + `~16–18 ms` Layout/Paint 中 `react-table` 仍可消灭的开销——重点剖析 `Subscribe.ts`（`use-sync-external-store/shim/with-selector` 在 `2,620` 个订阅岛上每帧 `173,040` 次 selector 调度、`useCallback` 分配、`shallow` 对比与 `table.Subscribe` 闭包）、`FlexRender.tsx` 每格非 stock / props 路径、`useTable.ts` 根表重渲染路径。
+2. **`scroll_flex`（次卡交互：`15.1 ms` / 帧，快跳 `22.6–35.3 ms`）**：剖析虚拟滚动每帧挂载/卸载 5–25 行时 `FlexRender` + `Subscribe` 挂载/销毁（`210+` 格/帧）的 React Commit 与 `mountPaintMs`（`~420 ms`）热点。
+
+---
+
+## Previous Milestone — 分组与多特性阶段收官（P1 全胜 8/8 + P2 1M 13特性串联排雷 `17.5×`/`-19.5 MB`，严守 `29,991 / 30,000 B`），转入 `@tanstack/react-table` 60fps 交互卡顿赛道（`2026-12-02 08:12 +08:00`）
 
 > **P1 (`008cc009`) + P2 (`dcb64cce` + `b3e6d98f`) 全部按单主题落盘收官（工作区 0 脏文件，红队全员 `APPROVE`）**：
 > - **最终打包硬线（`HEAD = b3e6d98f`，`size-limit --json` 5/5 全过，未改配置，未硬压冷路径）**：

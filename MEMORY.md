@@ -7,11 +7,22 @@
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
 - **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-2200`）。
 
-## 一、已完成并提交的工作（最新 `HEAD = b3e6d98f`）
+## 一、已完成并提交的工作（最新 `HEAD = 2cd1df7a`）
 
-全仓 **73/73 Vitest `1,636/1,636` 全部通过（0 失败，0 `any` / `@ts-ignore` / `eslint-disable`）**，`tsc`、`declaration-emit`、`eslint --max-warnings=0`、`publint --strict --pack npm`、`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,991 B / 30,000 B`**，剩余 **`9 B`**；`constructTable` = **`5,990 B / 6,000 B`**，剩余 **`10 B`**；tree-shaking `222 / 244 / 209 B <= 300 B`）。
+- **`@tanstack/table-core`**（自 `b3e6d98f` 起 0 改动）：全仓 **73/73 Vitest `1,636/1,636` PASS**，`size-limit` **5/5 全过**（`@tanstack/table-core (everything)` = **`29,991 B / 30,000 B`**，`constructTable` = **`5,990 B / 6,000 B`**，tree-shaking `222 / 244 / 209 B <= 300 B`）。
+- **`@tanstack/react-table` 60fps 交互卡顿赛道（`f7562c47`..`2cd1df7a`，5 笔单主题提交全绿 + 红队 4 轮 `APPROVE`）**：`tsc --noEmit` 0 错误、`eslint ./src --max-warnings=0` 0/0（含 `react-compiler/react-compiler: error`）、**7/7 Vitest `56/56` PASS**、`tsdown --no-publint` + `publint --strict --pack npm` PASS、3 轮同源单进程真 Chromium A/B **6/6 场景全胜且 `parity = OK`**：
+  17. `f7562c47`：`test(lab): add 60fps real-Chromium react-table benchmark (?mode=react60fps)`（`React60fpsBench.tsx`、`App.tsx`、`vite.config.mjs` `REACT_TABLE_ENTRY`）。
+  18. `69f73965`：`perf(react-table): optimize FlexRender component checks and stock default renderer fast path`（`FlexRender.tsx` + `tests/flexRender.test.tsx` 7 tests；`resize_100c_std` Commit `1.70×` / Paint `1.20×`）。
+  19. `de26551f`：`perf(react-table): eliminate commitAtom subscriber storm, redundant option merges, and uncached atom reads in useTable`（`useTable.ts`、`reactivity.ts`、`Subscribe.ts` + 9 tests；`live_ticks` Commit `5.6×–7.0×` / Paint `1.88×–2.21×`，`subSelectorCalls 24,400 → 400`，`composable_scroll` `tableContextRenders 124 → 2`）。
+  20. `d18bccf0`：`perf(react-table): multiplex readonly-atom subscribers over a single reactive effect`（`reactivity.ts` + 2 tests；`resize_100c_sub` p95 Commit `1.38×`、mount `-30.8 ms`）。
+  21. `2cd1df7a`：`perf(react-table): eliminate per-cell allocations and extra FlexRender fiber in createTableHook`（`createTableHook.tsx`、`useLegacyTable.ts`、`useTable.ts`、`Subscribe.ts` + 1 test；同时恢复 `.d.ts` 公共 JSDoc/`@deprecated` 归属）。
+- **本赛道踩坑经验**：
+  - `packages/react-table` 启用 `react-compiler/react-compiler: error`，不得在 hook 渲染体内直接写 ref/`useState` 对象；用 WeakMap 模块级状态表可零告警通过。
+  - Windows 混合大小核（P-core/E-core）下不同端口的 Chromium 渲染进程会被调度到不同核心导致 ±50% 噪声；同源 `/a/` vs `/b/` 单进程 + 禁用后台节流可将 A/B 方差收敛至 ±2%。
+  - 严禁把辅助函数/常量插在导出函数与其 `/** ... @deprecated ... */` JSDoc 之间，否则 `.d.ts` 与 TypeDoc 会丢失 JSDoc/`@deprecated`。
+  - `alien-signals` 共享 effect 内部重入写触发 `RECURSED_CHECK`，复用单 effect 须用 `while (updated)` + `Object.is(value, reactiveAtom.get())` + `skipEntry` 续播。
 
-最近 16 笔单主题落地提交（工作区 0 脏文件）：
+之前完成的 `table-core` 16 笔单主题落地提交（至 `b3e6d98f`）：
 1. `b7d63b45`：`test(lab): add 1M grouped React Chromium benchmark and record 30kB decisions`（`Group1mBench.tsx`、`App.tsx`、`DECISIONS.md`）。
 2. `f24eb869`：`perf(table-core): prune low-ROI fast paths to restore 30 kB bundle hard line`（18 文件 `+410/-1,670`，`33,494 B → 29,869 B`，3 轮红队 `APPROVE`）。
 3. `f2ac02cd`：`docs(lab): record 30kB recovery, audit results, and table-core-agent handover`。
