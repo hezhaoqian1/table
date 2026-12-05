@@ -222,4 +222,39 @@ describe('injectLazyInit', () => {
       '1 - newUpdatedValue',
     )
   })
+
+  test('forwards set, property descriptors, defineProperty, deleteProperty, and prototype cleanly', () => {
+    const proto = { inherited: 'from-proto' }
+    const backing = Object.create(proto) as {
+      count: number
+      extra?: string
+      inherited: string
+    }
+    backing.count = 1
+
+    const proxy = TestBed.runInInjectionContext(() =>
+      injectLazyInit(() => backing, vi.fn()),
+    )
+
+    proxy.count = 42
+    expect(backing.count).toBe(42)
+    expect(proxy.count).toBe(42)
+
+    expect(Object.getOwnPropertyDescriptor(proxy, 'count')?.value).toBe(42)
+    expect(Object.getOwnPropertyDescriptor(proxy, 'missing')).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(proxy, 'count')).toBe(true)
+    expect(Object.prototype.hasOwnProperty.call(proxy, 'missing')).toBe(false)
+    expect(Object.getPrototypeOf(proxy)).toBe(proto)
+
+    Object.defineProperty(proxy, 'extra', {
+      value: 'defined',
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    })
+    expect(backing.extra).toBe('defined')
+
+    delete proxy.extra
+    expect('extra' in backing).toBe(false)
+  })
 })

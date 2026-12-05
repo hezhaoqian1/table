@@ -18,7 +18,7 @@ function signalToReadonlyAtom<T>(
   debugName?: string,
 ): ReadonlyAtom<T> {
   const _signal = Object.assign(signal, {
-    get: () => signal(),
+    get: signal,
     subscribe: (observer: Observer<T>) => {
       return untracked(() =>
         toObservable(signal, { injector: injector }).subscribe(observer),
@@ -36,13 +36,14 @@ function signalToWritableAtom<T>(
   injector: Injector,
   debugName?: string,
 ): Atom<T> {
-  const _signal = Object.assign(signal.asReadonly(), {
+  const readonlySignal = signal.asReadonly()
+  const _signal = Object.assign(readonlySignal, {
     set: (updater: T | ((prevVal: T) => T)) => {
       typeof updater === 'function'
         ? signal.update(updater as (val: T) => T)
         : signal.set(updater)
     },
-    get: () => signal(),
+    get: readonlySignal,
     subscribe: (observer: Observer<T>) => {
       return untracked(() =>
         toObservable(signal, { injector: injector }).subscribe(observer),
@@ -79,7 +80,7 @@ export function angularReactivity(injector: Injector): TableReactivityBindings {
     },
     schedule: (fn) => ngZone.runOutsideAngular(() => queueMicrotask(fn)),
     createReadonlyAtom: <T>(fn: () => T, options?: TableAtomOptions<T>) => {
-      const signal = computed(() => fn(), {
+      const signal = computed(fn, {
         equal: options?.compare,
         debugName: options?.debugName,
       })

@@ -353,4 +353,307 @@ describe('Angular adapter lifecycle and option ownership', () => {
     expect(headerConsumer.header()).toBe(fixture.componentInstance.header)
     expect(headerConsumer.header().HeaderBadge).toBe(HeaderBadge)
   })
+
+  test('skips redundant mount setOptions and gates unchanged controlled ticks while keeping inline on*Change callbacks fresh', () => {
+    const tick = signal(0)
+    const rowSelection = signal<RowSelectionState>({})
+    const seenTicks: Array<number> = []
+    const getRowId = (row: Data) => row.id
+
+    const table = TestBed.runInInjectionContext(() =>
+      injectTable(() => {
+        const currentTick = tick()
+        return {
+          data,
+          columns,
+          features: stockFeatures,
+          getRowId,
+          state: {
+            rowSelection: rowSelection(),
+          },
+          onRowSelectionChange: (updater) => {
+            seenTicks.push(currentTick)
+            rowSelection.set(
+              typeof updater === 'function'
+                ? updater(rowSelection())
+                : updater,
+            )
+          },
+        }
+      }),
+    )
+
+    let optionsReads = 0
+    let selectionReads = 0
+    let sizeReads = 0
+    let cachedOnRowSelectionChange:
+      | ((updater: RowSelectionState | ((prev: RowSelectionState) => RowSelectionState)) => void)
+      | undefined
+    TestBed.runInInjectionContext(() => {
+      effect(() => {
+        cachedOnRowSelectionChange = table.options.onRowSelectionChange
+        optionsReads++
+      })
+      effect(() => {
+        void table.atoms.rowSelection.get()
+        selectionReads++
+      })
+      effect(() => {
+        void table.getColumn('id')?.getSize()
+        sizeReads++
+      })
+    })
+
+    // First tick should not trigger redundant mount setOptions
+    TestBed.tick()
+    expect(optionsReads).toBe(1)
+    expect(selectionReads).toBe(1)
+    expect(sizeReads).toBe(1)
+
+    // Unrelated ticks with unchanged controlled slices & recreated inline
+    // onRowSelectionChange arrow must not invalidate optionsStore or atoms
+    tick.set(1)
+    TestBed.tick()
+    tick.set(2)
+    TestBed.tick()
+    tick.set(3)
+    TestBed.tick()
+
+    expect(optionsReads).toBe(1)
+    expect(selectionReads).toBe(1)
+    expect(sizeReads).toBe(1)
+
+    // Even a callback reference captured reactively on mount still invokes
+    // the latest tick-3 closure through the stable trampoline.
+    cachedOnRowSelectionChange?.({ 1: true })
+    TestBed.tick()
+    expect(seenTicks).toEqual([3])
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+    expect(selectionReads).toBe(2)
+
+    // Imperative toggle also invokes the latest closure cleanly
+    tick.set(4)
+    TestBed.tick()
+    table.getRow('1').toggleSelected(false)
+    TestBed.tick()
+    expect(seenTicks).toEqual([3, 4])
+    expect(table.atoms.rowSelection.get()).toEqual({})
+
+    // Omitting `state` key releases controlled ownership cleanly
+    const includeState = signal(true)
+    const releasedSelection = signal<RowSelectionState>({ 1: true })
+    const releaseTable = TestBed.runInInjectionContext(() =>
+      injectTable(() => {
+        const base: TableOptions<typeof stockFeatures, Data> = {
+          data,
+          columns,
+          features: stockFeatures,
+          getRowId: (row) => row.id,
+        }
+        return includeState()
+          ? { ...base, state: { rowSelection: releasedSelection() } }
+          : base
+      }),
+    )
+
+    expect(releaseTable.atoms.rowSelection.get()).toEqual({ 1: true })
+    TestBed.tick()
+    includeState.set(false)
+    TestBed.tick()
+    expect(releaseTable.atoms.rowSelection.get()).toEqual({ 1: true })
+    releaseTable.getRow('1').toggleSelected(false)
+    TestBed.tick()
+    expect(releaseTable.atoms.rowSelection.get()).toEqual({})
+  })
+
+  test('restores the feature default on*Change updater when a previously trampolined callback is omitted', () => {
+    const controlled = signal(true)
+    const controlledSelection = signal<RowSelectionState>({})
+    const onRowSelectionChangeSpy = vi.fn()
+    const getRowId = (row: Data) => row.id
+
+    const table = TestBed.runInInjectionContext(() =>
+      injectTable(() => {
+        const base: TableOptions<typeof stockFeatures, Data> = {
+          data,
+          columns,
+          features: stockFeatures,
+          getRowId,
+        }
+        return controlled()
+          ? {
+              ...base,
+              state: { rowSelection: controlledSelection() },
+              onRowSelectionChange: (updater) => {
+                onRowSelectionChangeSpy(updater)
+                controlledSelection.set(
+                  typeof updater === 'function'
+                    ? updater(controlledSelection())
+                    : updater,
+                )
+              },
+            }
+          : base
+      }),
+    )
+
+    TestBed.tick()
+    table.getRow('1').toggleSelected(true)
+    TestBed.tick()
+    expect(onRowSelectionChangeSpy).toHaveBeenCalledTimes(1)
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    // Switching back to uncontrolled by omitting both `state` and
+    // `onRowSelectionChange` must restore rowSelectionFeature's default updater.
+    controlled.set(false)
+    TestBed.tick()
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    table.getRow('1').toggleSelected(false)
+    TestBed.tick()
+    expect(onRowSelectionChangeSpy).toHaveBeenCalledTimes(1)
+    expect(table.atoms.rowSelection.get()).toEqual({})
+
+    table.getRow('1').toggleSelected(true)
+    TestBed.tick()
+    expect(onRowSelectionChangeSpy).toHaveBeenCalledTimes(1)
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+  })
+
+  test('respects manual table.setOptions overrides of on*Change and mergeOptions', () => {
+    const tick = signal(0)
+    const includeCallback = signal(true)
+    const factoryCalls: Array<number> = []
+    const getRowId = (row: Data) => row.id
+
+    const table = TestBed.runInInjectionContext(() =>
+      injectTable(() => {
+        const currentTick = tick()
+        const base: TableOptions<typeof stockFeatures, Data> = {
+          data,
+          columns,
+          features: stockFeatures,
+          getRowId,
+        }
+        return includeCallback()
+          ? {
+              ...base,
+              onRowSelectionChange: () => {
+                factoryCalls.push(currentTick)
+              },
+            }
+          : base
+      }),
+    )
+
+    TestBed.tick()
+
+    // Case 1: Manually override onRowSelectionChange via table.setOptions.
+    // The next reactive tick with a new callback must NOT take the
+    // zero-setOptions trampoline fast path behind the manual override's back.
+    const manualCallback = vi.fn()
+    table.setOptions((prev) => ({
+      ...prev,
+      onRowSelectionChange: manualCallback,
+    }))
+    table.getRow('1').toggleSelected(true)
+    expect(manualCallback).toHaveBeenCalledTimes(1)
+
+    tick.set(1)
+    TestBed.tick()
+    table.getRow('1').toggleSelected(false)
+    expect(manualCallback).toHaveBeenCalledTimes(1)
+    expect(factoryCalls).toEqual([1])
+
+    // Case 2: Manually override onRowSelectionChange and then omit it in the
+    // factory: the manual override is not a trampoline, so it is preserved.
+    const preservedManualCallback = vi.fn()
+    table.setOptions((prev) => ({
+      ...prev,
+      onRowSelectionChange: preservedManualCallback,
+    }))
+    includeCallback.set(false)
+    TestBed.tick()
+    table.getRow('1').toggleSelected(true)
+    expect(preservedManualCallback).toHaveBeenCalledTimes(1)
+
+    // Case 3: Manually install mergeOptions via table.setOptions.
+    // Subsequent reactive callback ticks must invoke mergeOptions and receive
+    // the unwrapped callback rather than the trampoline.
+    let receivedNextCallback: unknown
+    const mergeSpy = vi.fn(
+      (
+        defaultOptions: TableOptions<typeof stockFeatures, Data>,
+        newOptions: Partial<TableOptions<typeof stockFeatures, Data>>,
+      ) => {
+        receivedNextCallback = newOptions.onRowSelectionChange
+        return { ...defaultOptions, ...newOptions }
+      },
+    )
+
+    let rawFactoryCallback:
+      | ((updater: RowSelectionState | ((prev: RowSelectionState) => RowSelectionState)) => void)
+      | undefined
+    const mergeTick = signal(0)
+    const mergeTable = TestBed.runInInjectionContext(() =>
+      injectTable(() => {
+        void mergeTick()
+        const cb = () => {}
+        rawFactoryCallback = cb
+        return {
+          data,
+          columns,
+          features: stockFeatures,
+          getRowId,
+          onRowSelectionChange: cb,
+        }
+      }),
+    )
+    TestBed.tick()
+    mergeTable.setOptions((prev) => ({
+      ...prev,
+      mergeOptions: mergeSpy,
+    }))
+    mergeSpy.mockClear()
+
+    mergeTick.set(1)
+    TestBed.tick()
+    expect(mergeSpy).toHaveBeenCalledTimes(1)
+    expect(receivedNextCallback).toBe(rawFactoryCallback)
+  })
+
+  test('handles null state values safely without throwing TypeError', () => {
+    const rawState = signal<unknown>(null)
+    const table = TestBed.runInInjectionContext(() =>
+      injectTable(
+        () =>
+          ({
+            data,
+            columns,
+            features: stockFeatures,
+            getRowId: (row) => row.id,
+            state: rawState(),
+          }) as TableOptions<typeof stockFeatures, Data>,
+      ),
+    )
+
+    TestBed.tick()
+    expect(table.atoms.rowSelection.get()).toEqual({})
+
+    rawState.set({ rowSelection: { 1: true } })
+    TestBed.tick()
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    rawState.set(null)
+    TestBed.tick()
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    rawState.set(undefined)
+    TestBed.tick()
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+    rawState.set({ rowSelection: { 2: true } })
+    TestBed.tick()
+    expect(table.atoms.rowSelection.get()).toEqual({ 2: true })
+  })
 })

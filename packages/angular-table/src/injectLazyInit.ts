@@ -5,7 +5,7 @@ import {
   untracked,
 } from '@angular/core'
 
-const notInitializedObject = Symbol('notInitializedObject')
+const notInitializedObject = /* @__PURE__ */ Symbol('notInitializedObject')
 
 export function injectLazyInit<T extends object>(
   initializer: () => T,
@@ -33,9 +33,19 @@ export function injectLazyInit<T extends object>(
     return object
   }
 
-  return new Proxy<T>({} as T, {
+  const proxy: T = new Proxy<T>({} as T, {
     get(_, prop, receiver) {
-      return Reflect.get(getObject(), prop, receiver)
+      const target = getObject()
+      return Reflect.get(target, prop, receiver === proxy ? target : receiver)
+    },
+    set(_, prop, value, receiver) {
+      const target = getObject()
+      return Reflect.set(
+        target,
+        prop,
+        value,
+        receiver === proxy ? target : receiver,
+      )
     },
     has(_, prop) {
       return Reflect.has(getObject(), prop)
@@ -43,13 +53,22 @@ export function injectLazyInit<T extends object>(
     ownKeys() {
       return Reflect.ownKeys(getObject())
     },
-    getOwnPropertyDescriptor() {
-      return {
-        enumerable: true,
-        configurable: true,
-      }
+    getOwnPropertyDescriptor(_, prop) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(getObject(), prop)
+      return descriptor ? { ...descriptor, configurable: true } : undefined
+    },
+    defineProperty(_, prop, attributes) {
+      return Reflect.defineProperty(getObject(), prop, attributes)
+    },
+    deleteProperty(_, prop) {
+      return Reflect.deleteProperty(getObject(), prop)
+    },
+    getPrototypeOf() {
+      return Reflect.getPrototypeOf(getObject())
     },
   })
+
+  return proxy
 }
 
 type CompatibleDestroyRef = DestroyRef & { readonly destroyed: boolean }
