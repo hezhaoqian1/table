@@ -13,6 +13,7 @@ import {
   constructAggregationFn,
   constructSortFn,
   constructTable,
+  createCoreRowModel,
   createExpandedRowModel,
   createFacetedMinMaxValues,
   createFacetedRowModel,
@@ -10621,5 +10622,99 @@ describe('red-team audit regressions', () => {
     expect(rRows[1]!.getValue('meanCol')).toBeCloseTo((5990 + 88888) / 600, 10)
     expect(rRows[1]!.getValue('ucCol')).toBe(2)
     expect(rRows[1]!.getValue('uCol')).toEqual([88888, 10])
+  })
+
+  it('62. tryFastFlatSort preserves row.index tie-breaking on >= 256 flat rows with non-monotonic row.index', () => {
+    interface TieRow {
+      id: number
+      group: number
+      label: string
+    }
+    const count = 300
+    const data: Array<TieRow> = Array.from({ length: count }, (_, i) => ({
+      id: i,
+      group: i % 5,
+      label: `cat-${i % 3}`,
+    }))
+
+    // Custom coreRowModel returning rows with descending row.index (299..0)
+    // so input array order differs from row.index order on equal keys.
+    const makeNonMonotonicCore =
+      (): ((table: any) => () => RowModel<any, any>) => (table: any) => {
+        const base = createCoreRowModel()(table)
+        return () => {
+          const model = base()
+          const reordered = model.rows.map((r: any, i: number) => {
+            const copy = Object.assign(
+              Object.create(Object.getPrototypeOf(r)),
+              r,
+            )
+            copy.index = count - 1 - i
+            return copy
+          })
+          return {
+            rows: reordered,
+            flatRows: reordered,
+            rowsById: model.rowsById as Record<string, Row<any, any>>,
+          }
+        }
+      }
+
+    const fastTable = constructTable({
+      features: {
+        ...fullFeatures,
+        coreRowModel: makeNonMonotonicCore(),
+      },
+      data,
+      columns: [
+        { id: 'group', accessorKey: 'group', sortFn: 'basic' },
+        { id: 'label', accessorKey: 'label', sortFn: 'alphanumeric' },
+      ],
+    })
+
+    const oracleTable = constructTable({
+      features: {
+        ...fullFeatures,
+        coreRowModel: makeNonMonotonicCore(),
+      },
+      data,
+      columns: [
+        {
+          id: 'group',
+          accessorKey: 'group',
+          sortFn: (a, b, colId) => sortFns.basic(a, b, colId),
+        },
+        {
+          id: 'label',
+          accessorKey: 'label',
+          sortFn: (a, b, colId) => sortFns.alphanumeric(a, b, colId),
+        },
+      ],
+    })
+
+    for (const sorting of [
+      [{ id: 'group', desc: false }],
+      [{ id: 'group', desc: true }],
+      [{ id: 'label', desc: false }],
+      [
+        { id: 'group', desc: false },
+        { id: 'label', desc: true },
+      ],
+    ]) {
+      fastTable.setSorting(sorting)
+      oracleTable.setSorting(sorting)
+      const fastIds = fastTable.getSortedRowModel().rows.map((r) => r.original.id)
+      const oracleIds = oracleTable
+        .getSortedRowModel()
+        .rows.map((r) => r.original.id)
+      expect(fastIds).toEqual(oracleIds)
+      // Verify within group 0 that rows are actually ordered by ascending row.index
+      // (i.e. descending original.id, opposite of input array order)
+      if (sorting.length === 1 && sorting[0]!.id === 'group' && !sorting[0]!.desc) {
+        const group0Ids = fastIds.slice(0, count / 5)
+        expect(group0Ids[0]).toBe(295)
+        expect(group0Ids[group0Ids.length - 1]).toBe(0)
+      }
+    }
   })
 })
