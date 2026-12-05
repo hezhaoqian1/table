@@ -9,6 +9,7 @@ import FlexRenderHarness from './fixtures/FlexRenderHarness.svelte'
 import HookContextScope from './fixtures/HookContextScope.svelte'
 import HookDataRefresh from './fixtures/HookDataRefresh.svelte'
 import HookHarness from './fixtures/HookHarness.svelte'
+import HookProtoSharingHarness from './fixtures/HookProtoSharingHarness.svelte'
 import RenderBadge from './fixtures/RenderBadge.svelte'
 import StockFastPathHarness from './fixtures/StockFastPathHarness.svelte'
 import { hook } from './fixtures/hook-fixture'
@@ -291,6 +292,83 @@ describe('createTableHook', () => {
     )
 
     expect(screen.getByText('header-label:After')).toBeTruthy()
+  })
+
+  test('shares cell/header extras on prototypes, preserves context identity, isolates cross-hook ping-pong, and falls back safely', () => {
+    let snapshot: any
+    let cellIdentity: any
+    let headerIdentity: any
+    let skipParity: any
+
+    render(HookProtoSharingHarness, {
+      onSnapshot: (s: any) => {
+        snapshot = s
+      },
+      onCellIdentity: (r: any) => {
+        cellIdentity = r
+      },
+      onHeaderIdentity: (r: any) => {
+        headerIdentity = r
+      },
+      onSkipParity: (r: any) => {
+        skipParity = r
+      },
+    })
+
+    expect(outputText('proto:cell-plain')).toBe('Alpha')
+    expect(outputText('proto:header-plain')).toBe('Title')
+    expect(outputText('probe:cell')).toBe('Alpha')
+    expect(outputText('probe:header')).toBe('title')
+    expect(outputText('pingpong:a1')).toBe('Plain')
+    expect(outputText('pingpong:b')).toBe('alt-badge:fromB')
+    expect(outputText('pingpong:a2')).toBe('Plain')
+    expect(outputText('pingpong:hb')).toBe('alt-badge:hdrB')
+    expect(outputText('pingpong:ha2')).toBe('Note')
+    expect(outputText('fallback:override-cell')).toBe('custom-flex:Alpha')
+    expect(outputText('fallback:override-header')).toBe('custom-flex:title')
+    expect(outputText('fallback:collision-cell')).toBe('alt-badge:col-cell')
+    expect(outputText('fallback:collision-header')).toBe('alt-badge:col-hdr')
+    expect(outputText('fallback:symbol-cell')).toBe('alt-badge:sym')
+    expect(outputText('fallback:init-cell')).toBe('alt-badge:init-c')
+    expect(outputText('fallback:init-header')).toBe('alt-badge:init-h')
+    expect(outputText('fallback:memo-cell')).toBe('alt-badge:memo-c')
+    expect(outputText('fallback:memo-header')).toBe('alt-badge:memo-h')
+    expect(outputText('probe:skip-parity')).toBe('Alpha')
+    expect(outputText('skip-parity:late')).toBe('alt-badge:late')
+
+    expect(cellIdentity).toEqual({
+      sameProxy: true,
+      sameBadge: true,
+      sameFlexRender: true,
+      value: 'Alpha',
+    })
+    expect(headerIdentity).toEqual({
+      sameProxy: true,
+      sameBadge: true,
+      sameFlexRender: true,
+      value: 'title',
+    })
+    expect(skipParity).toEqual({
+      detachedGetValue: 'Alpha',
+      dynamicBadgeSameRef: true,
+    })
+    expect(snapshot).toEqual({
+      cellOwnFlexRender: false,
+      cellOwnBadge: false,
+      headerOwnFlexRender: false,
+      headerOwnBadge: false,
+      cellProtoHasBadge: true,
+      headerProtoHasBadge: true,
+      overrideProtoPolluted: false,
+      collisionProtoPolluted: false,
+      symbolProtoPolluted: false,
+      initFnProtoPolluted: false,
+      memoCollisionProtoPolluted: false,
+      memoHeaderContextWorks: true,
+      pingPongProtoIntact: true,
+      pingPongCellBackMatchesA: true,
+      pingPongHeaderBackMatchesA: true,
+    })
   })
 
   test.each([

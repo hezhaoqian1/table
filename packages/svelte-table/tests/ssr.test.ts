@@ -12,8 +12,14 @@ describe('Svelte adapter SSR', () => {
 
     expect(body).toContain('{"1":true}')
     expect(body).toContain('cell:Ada')
+    expect(body).toContain('Ada')
     expect(body).toContain('aggregate:Ada')
     expect(body).not.toContain('should-not-render')
+    expect(body).toContain('table-component:row-1')
+    expect(body).toContain('cell-component:SsrHook')
+    expect(body).toContain('header-component:title')
+    expect(body).toContain('SsrHeader')
+    expect(body).toContain('SsrHook')
   })
 
   test('cleans up external atom subscriptions when SSR render completes', () => {

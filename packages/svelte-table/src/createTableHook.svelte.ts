@@ -1,6 +1,7 @@
 import { getContext } from 'svelte'
 import { createColumnHelper as coreCreateColumnHelper } from '@tanstack/table-core'
 import { createTable } from './createTable.svelte'
+import { createLiveProxy } from './live-proxy'
 import { mergeObjects } from './merge-objects'
 import {
   cellContextKey,
@@ -448,6 +449,36 @@ export interface CreateTableHookResult<
 // createTableHook Factory
 // =============================================================================
 
+const hasOwn = Object.prototype.hasOwnProperty
+
+interface CellContextBox<TFeatures extends TableFeatures> {
+  readonly props: { readonly cell: object }
+  readonly helper: {
+    readonly resolve: (cell: object) => object
+    readonly skipForwardKeys: Readonly<Record<PropertyKey, boolean>>
+  }
+  proxy?: Cell<TFeatures, any, any>
+}
+
+interface HeaderContextBox<TFeatures extends TableFeatures> {
+  readonly props: { readonly header: object }
+  readonly helper: {
+    readonly resolve: (header: object) => object
+    readonly skipForwardKeys: Readonly<Record<PropertyKey, boolean>>
+  }
+  proxy?: Header<TFeatures, any, any>
+}
+
+function createSkipForwardKeys(
+  keys: ReadonlyArray<string>,
+): Readonly<Record<PropertyKey, boolean>> {
+  const map = Object.create(null) as Record<PropertyKey, boolean>
+  for (let i = 0; i < keys.length; i++) {
+    map[keys[i]!] = true
+  }
+  return map
+}
+
 /**
  * Creates a custom table hook with pre-bound components for composition.
  *
@@ -567,19 +598,29 @@ export function createTableHook<
     TValue
   > &
     TCellComponents & { FlexRender: typeof FlexRenderSvelte } {
-    const cell = getContext(cellContextKey)
+    const box = getContext<CellContextBox<TFeatures> | undefined>(
+      cellContextKey,
+    )
 
-    if (!cell) {
+    if (!box) {
       throw new Error(
         '`useCellContext` must be used within an `AppCell` component. ' +
           'Make sure your component is wrapped with `<table.AppCell cell={cell}>...</table.AppCell>`.',
       )
     }
 
-    // `<table.AppCell>` Object.assign-es `cellComponents` and `FlexRender` onto
-    // its cell and puts a live view of the current cell in context, so this
-    // asserts the runtime shape.
-    return cell as unknown as Cell<TFeatures, any, TValue> &
+    if (!box.proxy) {
+      box.proxy = createLiveProxy(
+        () =>
+          box.helper.resolve(box.props.cell) as Cell<TFeatures, any, TValue>,
+        box.helper.skipForwardKeys,
+      )
+    }
+
+    // `<table.AppCell>` attaches `cellComponents` and `FlexRender` onto its
+    // cell (shared on `_cellPrototype` when safe) and provides a live view of
+    // the current cell, so this asserts the runtime shape.
+    return box.proxy as unknown as Cell<TFeatures, any, TValue> &
       TCellComponents & { FlexRender: typeof FlexRenderSvelte }
   }
 
@@ -594,17 +635,32 @@ export function createTableHook<
     TValue
   > &
     THeaderComponents & { FlexRender: typeof FlexRenderSvelte } {
-    const header = getContext(headerContextKey)
+    const box = getContext<HeaderContextBox<TFeatures> | undefined>(
+      headerContextKey,
+    )
 
-    if (!header) {
+    if (!box) {
       throw new Error(
         '`useHeaderContext` must be used within an `AppHeader` or `AppFooter` component.',
       )
     }
 
-    // `<table.AppHeader>` / `<table.AppFooter>` Object.assign `headerComponents`
-    // and `FlexRender` onto their header and put a live view of it in context.
-    return header as unknown as Header<TFeatures, any, TValue> &
+    if (!box.proxy) {
+      box.proxy = createLiveProxy(
+        () =>
+          box.helper.resolve(box.props.header) as Header<
+            TFeatures,
+            any,
+            TValue
+          >,
+        box.helper.skipForwardKeys,
+      )
+    }
+
+    // `<table.AppHeader>` / `<table.AppFooter>` attach `headerComponents` and
+    // `FlexRender` onto their header (shared on `_headerPrototype` when safe)
+    // and provide a live view of it.
+    return box.proxy as unknown as Header<TFeatures, any, TValue> &
       THeaderComponents & { FlexRender: typeof FlexRenderSvelte }
   }
 
@@ -646,12 +702,174 @@ export function createTableHook<
       ...(headerComponents ?? {}),
     }
 
+    const cellExtraKeys = Object.keys(cellComponentsWithFlexRender)
+    const headerExtraKeys = Object.keys(headerComponentsWithFlexRender)
+    const cellSkipForwardKeys = createSkipForwardKeys(cellExtraKeys)
+    const headerSkipForwardKeys = createSkipForwardKeys(headerExtraKeys)
+
+    let patchedCellProto: object | null = null
+    let cellProtoBlocked =
+      cellComponentsWithFlexRender.FlexRender !== FlexRenderSvelte ||
+      Object.getOwnPropertySymbols(cellComponentsWithFlexRender).length > 0
+
+    let patchedHeaderProto: object | null = null
+    let headerProtoBlocked =
+      headerComponentsWithFlexRender.FlexRender !== FlexRenderSvelte ||
+      Object.getOwnPropertySymbols(headerComponentsWithFlexRender).length > 0
+
+    function resolveCell(cell: object): object {
+      if (
+        patchedCellProto !== null &&
+        (cell as { table?: unknown }).table === table &&
+        Object.getPrototypeOf(cell) === patchedCellProto &&
+        !hasOwn.call(cell, 'FlexRender')
+      ) {
+        return cell
+      }
+      if (!cellProtoBlocked) {
+        const cellTable = (
+          cell as {
+            table?: {
+              _cellPrototype?: object
+              _cellInstanceInitFns?: ReadonlyArray<unknown>
+            }
+          }
+        ).table
+        if (cellTable === table) {
+          const proto = Object.getPrototypeOf(cell) as object | null
+          if (
+            proto !== null &&
+            proto === cellTable._cellPrototype &&
+            proto !== Object.prototype &&
+            Object.isExtensible(proto)
+          ) {
+            if (patchedCellProto !== proto) {
+              let safe = (cellTable._cellInstanceInitFns?.length ?? 0) === 0
+              if (safe) {
+                for (let i = 0; i < cellExtraKeys.length; i++) {
+                  const key = cellExtraKeys[i]!
+                  if (
+                    key in proto ||
+                    key === 'column' ||
+                    key === 'id' ||
+                    key === 'row' ||
+                    key === 'table' ||
+                    key === '_context' ||
+                    key.startsWith('_memo_')
+                  ) {
+                    safe = false
+                    break
+                  }
+                }
+              }
+              if (safe) {
+                Object.assign(proto, cellComponentsWithFlexRender)
+                patchedCellProto = proto
+              } else {
+                cellProtoBlocked = true
+              }
+            }
+            if (
+              patchedCellProto === proto &&
+              !hasOwn.call(cell, 'FlexRender')
+            ) {
+              return cell
+            }
+          }
+        }
+      }
+      return Object.assign(cell, cellComponentsWithFlexRender)
+    }
+
+    function resolveHeader(header: object): object {
+      if (
+        patchedHeaderProto !== null &&
+        (header as { column?: { table?: unknown } }).column?.table === table &&
+        Object.getPrototypeOf(header) === patchedHeaderProto &&
+        !hasOwn.call(header, 'FlexRender')
+      ) {
+        return header
+      }
+      if (!headerProtoBlocked) {
+        const headerTable = (
+          header as {
+            column?: {
+              table?: {
+                _headerPrototype?: object
+                _headerInstanceInitFns?: ReadonlyArray<unknown>
+              }
+            }
+          }
+        ).column?.table
+        if (headerTable === table) {
+          const proto = Object.getPrototypeOf(header) as object | null
+          if (
+            proto !== null &&
+            proto === headerTable._headerPrototype &&
+            proto !== Object.prototype &&
+            Object.isExtensible(proto)
+          ) {
+            if (patchedHeaderProto !== proto) {
+              let safe = (headerTable._headerInstanceInitFns?.length ?? 0) === 0
+              if (safe) {
+                for (let i = 0; i < headerExtraKeys.length; i++) {
+                  const key = headerExtraKeys[i]!
+                  if (
+                    key in proto ||
+                    key === 'colSpan' ||
+                    key === 'column' ||
+                    key === 'depth' ||
+                    key === 'headerGroup' ||
+                    key === 'id' ||
+                    key === 'index' ||
+                    key === 'isPlaceholder' ||
+                    key === 'placeholderId' ||
+                    key === 'rowSpan' ||
+                    key === 'subHeaders' ||
+                    key === '_context' ||
+                    key.startsWith('_memo_')
+                  ) {
+                    safe = false
+                    break
+                  }
+                }
+              }
+              if (safe) {
+                Object.assign(proto, headerComponentsWithFlexRender)
+                patchedHeaderProto = proto
+              } else {
+                headerProtoBlocked = true
+              }
+            }
+            if (
+              patchedHeaderProto === proto &&
+              !hasOwn.call(header, 'FlexRender')
+            ) {
+              return header
+            }
+          }
+        }
+      }
+      return Object.assign(header, headerComponentsWithFlexRender)
+    }
+
+    const cellHelper = {
+      resolve: resolveCell,
+      skipForwardKeys: cellSkipForwardKeys,
+    }
+
+    const headerHelper = {
+      resolve: resolveHeader,
+      skipForwardKeys: headerSkipForwardKeys,
+    }
+
     // Create wrapper components using the svelte-form (internal, props) => pattern.
     // They only add props: each App*Svelte component sets its own context while
     // it initializes. Calling setContext here would run before that component
     // exists and write into the context of the component rendering it.
-    // Props are forwarded through getters: Svelte props are getters, and reading
-    // them here would pass the first value to the inner component forever.
+    // AppCell/AppHeader forward the caller's `props` object directly so reading
+    // `props.cell` / `props.header` / `props.children` inside the inner component
+    // preserves getter reactivity without allocating per-cell wrapper getters.
     const AppTable = ((internal: any, props: any) => {
       return AppTableSvelte(internal, {
         get children() {
@@ -663,13 +881,8 @@ export function createTableHook<
 
     const AppCell = ((internal: any, props: any) => {
       return AppCellSvelte(internal, {
-        get cell() {
-          return props.cell
-        },
-        cellComponents: cellComponentsWithFlexRender,
-        get children() {
-          return props.children
-        },
+        props,
+        helper: cellHelper,
       })
     }) as Component<{
       cell: Cell<TFeatures, TData, any>
@@ -678,13 +891,8 @@ export function createTableHook<
 
     const AppHeader = ((internal: any, props: any) => {
       return AppHeaderSvelte(internal, {
-        get header() {
-          return props.header
-        },
-        headerComponents: headerComponentsWithFlexRender,
-        get children() {
-          return props.children
-        },
+        props,
+        helper: headerHelper,
       })
     }) as Component<{
       header: Header<TFeatures, TData, any>
@@ -694,13 +902,8 @@ export function createTableHook<
     // AppFooter reuses AppHeaderSvelte (footers use Header type in table-core)
     const AppFooter = ((internal: any, props: any) => {
       return AppHeaderSvelte(internal, {
-        get header() {
-          return props.header
-        },
-        headerComponents: headerComponentsWithFlexRender,
-        get children() {
-          return props.children
-        },
+        props,
+        helper: headerHelper,
       })
     }) as Component<{
       header: Header<TFeatures, TData, any>
