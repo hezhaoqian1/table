@@ -10,6 +10,7 @@ import HookContextScope from './fixtures/HookContextScope.svelte'
 import HookDataRefresh from './fixtures/HookDataRefresh.svelte'
 import HookHarness from './fixtures/HookHarness.svelte'
 import RenderBadge from './fixtures/RenderBadge.svelte'
+import StockFastPathHarness from './fixtures/StockFastPathHarness.svelte'
 import { hook } from './fixtures/hook-fixture'
 import type { AppSvelteTable } from '../src/createTableHook.svelte'
 
@@ -176,6 +177,58 @@ describe('FlexRender', () => {
     })
 
     expect(outputText('Reactive cell')).toBe('cell:Grace')
+  })
+
+  test('renders stock plain accessors, reactive fallbacks, null-proto values, overrides, column swaps, and grouping', async () => {
+    render(StockFastPathHarness)
+
+    expect(outputText('cell:str')).toBe('Ada')
+    expect(outputText('cell:num')).toBe('42')
+    expect(outputText('cell:zero')).toBe('0')
+    expect(outputText('cell:boolFalse')).toBe('false')
+    expect(outputText('cell:boolTrue')).toBe('true')
+    expect(outputText('cell:missing')).toBe('N/A')
+    expect(outputText('cell:noProto')).toBe('')
+    expect(outputText('cell:customStr')).toBe('custom-str')
+    expect(outputText('cell:nested')).toBe('deep')
+    expect(outputText('cell:computed')).toBe('fn:Ada')
+    expect(outputText('cell:displayOnly')).toBe('N/A')
+    expect(outputText('cell:toString')).toBe('Ada')
+    expect(outputText('cell:constructor')).toBe('Beta')
+    expect(outputText('cell:objReturn')).toBe('obj-return')
+
+    expect(outputText('header:str')).toBe('str')
+    expect(outputText('header:computed')).toBe('computed')
+    expect(outputText('header:displayOnly')).toBe('')
+
+    expect(outputText('cached')).toBe('FromCache')
+    expect(outputText('override-val')).toBe('OverrideGetValue')
+    expect(outputText('override-ctx')).toBe('OverrideCtx')
+    expect(outputText('override-hdr')).toBe('OverrideHeader')
+
+    // Reactive renderFallbackValue updates missing plain-accessor cells cleanly
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Change fallback' }),
+    )
+    expect(outputText('cell:missing')).toBe('EMPTY')
+
+    // Swap columns ref -> invalidates plainById cache cleanly
+    await fireEvent.click(screen.getByRole('button', { name: 'Swap columns' }))
+    expect(outputText('cell:str')).toBe('Beta')
+    expect(outputText('cell:computed')).toBe('fn:Beta')
+    expect(outputText('cell:toString')).toBe('Beta')
+    expect(outputText('cell:constructor')).toBe('Ada')
+    expect(outputText('cell:objReturn')).toBe('obj-return-b')
+
+    // Real setGrouping switches cell to placeholder/aggregated and back
+    await fireEvent.click(screen.getByRole('button', { name: 'Group str' }))
+    expect(outputText('cell:str')).toBe('')
+    expect(outputText('cell:objReturn')).toBe('obj-return-b')
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Clear grouping' }),
+    )
+    expect(outputText('cell:str')).toBe('Beta')
   })
 })
 

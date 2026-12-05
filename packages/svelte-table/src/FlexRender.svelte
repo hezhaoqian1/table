@@ -2,7 +2,12 @@
   lang="ts"
   generics="TFeatures extends TableFeatures, TData extends RowData, TValue extends CellData"
 >
-  import { isFunction } from '@tanstack/table-core'
+  import {
+    renderCellDirect,
+    renderFooterDirect,
+    renderHeaderDirect,
+    renderLegacyDirect,
+  } from './flex-render-direct'
   import {
     RenderComponentConfig,
     RenderSnippetConfig,
@@ -55,63 +60,34 @@
         header?: never
       }
 
-  let props: Props = $props()
+  // Destructure known props so Svelte 5 reads `$$props.*` directly instead of
+  // allocating a `rest_props` proxy for every cell.
+  let { cell, header, footer, content, context }: Props = $props()
 
-  // Resolve content and context from either the new cell/header/footer props
-  // or the legacy content/context props.
-  const resolved = $derived.by(() => {
-    if ('cell' in props && props.cell) {
-      const columnDef = props.cell.column.columnDef
-      const groupingCell = props.cell as typeof props.cell & {
-        getIsAggregated?: () => boolean
-        getIsPlaceholder?: () => boolean
-      }
-      const groupingColumnDef = columnDef as typeof columnDef & {
-        aggregatedCell?: typeof columnDef.cell
-      }
-      const content = groupingCell.getIsAggregated?.()
-        ? (groupingColumnDef.aggregatedCell ?? columnDef.cell)
-        : groupingCell.getIsPlaceholder?.()
-          ? undefined
-          : columnDef.cell
-
-      return {
-        content,
-        context: props.cell.getContext(),
-      }
+  // Resolve and evaluate the render template in a single derived computation,
+  // avoiding intermediate `{ content, context }` objects and skipping
+  // `getContext()` on string templates, placeholders, and stock plain accessors.
+  const output = $derived.by<unknown>(() => {
+    if (cell) {
+      return renderCellDirect(cell)
     }
-    if ('header' in props && props.header) {
-      return {
-        content: props.header.column.columnDef.header,
-        context: props.header.getContext(),
-      }
+    if (header) {
+      return renderHeaderDirect(header)
     }
-    if ('footer' in props && props.footer) {
-      return {
-        content: props.footer.column.columnDef.footer,
-        context: props.footer.getContext(),
-      }
+    if (footer) {
+      return renderFooterDirect(footer)
     }
-    return {
-      content: props.content,
-      context: props.context,
-    }
+    return renderLegacyDirect(content, context)
   })
-
-  // Compute the render result reactively
-  const result = $derived(
-    isFunction(resolved.content)
-      ? resolved.content(resolved.context as any)
-      : undefined,
-  )
 </script>
 
-{#if typeof resolved.content === 'string'}
-  {resolved.content}
-{:else if result instanceof RenderComponentConfig}
-  <result.component {...result.props} />
-{:else if result instanceof RenderSnippetConfig}
-  {@render result.snippet(result.params)}
-{:else if result !== undefined}
-  {result}
-{/if}
+{typeof output === 'object' &&
+output !== null &&
+(output instanceof RenderComponentConfig ||
+  output instanceof RenderSnippetConfig)
+  ? ''
+  : (output ?? '')}{#if typeof output === 'object' && output !== null}{#if output instanceof RenderComponentConfig}<output.component
+      {...output.props}
+    />{:else if output instanceof RenderSnippetConfig}{@render output.snippet(
+      output.params,
+    )}{/if}{/if}
