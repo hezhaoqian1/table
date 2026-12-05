@@ -1,0 +1,50 @@
+{
+  "compilerOptions": {
+    "forceConsistentCasingInFileNames": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "esModuleInterop": true,
+    "sourceMap": false,
+    "declaration": false,
+    "experimentalDecorators": true,
+    "moduleResolution": "bundler",
+    "importHelpers": true,
+    "target": "ES2022",
+    "module": "ES2022",
+    "useDefineForClassFields": false,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "dom"],
+    "paths": {
+      "@angular/*": [
+        "../../../packages/angular-table/node_modules/@angular/*"
+      ],
+      "rxjs": [
+        "../../../packages/angular-table/node_modules/rxjs"
+      ],
+      "rxjs/*": [
+        "../../../packages/angular-table/node_modules/rxjs/*"
+      ],
+      "tslib": [
+        "../../../packages/angular-table/node_modules/tslib"
+      ],
+      "@tanstack/angular-store": [
+        "../../../packages/angular-table/node_modules/@tanstack/angular-store"
+      ],
+      "@tanstack/angular-table": [
+        "../../../packages/angular-table/dist/types/tanstack-angular-table.d.ts"
+      ],
+      "@tanstack/table-core": [
+        "../../../packages/table-core/dist/index.d.ts"
+      ]
+    }
+  },
+  "angularCompilerOptions": {
+    "enableI18nLegacyMessageIdFormat": false,
+    "strictInjectionParameters": true,
+    "strictInputAccessModifiers": true,
+    "strictTemplates": true
+  },
+  "include": ["src/**/*.ts"]
+}
