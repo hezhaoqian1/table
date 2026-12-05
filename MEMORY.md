@@ -5,20 +5,23 @@
   - `reviewer-agent`（只读黑脸审查官）：`483c3086-dc75-4217-a63b-7b997d956ef2`（2026-12-02 13:12 接替运行 ~18h / transcript `2.08 MB` 的旧会话 `3056ed85`）
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-5569`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-6126`）。
 
-### `reviewer-agent` 轮换交接（`2026-12-03 03:36 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮 + `solid-table` 3 轮 + `vue-table` 3 轮）
-- **当前已批准基线（`HEAD = ed81c417`，`@tanstack/react-table` + `@tanstack/preact-table` + `@tanstack/solid-table` + `@tanstack/vue-table` 四赛道全部收官）**：
+### `reviewer-agent` 轮换交接（`2026-12-06 05:46 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮 + `solid-table` 3 轮 + `vue-table` 3 轮 + `svelte-table` 3 轮）
+- **当前已批准基线（`HEAD = 206333f1`，`@tanstack/react-table` + `@tanstack/preact-table` + `@tanstack/solid-table` + `@tanstack/vue-table` + `@tanstack/svelte-table` 五赛道全部收官）**：
   - `@tanstack/table-core`（至 `d531b4f9`，未再触碰）：73/73 Vitest **`1,637/1,637` PASS**，`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B`、`constructTable = 5,990 / 6,000 B`）。
   - `@tanstack/react-table`（`f7562c47`..`f62f9629`，15 笔代码提交 + `0076fa93` 收官记录）：8/8 Vitest `75/75` PASS，饱和收官。
   - `@tanstack/preact-table`（`9d31016d`..`6acfeb98`，6 笔代码提交 + `87e09eae` 收官记录）：8/8 Vitest `67/67` PASS，饱和收官。
   - `@tanstack/solid-table`（`084820f6`..`a18245cd`，4 笔代码提交 + `f2d22999` 收官记录）：5/5 Vitest `33/33` PASS，饱和收官。
-  - `@tanstack/vue-table`（`66ef8160`..`ed81c417`，1 笔基准 + 3 笔代码提交 V2–V4）：严格串行单 worker 全量 **5/5 Vitest `35/35` PASS**，`tsc --noEmit`、`eslint ./src --max-warnings=0`、`tsdown --no-publint`、`publint --strict --pack npm` 全绿；`dist/FlexRender.js` 零 `@tanstack/table-core` 运行时依赖；全部 `dist/*.d.ts` 零内部符号泄漏；4 轮累计真 Chromium A/B（`dist-v60-base` vs `dist-v60-v4hook`，6/6 `parity = OK`）：`composable_scroll` Commit `6.50→5.20 ms (1.25×)` / p95 `9.75→7.50 ms (1.30×)` / Paint `10.35→8.95 ms (1.16×)` / p95 `14.60→11.40 ms (1.28×)` / p99 `17.40→12.80 ms (1.36×)` / GC `-64%`、`live_ticks_sub_controlled` Commit `1.10→0.20 ms (5.50×)` / `subSel 11,200→400 (-96.4% / 28.0×)`、`scroll_flex` Commit `5.20→4.45 ms (1.17×)` / Paint p99 `17.15→15.50 ms` 压进 60fps、`resize_100c_sub` Commit `2.80→2.35 ms (1.19×)`、`resize_100c_std` 掉帧 `54.5→45.5` / Mount `-20.2 ms`；CDP 实测适配器自耗时 `0.01–0.32 ms/帧`，已彻底饱和。
+  - `@tanstack/vue-table`（`66ef8160`..`ed81c417`，4 笔代码提交 + `b60548d6` 收官记录）：5/5 Vitest `35/35` PASS，饱和收官。
+  - `@tanstack/svelte-table`（`7fe5c7f3`..`206333f1`，1 笔基准 + 3 笔代码提交 SV2–SV4）：严格串行单 worker 全量 **3/3 Vitest `22/22` PASS**，`svelte-check` **0/0**，`eslint ./src --max-warnings=0` 0/0，`svelte-package` + `publint --strict --pack npm` PASS；`dist/FlexRender.svelte` / `flex-render-direct.js` / `stockDefaultsProbe.js` 零 `@tanstack/table-core` 运行时依赖；4 轮累计真 Chromium A/B（`dist-sv60-base` vs `dist-sv60-sv4hook`，6/6 `parity = OK`）：`scroll_flex` Commit `12.70→10.30 ms (1.23×)` / p95 `18.65→11.70 ms (1.59×)` / Paint `25.95→22.60 ms (1.15×)` / p95 `37.30→26.55 ms (1.40×)` / Mount `-367.3 ms (1.51×)`、`composable_scroll` Commit `13.40→12.15 ms (1.10×)` / Mount `-158.1 ms` / SV4 单步 Paint `21.05→19.60 ms (1.07×)`、`live_ticks_sub_controlled` Commit `0.40→0.20 ms (2.00×)` / `subSel 11,202→400 (-96.4% / 28.0×)`、`resize_100c_sub`/`std` 修复上游未受控拖拽断链（`3,220→212,520`）且 SV3 单步 Commit `1.19×`/`1.10×`、Paint `1.07×` 4/4、`dropped33_3 -45%/-63%`；CDP 实测适配器自耗时 `0.01–0.43 ms/帧`，彻底饱和。
 - **审查硬线**：
   1. 只读复审，不改文件；
   2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
   3. 严守 `table-core` `everything <= 30,000 B` 与 `constructTable <= 6,000 B`（绝不修改 `size-limit` 配置）。
 - **本赛道新踩坑**：
+  - Svelte 5 `*.svelte.ts` 启用 `eslint-plugin-svelte` `svelte/prefer-svelte-reactivity`（禁 `new Set()`/`new Map()`，须用普通数组或 `Object.create(null)`）；非解构 `let box = $props()` 会生成只读 `rest_props` Proxy（抛 `props_rest_readonly`），解构 `$props()` 且顶层一次性上下文捕获用 `untrack(() => ...)` 可避免 `state_referenced_locally`；`onDestroy` 是 `svelte/server` SSR 下唯一执行的清理钩子（独立 `$effect.root` 无组件上下文须用同步 `$effect.pre` 回退）。
+  - Svelte 5 原型共享 `cellExtras`/`headerExtras` 必须把 `key.startsWith('_memo_')` 纳入碰撞守卫（防止覆盖 `table-core` `assignPrototypeAPIs` 的懒 `_memo_getContext`/`_memo_getLeafHeaders` 槽位），且 `skipForwardKeys` 必须与 `Object.keys(*ComponentsWithFlexRender)` 1:1 同步构建，避免非可枚举键或 `createTableHook→createAppTable` 间变更漂移。
   - Vue 3 `'vue'` 公开入口不导出 `pauseTracking`/`resetTracking`，且 `peerDependencies: "vue": ">=3.2"` 不能依赖 Vue 3.4+ 的 `computed((prev) => ...)` 参数；`createReadonlyAtom` 的 `options.compare` 应以闭包 `hasPrev`/`prevValue` 实现以兼容全部 Vue `>=3.2`。
   - Vue 3 函数式组件在客户端与 SSR 下均由 `renderComponentRoot` 设置 `currentRenderingInstance`，可直接安全使用 `inject()`；但自定义渲染器返回 VNode 数组（Fragment）或预构建 VNode 时不得传给 `h(vnode, ctx)`（必须先判 `isVNode(x) || Array.isArray(x)` 直返，防止泄漏 `column`/`header`/`table` DOM 属性与 Vue warn）。
   - Vue 3 `createLiveProxy` 仅转发原型方法，若将函数式组件共享到 `_cellPrototype`，必须在 `createLiveProxy` 中通过 `skipForwardKeys` 跳过组件键，防止被 `forwarder(...args)` 包装导致 2-arg 函数式组件丢失 `fn.length === 2`（`{ slots, attrs, emit }`）与组件引用恒等性。
@@ -30,9 +33,16 @@
   - 绝不要在共享实体原型（`_rowPrototype`/`_cellPrototype`/`_headerPrototype`）上挂 `Object.defineProperty` getter->data 转换陷阱，否则会把原型退化为 V8 慢字典模式，导致 10 万行表挂载退化 `+5~11 ms`；用 `reactivity` 无枚举一次性捕获钩子可保持纯 V8 快原型。
   - `run-react60fps-chrome-ab.mjs` 奇数轮（3 轮 `AB/BA/AB`）在 `scroll_flex` 10 万行堆切页时存在 `A` 先跑两次的顺序偏置；A/B 验证须用偶数平衡轮（4–6 轮）。
 
-## 一、已完成并提交的工作（最新 `HEAD = ed81c417`）
+## 一、已完成并提交的工作（最新 `HEAD = 206333f1`）
 
-- **`@tanstack/vue-table` 60fps 交互卡顿赛道（`66ef8160`..`ed81c417`，4 笔单主题提交全绿 + 红队 3 轮 `APPROVE`）**：
+- **`@tanstack/svelte-table` 60fps 交互卡顿赛道（`7fe5c7f3`..`206333f1`，4 笔单主题提交全绿 + 红队 3 轮 `APPROVE`）**：
+  - 51. `7fe5c7f3`（Commit SV1）：`test(lab): add 60fps real-Chromium svelte-table benchmark suite`（`benchmarks/lab/svelte-e2e/` 6 场景镜像套件，兼容 `run-react60fps-chrome-ab.mjs`）。
+  - 52. `deebf259`（Commit SV2）：`perf(svelte-table): use native raw Svelte 5 runes for atoms and gate redundant option and controlled state syncs`（`reactivity.svelte.ts` + `createTable.svelte.ts` + tests；修复深代理 100k 行与 `baseAtoms` 未受控断链两处上游真实缺陷，`live_ticks_sub_controlled` `subSel 11,202→400 (-96.4% / 28.0×)` / Commit `2.00×`、`scroll_flex` Mount `-257.6 ms`）。
+  - 53. `41ee7bff`（Commit SV3）：`perf(svelte-table): optimize FlexRender with destructured props, zero-branch text rendering, and untracked stock plain-accessor fast path`（`FlexRender.svelte` + `flex-render-direct.ts` + `stockDefaultsProbe.ts` + `createTable.svelte.ts` + tests；`resize_100c_sub`/`std` Commit `1.19×`/`1.10×`、Paint `1.07×` 4/4、`dropped33_3 -45%/-63%`、`scroll_flex` 4/4 胜）。
+  - 54. `206333f1`（Commit SV4）：`perf(svelte-table): defer live-proxy creation and share cell/header extras on prototypes in createTableHook`（`createTableHook.svelte.ts` + `AppCell.svelte` + `AppHeader.svelte` + `live-proxy.ts` + tests；`composable_scroll` Paint `21.05→19.60 ms (1.07×)` / Commit `11.50→10.80 ms (1.06×)` / Mount `-39.4 ms`；累计 `scroll_flex` Paint `1.15×` / p95 `1.40×` / Commit `1.23×` / Mount `-367 ms`）。
+  - **下一赛道**：立即切入 **`@tanstack/angular-table`**（离线链接依赖、基线门禁、60fps 真 Chromium 基准 + CDP 画像、逐主题优化 + A/B + 红队审查收官），随后 **`@tanstack/lit-table`**，全收官后在本地整理干净上游 PR 序列。
+
+- **`@tanstack/vue-table` 60fps 交互卡顿赛道（`66ef8160`..`b60548d6`，4 笔单主题提交 + 收官记录全绿 + 红队 3 轮 `APPROVE`）**：
   - 46. `66ef8160`（Commit V1）：`test(lab): add 60fps real-Chromium vue-table benchmark suite`（`benchmarks/lab/vue-e2e/` 6 场景镜像套件，纯 TS `h(...)` 渲染，直接兼容 `run-react60fps-chrome-ab.mjs`）。
   - 47. `0e0d1e98`（Commit V2）：`perf(vue-table): convert FlexRender to functional component with stock plain-accessor fast path`（`FlexRender.ts` + `stockDefaultsProbe.ts` + `useTable.ts` + `index.ts` + `flex-render.ts` + 4 tests；`resize_100c_sub` Commit `1.51×`、`scroll_flex` 掉帧 `-56%`、`composable_scroll` 掉帧 `-76%`；二审放行并补齐 Fragment/VNode 防泄漏守卫）。
   - 48. `3a14f35e`（Commit V3）：`perf(vue-table): gate redundant mount and controlled option syncs in useTable and honor atom compare in reactivity`（`reactivity.ts` + `useTable.ts` + 4 tests；`live_ticks_sub_controlled` `subSel 11,200→400 (-96.4% / 28.0×)` / Commit `0.85→0.20 ms (4.25×)`；首轮放行）。

@@ -1,4 +1,43 @@
-# Milestone Brief — `@tanstack/vue-table` 60fps 赛道收官总成绩单（`base @ f2d22999` → `HEAD @ ed81c417`，4 笔单主题提交全绿 + 全 5/5 测试 `35/35` PASS，`reviewer-agent` 3/3 放行，CDP 证实已打满至 Vue 3 运行时噪声底）（`2026-12-03 03:36 +08:00`）
+# Milestone Brief — `@tanstack/svelte-table` 60fps 赛道收官总成绩单 + 五框架跨适配器横向对比（`base @ b60548d6` → `HEAD @ 206333f1`，4 笔单主题提交全绿 + 全 3/3 测试 `22/22` PASS，`svelte-check` 0/0，`reviewer-agent` 3/3 放行，CDP 证实已打满至 Svelte 5 运行时噪声底）（`2026-12-06 05:46 +08:00`）
+
+> **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
+> - 完成将 60fps 交互优化深度适配 Svelte 5 Runes 响应式与模板编译模型并全量落盘至 `@tanstack/svelte-table`（4 笔单主题提交：`7fe5c7f3` SV1 基准套件 + `deebf259` SV2 原生 `$state.raw`/`$derived.by` 原子与零分配门控 `$effect.pre` 同步 + `41ee7bff` SV3 解构 `$props()` 零分支文本渲染 `FlexRender` 与 `untrack` stock plain-accessor 快路径 + `206333f1` SV4 `createTableHook` 惰性上下文盒与 `_cellPrototype`/`_headerPrototype` 双原型共享）。
+> - **Svelte 5 专属关键发现与两处上游真实缺陷修复**：
+>   1. **修复两处真实上游缺陷（SV2 `deebf259`）**：(a) 原 `table.optionsStore` 用深代理 `$state(initialValue)` 深度包裹全部 100k 行数据（100k 表挂载多耗 300–400 ms）；(b) 原 `table.baseAtoms.*` 混用普通 `@tanstack/store` `createAtom` 完全无 Svelte 5 细粒度追踪，导致未受控 `column.getSize()`/`header.getSize()`/`table.getTotalSize()` 在 `resize_100c` 拖拽期间 DOM 零更新（`subSelectorCalls` 停在挂载态 `3,220`）。改用原生 `$state.raw` 可写原子 + `$derived.by` 只读原子 + `untrack` 同步通知 + 零分配单趟门控 `$effect.pre` 与 `onDestroy`/`$effect.pre` SSR+独立 `$effect.root` 双清理后，`resize_100c_sub` 恢复与 Solid/Vue 逐次一致的真实响应式拖拽（`212,520` 次精确更新），`live_ticks_sub_controlled` 的 `subSelectorCalls` 从 **`11,202 → 400`（-96.4% / 28.0×）**。
+>   2. **SV3 `FlexRender.svelte` 零 `rest_props` + 零子分支文本直出 + `untrack` 列缓存（`41ee7bff`）**：解构 `{ cell, header, footer, content, context }: Props = $props()` 彻底消除每格 `rest_props` Proxy；合并双 `$derived` 为单 `$derived.by` 并在根文本节点直接渲染纯文本，95% 单元格零 `if_block` 子效应；`plainById` 查列在 `untrack(() => table.options)` 内执行避免滚屏卸载期 `O(N)` 扫描 `optionsStore.reactions`，而 `row.original[plainKey]` 与 `table.options.renderFallbackValue` 保持追踪；`dist/FlexRender.svelte` / `flex-render-direct.js` / `stockDefaultsProbe.js` 零 `@tanstack/table-core` 运行时依赖。
+>   3. **SV4 `createTableHook` 惰性 `live-proxy` + 双原型共享（`206333f1`）**：`AppCell`/`AppHeader` 直传外层 `props` 并通过 `untrack(() => ({ props, helper, proxy: undefined }))` 延迟至 `useCellContext()`/`useHeaderContext()` 才按需创建 `createLiveProxy`，18/25 不读上下文的普通列零 `Proxy`/零 `Map`；同时对 `_cellPrototype` 与 `_headerPrototype` 实施带 `_memo_*` / 自有属性 / 跨 hook `!hasOwn.call(entity, 'FlexRender')` ping-pong 防护的双原型共享，并用 `Object.create(null)` 1:1 `skipForwardKeys` 保留原型共享 Svelte 组件的引用恒等性且 100% 符合 `svelte/prefer-svelte-reactivity`。
+>   4. **Post-SV4 全链路 CDP V8 CPU Profile 饱和度证明**（`dist-sv60-prof-sv4`）：
+>      - `scroll_flex`（60 帧）：全量 `@tanstack/svelte-table` 自耗时仅 **`~0.39 ms/帧`**（~3.1% JS，Svelte 5 `set_style`/`update_reaction`/`set_text` 占主导）；
+>      - `composable_scroll`（60 帧）：全量适配器自耗时 **`~0.43 ms/帧`**（`resolveCell 0.02 ms/帧`、`live-proxy get 0.03 ms/帧`、`AppCell 0.05 ms/帧`）；
+>      - `resize_100c_std` / `resize_100c_sub`（45 帧）：适配器自耗时 **`0.014 / 0.012 ms/帧`**（0.2%–0.3% JS，Svelte 5 `#traverse`/`is_dirty`/`mark_reactions`/`set_style` 占主导）。
+>      - 结论：**`@tanstack/svelte-table` 彻底饱和收官！立即切入下一赛道 `@tanstack/angular-table`（随后 `@tanstack/lit-table`）。**
+
+### `@tanstack/svelte-table` 全赛道累计 4 轮平衡交替真 Chromium A/B（`dist-sv60-base` vs `dist-sv60-sv4hook`，**6/6 `parity = OK`**）
+
+| 场景（4 轮 `AB/BA/AB/BA` 中位数） | Svelte Commit p50 / p95（提速） | Paint p50 / p95 / p99（提速） | Mount / 关键计数 & 增量验证 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`12.70 → 10.30 ms` (`1.23×`, 4/4)** / **`18.65 → 11.70 ms` (`1.59×`)** | **`25.95 → 22.60 ms` (`1.15×`, 4/4)** / **`37.30 → 26.55 ms` (`1.40×`, 4/4)** / **`40.60 → 29.15 ms` (`1.39×`)** | Mount **`1,083.8 → 716.6 ms` (`-367.3 ms / 1.51×`)**；掉帧 `60 → 51` | `OK` |
+| **`composable_scroll`**（100k×25 列 `createAppTable`） | **`13.40 → 12.15 ms` (`1.10×`)** / `15.50 → 15.05 ms` | **`22.10 → 21.10 ms` (`1.05×`)** / `25.70 → 25.25 ms` / `32.10 → 30.25 ms` | Mount **`1,099.7 → 941.6 ms` (`-158.1 ms / 1.17×`)**；SV4 单步 `sv3flex→sv4hook` Paint `21.05→19.60 ms (1.07×)` / Commit `11.50→10.80 ms (1.06×)` | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`0.40 → 0.20 ms` (`2.00×`, 4/4)** / **`0.50 → 0.30 ms` (`1.67×`)** | `13.90 → 13.85 ms`（vsync） / `14.70 → 14.65 ms` | **`subSelectorCalls 11,202 → 400 (-96.4% / 28.0×)`**；Mount **`84.5 → 70.0 ms`**；`0` 掉帧 | `OK` |
+| **`resize_100c_sub`**（100 列细粒度响应式拖拽） | `0.25 [断链无更新] → 6.15 ms`；修复后 SV3 单步 **`6.65 → 5.60 ms` (`1.19×`)** | 修复后 SV3 单步 **`31.80 → 29.65 ms` (`1.07×`, 4/4)** / p95 **`36.55 → 33.80 ms` (`1.08×`)** | 修复上游 bug：`subSelectorCalls 3,220 → 212,520`（与 Solid/Vue 逐次一致）；SV3 `dropped33_3 16.5→9 (-45%)` | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | `0.20 [断链无更新] → 4.50 ms`；修复后 SV3 单步 **`5.35 → 4.85 ms` (`1.10×`)** | 修复后 SV3 单步 **`32.30 → 30.20 ms` (`1.07×`, 4/4)** | 修复上游未受控拖拽断链；SV3 `dropped33_3 28.5→10.5 (-63%)`；SV3 Mount **`-41.0 ms`** | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | `0.10 → 0.10 ms` / `0.20 → 0.20 ms` | `13.70 → 13.90 ms` / `14.70 → 14.75 ms` | `subSelectorCalls 400 → 400`；Mount `80.6 → 76.5 ms`；`0` 掉帧 | `OK` |
+
+### 五框架跨适配器 60fps 终态横向对比（同源 6 场景、4 轮真 Chromium 中位数，全部 100% DOM Parity & CDP 饱和收官）
+
+| 适配器（终态提交 / 单元测试） | `scroll_flex` Commit / Paint p50 | `composable_scroll` Commit / Paint p50 | `resize_100c_std` Commit / Paint p50 | `resize_100c_sub` Commit / Paint p50 | `live_ticks_ctrl` Commit / `subSel` | 适配器 CDP 自耗时/帧 |
+|---|---:|---:|---:|---:|---:|---:|
+| **`@tanstack/solid-table`** (`f2d22999`, `33/33`) | **`1.80` / `6.60 ms`** (`2.00×` / `1.29×`) | **`1.50` / `5.40 ms`** (`1.67×` / `1.15×`) | **`1.50` / `11.25 ms`** (`2.20×` / `1.35×`) | **`1.60` / `12.85 ms`** (`1.69×` / `1.02×`) | **`0.15 ms`** / `11,286→400` | `0.05–0.06 ms` |
+| **`@tanstack/react-table`** (`0076fa93`, `75/75`) | **`4.20` / `11.20 ms`** (`1.19×` / `1.09×`) | **`2.75` / `6.75 ms`** (`1.47×` / `1.28×`) | **`4.15` / `16.15 ms`** (`1.22×` / `1.01×`) | **`1.90` / `11.80 ms`** (`1.95×` / `1.33×`) | **`0.35 ms`** / `24,400→400` | `0.14–0.31 ms` |
+| **`@tanstack/preact-table`** (`87e09eae`, `67/67`) | **`5.00` / `11.70 ms`** (`1.11×` / p95 `1.06×`) | **`4.35` / R3 `6.3 ms`** (`tableCtx 122→2`) | **`4.05` / `13.75 ms`** (`1.15×` / 掉帧 `-55%`) | **`0.50` / `9.75 ms`** (`2.70×` / `1.13×`) | **`0.20 ms`** / `24,400→400` | 已饱和 |
+| **`@tanstack/vue-table`** (`b60548d6`, `35/35`) | **`4.45` / `9.95 ms`** (`1.17×` / `1.06×`) | **`5.20` / `8.95 ms`** (`1.25×` / `1.16×`) | **`8.00` / `18.05 ms`** (掉帧 `-17%`) | **`2.35` / `12.10 ms`** (`1.19×` / `1.05×`) | **`0.20 ms`** / `11,200→400` | `0.01–0.32 ms` |
+| **`@tanstack/svelte-table`** (`206333f1`, `22/22`) | **`10.30` / `22.60 ms`** (`1.23×` / `1.15×`, Mount `-367 ms`) | **`12.15` / `21.10 ms`** (`1.10×` / SV4 `19.6 ms`, Mount `-158 ms`) | **`4.50` / `28.20 ms`** (修断链 + SV3 `1.10×`) | **`6.15` / `30.50 ms`** (修断链 + SV3 `1.19×`) | **`0.20 ms`** / `11,202→400` | `0.01–0.43 ms` |
+
+> 注：各框架终态均已在适配器层压至 `< 0.43 ms/帧` 噪声底；框架间绝对延迟差异反映各运行时自身 DOM 协调/样式更新模型（例如 Solid 细粒度编译最小 DOM 写入 vs Svelte 5 大量细粒度 `set_style`/`template_effect` 创建与 `Batch.#traverse` 遍历）。所有 5 个框架在 `live_ticks_sub_controlled` 均已收敛至精确 **`400` 次**选择器调用（`-96.4%` 至 `-98.4%`）。
+
+---
+
+## Previous Milestone — `@tanstack/vue-table` 60fps 赛道收官总成绩单（`base @ f2d22999` → `HEAD @ ed81c417`，4 笔单主题提交全绿 + 全 5/5 测试 `35/35` PASS，`reviewer-agent` 3/3 放行，CDP 证实已打满至 Vue 3 运行时噪声底）（`2026-12-03 03:36 +08:00`）
 
 > **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
 > - 完成将 60fps 交互优化深度适配 Vue 3.5 响应式与 VNode 渲染模型并全量落盘至 `@tanstack/vue-table`（4 笔单主题提交：`66ef8160` V1 基准套件 + `0e0d1e98` V2 函数式 `FlexRender` 与 stock plain-accessor 快路径 + `3a14f35e` V3 `useTable` 统一门控同步与 `reactivity.ts` Vue `>=3.2` 兼容 `compare` + `ed81c417` V4 `createTableHook` 函数式 `AppFlexRender`/每表直连渲染、消除每格 `computed`/急切代理与 `_cellPrototype` 共享）。
