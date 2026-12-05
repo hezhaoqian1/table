@@ -1,8 +1,17 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { stockFeatures } from '@tanstack/table-core'
   import { createTable } from '../../src/createTable.svelte'
   import FlexRender from '../../src/FlexRender.svelte'
-  import type { ColumnDef } from '@tanstack/table-core'
+  import type { Atom } from '@tanstack/svelte-store'
+  import type { ColumnDef, RowSelectionState } from '@tanstack/table-core'
+
+  interface Props {
+    externalRowSelection?: Atom<RowSelectionState>
+  }
+
+  let { externalRowSelection }: Props = $props()
+  const externalSelectionAtom = untrack(() => externalRowSelection)
 
   type Data = { id: string; name: string }
 
@@ -21,6 +30,9 @@
     initialState: {
       rowSelection: { 1: true },
     },
+    atoms: externalSelectionAtom
+      ? { rowSelection: externalSelectionAtom }
+      : undefined,
   })
   const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
   const aggregatedCell = {
