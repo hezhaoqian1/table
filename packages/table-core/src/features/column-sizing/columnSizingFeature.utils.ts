@@ -1,4 +1,5 @@
 import { getPinnedVisibleLeafColumns } from '../../core/featureStubs'
+import { copyObjectMap } from '../../core/internalCache'
 import { cloneState, hasOwn, makeObjectMap } from '../../utils'
 import type { ColumnPinningPosition } from '../column-pinning/columnPinningFeature.types'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
@@ -291,7 +292,7 @@ export function column_resetSize<
   TValue extends CellData = CellData,
 >(column: Column_Internal<TFeatures, TData, TValue>) {
   table_setColumnSizing(column.table, (old) => {
-    const rest = Object.assign(makeObjectMap<number>(), old)
+    const rest = copyObjectMap(old)
     delete rest[column.id]
     return rest
   })
@@ -402,8 +403,7 @@ export function table_resetColumnSizing<
 >(table: Table_Internal<TFeatures, TData>, defaultState?: boolean) {
   table_setColumnSizing(
     table,
-    Object.assign(
-      makeObjectMap<number>(),
+    copyObjectMap(
       defaultState ? undefined : cloneState(table.initialState.columnSizing),
     ),
   )

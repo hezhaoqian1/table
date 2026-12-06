@@ -3,7 +3,7 @@ import { getVisibleLeafColumns } from '../../core/featureStubs'
 import {
   bindProtoAPIs,
   bindTableAPIs,
-  getRowCellCacheEntry,
+  getCachedRowCells,
 } from '../../core/internalCache'
 import {
   column_getCanPin,
@@ -38,29 +38,21 @@ function getPinnedCellsCached<
   const pin = rowTable.atoms.columnPinning?.get()
   const ids = mode === 1 ? pin?.end : mode === 0 ? pin?.start : undefined
   const allCells = mode === 2 || ids?.length ? row.getAllCells() : undefined
-  const key = mode === 2 ? pin : allCells ? ids : 0
-  const vis = allCells ? rowTable.atoms.columnVisibility?.get() : undefined
-  const entry = getRowCellCacheEntry(rowTable, row) as unknown as Record<
-    string,
-    [unknown, unknown, unknown, unknown] | undefined
-  >
-  const slot = (entry[mode === 2 ? 'cc' : mode ? 'e' : 's'] ??= [
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-  ])
-  if (slot[0] && slot[1] === allCells && slot[2] === key && slot[3] === vis) {
-    return slot[0] as Array<Cell<TFeatures, TData, unknown>>
-  }
-  const res =
-    mode === 2
-      ? row_getCenterVisibleCells(row)
-      : row_getPinnedVisibleCells(row, mode ? 'end' : 'start')
-  slot[1] = allCells
-  slot[2] = key
-  slot[3] = vis
-  return (slot[0] = res)
+  return getCachedRowCells<
+    TFeatures,
+    TData,
+    Array<Cell<TFeatures, TData, unknown>>
+  >(
+    row,
+    mode === 2 ? 'cc' : mode ? 'e' : 's',
+    allCells,
+    mode === 2 ? pin : allCells ? ids : 0,
+    allCells ? rowTable.atoms.columnVisibility?.get() : undefined,
+    () =>
+      mode === 2
+        ? row_getCenterVisibleCells(row)
+        : row_getPinnedVisibleCells(row, mode ? 'end' : 'start'),
+  )
 }
 
 /**

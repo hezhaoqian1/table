@@ -1,15 +1,19 @@
 import {
   callMemoOrStaticFn,
   cloneState,
-  copyInstancePropertiesWithoutMemos,
   hasOwn,
   isFunction,
   makeObjectMap,
 } from '../../utils'
 import {
-  defineLazyProp,
+  cloneRowObject,
+  copyObjectMap,
+  createLazyRowModel,
   getGroupedRowRawRows,
+  getModelFlatRows,
+  getRawOrSubRows,
   hasOwnCacheKey,
+  indexRowsById,
   isStockFlatRowModel,
 } from '../../core/internalCache'
 import type { RowData, Updater } from '../../types/type-utils'
@@ -44,19 +48,8 @@ type SelectionMetaEntry = readonly [
   ReadonlySet<string> | undefined,
 ]
 
-function cloneMap(src: RowSelectionState): RowSelectionState {
-  return Object.assign(makeObjectMap<true>(), src)
-}
-
 function isAlwaysTrue(opt: unknown): opt is true | undefined {
   return opt === true || opt === undefined
-}
-
-function getModelFlatRows<
-  TFeatures extends TableFeatures,
-  TData extends RowData,
->(rowModel: RowModel<TFeatures, TData>): ReadonlyArray<Row<TFeatures, TData>> {
-  return isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows
 }
 
 function evalRowOption<TFeatures extends TableFeatures, TData extends RowData>(
@@ -77,13 +70,7 @@ function getSelectionSubRows<
   row: Row<TFeatures, TData>,
   hasRowPredicate: unknown,
 ): ReadonlyArray<Row<TFeatures, TData>> {
-  return (
-    (!hasRowPredicate
-      ? (getGroupedRowRawRows(row) as
-          | ReadonlyArray<Row<TFeatures, TData>>
-          | undefined)
-      : undefined) ?? row.subRows
-  )
+  return hasRowPredicate ? row.subRows : getRawOrSubRows(row)
 }
 
 const subRowSelectionCache = /* @__PURE__ */ new WeakMap<
@@ -198,7 +185,7 @@ function applyFlatRange<
     return rowSelection
   }
 
-  const rowSelection = fromEmpty ? makeObjectMap<true>() : cloneMap(old)
+  const rowSelection = fromEmpty ? makeObjectMap<true>() : copyObjectMap(old)
   for (let i = start; i <= end; i++) {
     const k = isDefaultIds ? i : rows[i]!.id
     if (value) rowSelection[k] = true
@@ -230,20 +217,11 @@ function makeFlatModel<TFeatures extends TableFeatures, TData extends RowData>(
   getById?: () => Record<string, Row<TFeatures, TData>>,
   flatRows?: Array<Row<TFeatures, TData>>,
 ): RowModel<TFeatures, TData> {
-  const out = { rows: selectedRows } as RowModel<TFeatures, TData>
-  if (flatRows) out.flatRows = flatRows
-  else defineLazyProp(out, 'flatRows', () => selectedRows.slice())
-  defineLazyProp(
-    out,
-    'rowsById',
-    getById ??
-      (() => {
-        const map = makeObjectMap<Row<TFeatures, TData>>()
-        for (const r of flatRows ?? selectedRows) map[r.id] = r
-        return map
-      }),
+  return createLazyRowModel(
+    selectedRows,
+    flatRows ?? (() => selectedRows.slice()),
+    getById ?? (() => indexRowsById(flatRows ?? selectedRows)),
   )
-  return out
 }
 
 // State APIs
@@ -308,7 +286,7 @@ export function table_resetRowSelection<
     table,
     defaultState
       ? makeObjectMap()
-      : cloneMap(cloneState(table.initialState.rowSelection ?? {})),
+      : copyObjectMap(cloneState(table.initialState.rowSelection)),
   )
 }
 
@@ -405,7 +383,7 @@ export function table_toggleAllRowsSelected<
       return rowSelection
     }
 
-    const rowSelection = cloneMap(old)
+    const rowSelection = copyObjectMap(old)
     const enableRowSelectionFn = isFunction(enableRowSelection)
       ? enableRowSelection
       : undefined
@@ -465,7 +443,7 @@ export function table_toggleAllPageRowsSelected<
       return makeObjectMap<true>()
     }
 
-    const rowSelection: RowSelectionState = cloneMap(old)
+    const rowSelection: RowSelectionState = copyObjectMap(old)
 
     for (const row of table.getRowModel().rows) {
       mutateRowIsSelected(rowSelection, row, resolvedValue, true, true)
@@ -837,7 +815,9 @@ export function row_toggleSelected<
     }
 
     const rowSelection =
-      resolvedValue && !canMultiSelect ? makeObjectMap<true>() : cloneMap(old)
+      resolvedValue && !canMultiSelect
+        ? makeObjectMap<true>()
+        : copyObjectMap(old)
 
     mutateRowIsSelected(
       rowSelection,
@@ -1042,7 +1022,7 @@ export function row_getToggleSelectedHandler<
               return applyFlatRange(old, prePaginated, start, end, checked)
             }
 
-            const rowSelection = cloneMap(old)
+            const rowSelection = copyObjectMap(old)
 
             for (let index = start; index <= end; index++) {
               const rangeRow = rows[index]!
@@ -1245,10 +1225,7 @@ export function selectRowsFn<
           if (r.subRows.length) {
             const newSubRows = recurse(r.subRows)
             if (isSelected) {
-              const cloned = Object.create(
-                Object.getPrototypeOf(r),
-              ) as Row<TFeatures, TData>
-              copyInstancePropertiesWithoutMemos(cloned, r)
+              const cloned = cloneRowObject(r)
               cloned.subRows = newSubRows
               selectedFlatRows[flatIdx] = r = cloned
             }

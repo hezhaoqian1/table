@@ -5,7 +5,11 @@ import {
   makeObjectMap,
   setStateSlice,
 } from '../../utils'
-import { hasOwnCacheKey, peekRowCellCacheEntry } from '../../core/internalCache'
+import {
+  copyObjectMap,
+  hasOwnCacheKey,
+  peekRowCellCacheEntry,
+} from '../../core/internalCache'
 import { orderByColumnPinning } from '../../core/featureStubs'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -65,7 +69,7 @@ export function column_toggleVisibility<
 >(column: Column_Internal<TFeatures, TData, TValue>, visible?: boolean): void {
   if (!column_getCanHide(column)) return
   table_setColumnVisibility(column.table, (old) => {
-    const next = Object.assign(makeObjectMap<boolean>(), old)
+    const next = copyObjectMap(old)
     const nextVisible = visible ?? !isColVis(column)
     for (const leaf of column.getLeafColumns()) {
       if (column_getCanHide(leaf)) next[leaf.id] = nextVisible
@@ -339,10 +343,7 @@ export function table_resetColumnVisibility<
     table,
     defaultState
       ? makeObjectMap()
-      : Object.assign(
-          makeObjectMap<boolean>(),
-          cloneState(table.initialState.columnVisibility ?? {}),
-        ),
+      : copyObjectMap(cloneState(table.initialState.columnVisibility)),
   )
 }
 

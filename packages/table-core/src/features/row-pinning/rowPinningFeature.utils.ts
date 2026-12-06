@@ -1,5 +1,8 @@
 import { getIsAllParentsExpanded } from '../../core/featureStubs'
-import { isStockFlatRowModel } from '../../core/internalCache'
+import {
+  getPinnedPositionMap,
+  isStockFlatRowModel,
+} from '../../core/internalCache'
 import {
   callMemoOrStaticFn,
   cloneState,
@@ -16,31 +19,10 @@ import type {
   RowPinningState,
 } from './rowPinningFeature.types'
 
-const pinnedRowMapCache = /* @__PURE__ */ new WeakMap<
-  RowPinningState,
-  Record<string, RowPinningPosition>
->()
-
 function getPinnedRowMap(
   rowPinning: RowPinningState | undefined,
 ): Record<string, RowPinningPosition> | undefined {
-  if (!rowPinning) return undefined
-  const top = rowPinning.top as ReadonlyArray<string> | undefined
-  const bottom = rowPinning.bottom as ReadonlyArray<string> | undefined
-  if (!top?.length && !bottom?.length) return undefined
-
-  const cached = pinnedRowMapCache.get(rowPinning)
-  if (cached) return cached
-
-  const map = makeObjectMap<RowPinningPosition>()
-  for (const [pos, ids] of [
-    ['bottom', bottom],
-    ['top', top],
-  ] as const) {
-    if (ids) for (const id of ids) map[id] = pos
-  }
-  pinnedRowMapCache.set(rowPinning, map)
-  return map
+  return getPinnedPositionMap(rowPinning, 'top', 'bottom')
 }
 
 // State Utils
@@ -179,14 +161,14 @@ function table_getPinnedRows<
     }
   }
 
-  if (keep) {
-    let preById: Record<string, Row<TFeatures, TData>> | undefined
-    let coreById: Record<string, Row<TFeatures, TData>> | undefined
-    for (const rowId of pinnedRowIds) {
-      const fullRow =
-        wanted?.[rowId] ??
-        (prePaginated !== core &&
-        hasOwn((preById ??= prePaginated!.rowsById), rowId)
+  let preById: Record<string, Row<TFeatures, TData>> | undefined
+  let coreById: Record<string, Row<TFeatures, TData>> | undefined
+  for (const rowId of pinnedRowIds) {
+    const row =
+      wanted?.[rowId] ??
+      (keep
+        ? prePaginated !== core &&
+          hasOwn((preById ??= prePaginated!.rowsById), rowId)
           ? preById[rowId]
           : coreFlat
             ? core.rows[+rowId]?.id === rowId
@@ -194,20 +176,14 @@ function table_getPinnedRows<
               : undefined
             : hasOwn((coreById ??= core!.rowsById), rowId)
               ? coreById[rowId]
-              : undefined)
-      if (fullRow && getIsAllParentsExpanded(fullRow)) result.push(fullRow)
+              : undefined
+        : undefined)
+    if (row && (!keep || getIsAllParentsExpanded(row))) {
+      ;(
+        row as Row<TFeatures, TData> & { position?: RowPinningPosition }
+      ).position = position
+      result.push(row)
     }
-  } else {
-    for (const rowId of pinnedRowIds) {
-      const row = wanted![rowId]
-      if (row) result.push(row)
-    }
-  }
-
-  for (const row of result) {
-    ;(
-      row as Row<TFeatures, TData> & { position?: RowPinningPosition }
-    ).position = position
   }
   return result
 }

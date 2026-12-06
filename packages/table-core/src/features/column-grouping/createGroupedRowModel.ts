@@ -1,13 +1,11 @@
-import {
-  copyInstancePropertiesWithoutMemos,
-  flattenBy,
-  hasOwn,
-  makeObjectMap,
-} from '../../utils'
+import { flattenBy, hasOwn, makeObjectMap } from '../../utils'
 import { getRowPrototype } from '../../core/rows/constructRow'
 import {
   checkPlainRows,
+  cloneRowObject,
   copyLazyRowFilters,
+  copyObjectMap,
+  createLazyRowModel,
   createRevisionedRowModelMemo,
   defineLazyProp,
   getGroupedRowRawRows,
@@ -244,11 +242,7 @@ export function createGroupedRowModel<
           const clonedRows = new Array<Row<TFeatures, TData>>(len)
           for (let i = 0; i < len; i++) {
             const src = rows[i]!
-            const cloned = Object.create(Object.getPrototypeOf(src)) as Row<
-              TFeatures,
-              TData
-            >
-            copyInstancePropertiesWithoutMemos(cloned, src)
+            const cloned = cloneRowObject(src)
             if (hasFlatFilters) copyLazyRowFilters(cloned, src)
             if (depth !== src.depth && hasOwn(src, '_groupingValuesCache')) {
               const srcCache = (
@@ -349,9 +343,7 @@ export function createGroupedRowModel<
 
             const val = groupedRows[0]!.getValue(colId) ?? undefined
             if (!thisVc || (isClone && thisVc === origVc)) {
-              this._valuesCache = thisVc
-                ? Object.assign(makeObjectMap(), origVc)
-                : makeObjectMap()
+              this._valuesCache = copyObjectMap(thisVc ? origVc : undefined)
             }
             this._valuesCacheVersion = curColsVer
             this._valuesCache[colId] = val
@@ -565,9 +557,9 @@ export function createGroupedRowModel<
           return groupedResult
         }
 
-        const out = {
-          rows: buildGroupRows(rootMap, 0),
-        } as RowModel<TFeatures, TData>
+        const out = createLazyRowModel(buildGroupRows(rootMap, 0), (m) =>
+          flattenBy(m.rows, (r) => r.subRows),
+        )
         if (deepestGroups) {
           linearPlan = [
             sourceRows,
@@ -577,16 +569,6 @@ export function createGroupedRowModel<
             new Set(),
           ]
         }
-
-        defineLazyProp(out, 'flatRows', () =>
-          flattenBy(out.rows, (r) => r.subRows),
-        )
-
-        defineLazyProp(out, 'rowsById', () => {
-          const map = makeObjectMap<Row<TFeatures, TData>>()
-          for (const r of out.flatRows) map[r.id] = r
-          return map
-        })
 
         return out
       },

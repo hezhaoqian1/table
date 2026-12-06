@@ -1,3 +1,4 @@
+import { getPinnedPositionMap } from '../../core/internalCache'
 import { hasOwn, makeObjectMap } from '../../utils'
 import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
@@ -15,32 +16,11 @@ import type {
  * Internal: not exported from any package entry point.
  */
 
-const pinnedColumnMapCache = /* @__PURE__ */ new WeakMap<
-  ColumnPinningState,
-  Record<string, ColumnPinningPosition>
->()
-
 /** @internal */
 export function getPinnedColumnMap(
   columnPinning: ColumnPinningState | undefined,
 ): Record<string, ColumnPinningPosition> | undefined {
-  if (!columnPinning) return undefined
-  const start = columnPinning.start as ReadonlyArray<string> | undefined
-  const end = columnPinning.end as ReadonlyArray<string> | undefined
-  if (!start?.length && !end?.length) return undefined
-
-  const cached = pinnedColumnMapCache.get(columnPinning)
-  if (cached) return cached
-
-  const map = makeObjectMap<ColumnPinningPosition>()
-  for (const [pos, ids] of [
-    ['end', end],
-    ['start', start],
-  ] as const) {
-    if (ids) for (const id of ids) map[id] = pos
-  }
-  pinnedColumnMapCache.set(columnPinning, map)
-  return map
+  return getPinnedPositionMap(columnPinning, 'start', 'end')
 }
 
 /**

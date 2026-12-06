@@ -1,6 +1,9 @@
 import { cloneState, hasOwn, makeObjectMap, setStateSlice } from '../../utils'
 import {
+  copyObjectMap,
   getGroupedRowRawRows,
+  getModelFlatRows,
+  getRawOrSubRows,
   hasOwnCacheKey,
   isStockFlatRowModel,
 } from '../../core/internalCache'
@@ -14,7 +17,7 @@ import type {
   ExpandedStateList,
 } from './rowExpandingFeature.types'
 
-function isExpandedRowId(
+export function isExpandedRowId(
   expanded: ExpandedState | undefined,
   rowId: string,
 ): boolean {
@@ -22,12 +25,6 @@ function isExpandedRowId(
     expanded === true ||
     !!(expanded && hasOwn(expanded, rowId) && expanded[rowId])
   )
-}
-
-function getModelRows<TFeatures extends TableFeatures, TData extends RowData>(
-  rm: RowModel<TFeatures, TData>,
-): ReadonlyArray<Row<TFeatures, TData>> {
-  return isStockFlatRowModel(rm) ? rm.rows : rm.flatRows
 }
 
 function getExpandableRows<
@@ -39,7 +36,7 @@ function getExpandableRows<
 ): ReadonlyArray<Row<TFeatures, TData>> | undefined {
   return isStockFlatRowModel(rm) && !table.options.getRowCanExpand
     ? undefined
-    : getModelRows(rm)
+    : getModelFlatRows(rm)
 }
 
 /**
@@ -158,12 +155,7 @@ export function table_resetExpanded<
   setStateSlice(
     table,
     'expanded',
-    init === true
-      ? true
-      : Object.assign(
-          makeObjectMap<boolean | undefined>(),
-          init ? cloneState(init) : undefined,
-        ),
+    init === true ? true : copyObjectMap(init ? cloneState(init) : undefined),
   )
 }
 
@@ -184,7 +176,7 @@ export function table_getCanSomeRowsExpand<
 >(table: Table_Internal<TFeatures, TData>) {
   const rm = table.getPrePaginatedRowModel()
   const rows = table.options.getRowCanExpand
-    ? getModelRows(rm)
+    ? getModelFlatRows(rm)
     : isStockFlatRowModel(rm)
       ? undefined
       : rm.rows
@@ -221,7 +213,7 @@ export function table_getIsSomeRowsExpanded<
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
   if (table.options.getIsRowExpanded) {
-    return getModelRows(table.getRowModel()).some(row_getIsExpanded)
+    return getModelFlatRows(table.getRowModel()).some(row_getIsExpanded)
   }
   const expanded = table.atoms.expanded?.get() ?? {}
   return expanded === true || Object.values(expanded).some(Boolean)
@@ -263,7 +255,7 @@ export function table_getIsAllRowsExpanded<
     return false
   }
   let hasExpandable = false
-  for (const row of flat ? rm.rows : rm.flatRows) {
+  for (const row of getModelFlatRows(rm)) {
     if (row_getCanExpand(row)) {
       if (!row_getIsExpanded(row)) return false
       hasExpandable = true
@@ -465,7 +457,7 @@ export function row_getCanExpand<
   return (
     row.table.options.getRowCanExpand?.(row) ??
     ((row.table.options.enableExpanding ?? true) &&
-      (getGroupedRowRawRows(row) ?? row.subRows).length > 0)
+      getRawOrSubRows(row).length > 0)
   )
 }
 

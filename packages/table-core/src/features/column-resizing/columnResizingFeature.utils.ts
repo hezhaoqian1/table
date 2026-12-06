@@ -3,7 +3,8 @@ import {
   header_getSize,
   table_setColumnSizing,
 } from '../column-sizing/columnSizingFeature.utils'
-import { cloneState, hasOwn, makeObjectMap } from '../../utils'
+import { copyObjectMap } from '../../core/internalCache'
+import { cloneState, hasOwn } from '../../utils'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -190,7 +191,7 @@ export function header_getResizeHandler<
                 ) / 100
               if (!target) {
                 if (hasOwn(old, id) && old[id] === nextSize) continue
-                target = Object.assign(makeObjectMap<number>(), old)
+                target = copyObjectMap(old)
               }
               target[id] = nextSize
             }

@@ -3,12 +3,12 @@ import {
   checkPlainRows,
   getGroupedRowClonedResolver,
   getGroupedRowRawRows,
+  getModelFlatRows,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
   getValidValuesCache,
   isGroupedGetValue,
-  isStockFlatRowModel,
   isStockFn,
 } from '../../core/internalCache'
 import { AGG_FN_KIND, toMeanNumber } from './aggregationFnKind'
@@ -215,8 +215,7 @@ function getFirstCoreRow<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(table: Table_Internal<TFeatures, TData>) {
-  const core = table.getCoreRowModel()
-  return (isStockFlatRowModel(core) ? core.rows : core.flatRows)[0]
+  return getModelFlatRows(table.getCoreRowModel())[0]
 }
 
 /** Resolves the `sum` or `extent` definition inferred from the first core row. */
@@ -385,34 +384,24 @@ function accumPartial<TFeatures extends TableFeatures, TData extends RowData>(
   read: ((row: Row<TFeatures, TData>) => unknown) | undefined,
   key?: string,
 ): [number, number] | Set<unknown> {
-  if (isMean) {
-    let sum = 0
-    let count = 0
-    for (let i = 0; i < rows.length; i++) {
-      const v = read
-        ? read(rows[i]!)
-        : (rows[i]!.original as Record<string, unknown> | null | undefined)?.[
-            key!
-          ]
+  let sum = 0
+  let count = 0
+  const set = isMean ? undefined : new Set<unknown>()
+  for (let i = 0; i < rows.length; i++) {
+    const v = read
+      ? read(rows[i]!)
+      : (rows[i]!.original as Record<string, unknown> | null | undefined)?.[key!]
+    if (set) {
+      set.add(v)
+    } else {
       const n = typeof v === 'number' ? v : toMeanNumber(v)
       if (!Number.isNaN(n)) {
         sum += n
         count++
       }
     }
-    return [sum, count]
   }
-  const set = new Set<unknown>()
-  for (let i = 0; i < rows.length; i++) {
-    set.add(
-      read
-        ? read(rows[i]!)
-        : (rows[i]!.original as Record<string, unknown> | null | undefined)?.[
-            key!
-          ],
-    )
-  }
-  return set
+  return set ?? [sum, count]
 }
 
 function setRowPartial(row: object, key: string, value: unknown): void {

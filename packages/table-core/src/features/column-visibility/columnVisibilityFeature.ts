@@ -6,7 +6,7 @@ import {
 import {
   bindProtoAPIs,
   bindTableAPIs,
-  getRowCellCacheEntry,
+  getCachedRowCells,
 } from '../../core/internalCache'
 import {
   column_getCanHide,
@@ -35,29 +35,17 @@ function getVisCached<
   T,
 >(row: Row<TFeatures, TData>, byId: boolean): T {
   const rowTable = row.table
-  const allCells = row.getAllCells()
-  const pin = byId ? undefined : rowTable.atoms.columnPinning?.get()
-  const vis = rowTable.atoms.columnVisibility?.get()
-  const entry = getRowCellCacheEntry(rowTable, row) as unknown as Record<
-    string,
-    [unknown, unknown, unknown, unknown] | undefined
-  >
-  const slot = (entry[byId ? 'vb' : 'vc'] ??= [
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-  ])
-  if (slot[0] && slot[1] === allCells && slot[2] === pin && slot[3] === vis) {
-    return slot[0] as T
-  }
-  const res = byId
-    ? row_getVisibleCellsByColumnId(row)
-    : row_getVisibleCells(row)
-  slot[1] = allCells
-  slot[2] = pin
-  slot[3] = vis
-  return (slot[0] = res) as T
+  return getCachedRowCells(
+    row,
+    byId ? 'vb' : 'vc',
+    row.getAllCells(),
+    byId ? undefined : rowTable.atoms.columnPinning?.get(),
+    rowTable.atoms.columnVisibility?.get(),
+    () =>
+      (byId
+        ? row_getVisibleCellsByColumnId(row)
+        : row_getVisibleCells(row)) as T,
+  )
 }
 
 /**

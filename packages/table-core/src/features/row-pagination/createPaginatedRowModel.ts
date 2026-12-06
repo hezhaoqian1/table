@@ -1,6 +1,6 @@
 import { tableMemo } from '../../utils'
 import { expandRowModel } from '../../core/featureStubs'
-import { defineLazyProp } from '../../core/internalCache'
+import { createLazyRowModel, defineLazyProp } from '../../core/internalCache'
 import { getDefaultPaginationState } from './rowPaginationFeature.utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -51,30 +51,16 @@ export function createPaginatedRowModel<
           paginatedRows = rows.slice(pageStart, pageEnd)
         }
 
-        const pageModel = { rows: paginatedRows } as RowModel<TFeatures, TData>
-        defineLazyProp(
-          pageModel,
-          'rowsById',
+        const pageModel = createLazyRowModel(
+          paginatedRows,
+          () => prePaginatedRowModel.flatRows,
           () => prePaginatedRowModel.rowsById,
         )
-        let paginatedRowModel = pageModel
+        const paginatedRowModel = table.options.paginateExpandedRows
+          ? pageModel
+          : expandRowModel(table, pageModel)
 
-        if (!table.options.paginateExpandedRows) {
-          defineLazyProp(
-            pageModel,
-            'flatRows',
-            () => prePaginatedRowModel.flatRows,
-          )
-          paginatedRowModel = expandRowModel(table, pageModel)
-        }
-
-        if (paginatedRowModel === pageModel && paginatedRows === rows) {
-          defineLazyProp(
-            paginatedRowModel,
-            'flatRows',
-            () => prePaginatedRowModel.flatRows,
-          )
-        } else {
+        if (paginatedRowModel !== pageModel || paginatedRows !== rows) {
           defineLazyProp(paginatedRowModel, 'flatRows', () => {
             const pageRows = paginatedRowModel.rows
             if (!pageRows.some((r) => r.subRows.length)) return pageRows.slice()

@@ -1,10 +1,11 @@
-import { hasOwn, tableMemo } from '../../utils'
+import { tableMemo } from '../../utils'
 import {
-  defineLazyProp,
-  getGroupedRowRawRows,
+  createLazyRowModel,
+  getRawOrSubRows,
   hasOwnCacheKey,
   isStockFlatRowModel,
 } from '../../core/internalCache'
+import { isExpandedRowId } from './rowExpandingFeature.utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Table, Table_Internal } from '../../types/Table'
@@ -74,10 +75,8 @@ export function expandRows<
     expandedRows.push(row)
 
     if (
-      (getGroupedRowRawRows(row) ?? row.subRows).length &&
-      (getIsRowExpanded?.(row) ??
-        (expanded === true ||
-          (expanded && hasOwn(expanded, row.id) && expanded[row.id])))
+      getRawOrSubRows(row).length &&
+      (getIsRowExpanded?.(row) ?? isExpandedRowId(expanded, row.id))
     ) {
       for (const subRow of row.subRows) handleRow(subRow)
     }
@@ -85,8 +84,9 @@ export function expandRows<
 
   for (const row of rootRows) handleRow(row)
 
-  const out = { rows: expandedRows } as RowModel<TFeatures, TData>
-  defineLazyProp(out, 'flatRows', () => rowModel.flatRows)
-  defineLazyProp(out, 'rowsById', () => rowModel.rowsById)
-  return out
+  return createLazyRowModel(
+    expandedRows,
+    () => rowModel.flatRows,
+    () => rowModel.rowsById,
+  )
 }

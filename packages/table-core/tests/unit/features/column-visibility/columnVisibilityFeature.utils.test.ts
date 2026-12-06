@@ -488,4 +488,33 @@ describe('row_getVisibleCellsByColumnId', () => {
       row.getVisibleCells().map((cell) => cell.column.id),
     )
   })
+
+  it('does not poison row visible-cell cache when computation throws', () => {
+    const table = makeTable(1)
+    const row = table.getRowModel().rows[0]!
+    const initialIds = row.getVisibleCells().map((cell) => cell.column.id)
+    expect(initialIds).toContain('firstName')
+
+    let shouldThrow = false
+    const throwingVis = new Proxy(
+      { firstName: false },
+      {
+        ownKeys(target) {
+          if (shouldThrow) {
+            shouldThrow = false
+            throw new Error('boom')
+          }
+          return Reflect.ownKeys(target)
+        },
+      },
+    )
+
+    table.setColumnVisibility(throwingVis)
+    shouldThrow = true
+    expect(() => row.getVisibleCells()).toThrow('boom')
+
+    const recoveredIds = row.getVisibleCells().map((cell) => cell.column.id)
+    expect(recoveredIds).not.toContain('firstName')
+    expect(recoveredIds.length).toBe(initialIds.length - 1)
+  })
 })

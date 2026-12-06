@@ -1,4 +1,9 @@
-import { hasOwn, makeObjectMap, tableMemo } from '../utils'
+import {
+  copyInstancePropertiesWithoutMemos,
+  hasOwn,
+  makeObjectMap,
+  tableMemo,
+} from '../utils'
 import type { Row } from '../types/Row'
 import type { Table_Internal } from '../types/Table'
 import type { TableFeatures } from '../types/TableFeatures'
@@ -250,14 +255,7 @@ function hasRowTreeChanged<
       a !== b &&
       (a.id !== b.id ||
         a.original !== b.original ||
-        hasRowTreeChanged(
-          (getGroupedRowRawRows(a) as
-            | ReadonlyArray<Row<TFeatures, TData>>
-            | undefined) ?? a.subRows,
-          (getGroupedRowRawRows(b) as
-            | ReadonlyArray<Row<TFeatures, TData>>
-            | undefined) ?? b.subRows,
-        ))
+        hasRowTreeChanged(getRawOrSubRows(a), getRawOrSubRows(b)))
     ) {
       return true
     }
@@ -461,10 +459,11 @@ const ROW_CELL_CACHE_GEN_CAP = 4000
  * unmangled ASCII bloat in `constructTable` and feature bundles:
  * - `v`: columnsVersion, `m`: Map<Column, Cell>
  * - `ac`/`a`: getAllCells (cols, cells), `ba`/`b`: getAllCellsByColumnId
- * - `va`/`vp`/`vv`/`vc`: getVisibleCells, `vba`/`vbv`/`vb`: getVisibleCellsByColumnId
- * - `ca`/`cp`/`cv`/`cc`: getCenterVisibleCells
- * - `s`/`e`: getStartVisibleCells / getEndVisibleCells `[cells, allCells, ids, vis]` tuples
+ * - `vc`/`vb`: getVisibleCells / getVisibleCellsByColumnId 4-slot tuples
+ * - `cc`/`s`/`e`: getCenter/Start/EndVisibleCells 4-slot tuples
  */
+type RowCellSlotTuple = [unknown, unknown, unknown, unknown]
+
 export interface RowCellCacheEntry {
   v?: number
   m?: Map<object, unknown>
@@ -472,19 +471,11 @@ export interface RowCellCacheEntry {
   ac?: unknown
   b?: Record<string, unknown>
   ba?: unknown
-  vc?: ReadonlyArray<unknown>
-  va?: unknown
-  vp?: unknown
-  vv?: unknown
-  vb?: Record<string, unknown>
-  vba?: unknown
-  vbv?: unknown
-  cc?: ReadonlyArray<unknown>
-  ca?: unknown
-  cp?: unknown
-  cv?: unknown
-  s?: [ReadonlyArray<unknown> | undefined, unknown, unknown, unknown]
-  e?: [ReadonlyArray<unknown> | undefined, unknown, unknown, unknown]
+  vc?: RowCellSlotTuple
+  vb?: RowCellSlotTuple
+  cc?: RowCellSlotTuple
+  s?: RowCellSlotTuple
+  e?: RowCellSlotTuple
 }
 
 type TableRowCellCache = [
@@ -723,9 +714,7 @@ export function getFirstColumnValue<
   ) {
     return cached[3]
   }
-  const rows = isStockFlatRowModel(coreRowModel)
-    ? coreRowModel.rows
-    : coreRowModel.flatRows
+  const rows = getModelFlatRows(coreRowModel)
   const plainKey = getPlainAccessorKey(column)
   const protoGetValue = getRowProtoGetValue(table)
   let value: unknown
@@ -749,6 +738,131 @@ export function getFirstColumnValue<
     value,
   ])
   return value
+}
+
+export function getCachedRowCells<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  T,
+>(
+  row: Row<TFeatures, TData>,
+  key: 'vc' | 'vb' | 'cc' | 's' | 'e',
+  d1: unknown,
+  d2: unknown,
+  d3: unknown,
+  compute: () => T,
+): T {
+  const entry = getRowCellCacheEntry(row.table, row) as unknown as Record<
+    string,
+    [unknown, unknown, unknown, unknown] | undefined
+  >
+  const slot = (entry[key] ??= [undefined, undefined, undefined, undefined])
+  if (slot[0] && slot[1] === d1 && slot[2] === d2 && slot[3] === d3) {
+    return slot[0] as T
+  }
+  const res = compute()
+  slot[1] = d1
+  slot[2] = d2
+  slot[3] = d3
+  return (slot[0] = res)
+}
+
+export function cloneRowObject<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  row: Row<TFeatures, TData>,
+  proto: object = Object.getPrototypeOf(row) as object,
+): Row<TFeatures, TData> {
+  const cloned = Object.create(proto) as Row<TFeatures, TData>
+  copyInstancePropertiesWithoutMemos(cloned, row)
+  return cloned
+}
+
+export function indexRowsById<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+): Record<string, Row<TFeatures, TData>> {
+  const map = makeObjectMap<Row<TFeatures, TData>>()
+  for (const r of rows) map[r.id] = r
+  return map
+}
+
+export function getRawOrSubRows<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(row: Row<TFeatures, TData>): ReadonlyArray<Row<TFeatures, TData>> {
+  return (
+    (getGroupedRowRawRows(row) as
+      | ReadonlyArray<Row<TFeatures, TData>>
+      | undefined) ?? row.subRows
+  )
+}
+
+export function getModelFlatRows<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(rowModel: RowModel<TFeatures, TData>): ReadonlyArray<Row<TFeatures, TData>> {
+  return isStockFlatRowModel(rowModel) ? rowModel.rows : rowModel.flatRows
+}
+
+const pinnedPositionMapCache = /* @__PURE__ */ new WeakMap<
+  object,
+  readonly [string, Record<string, string>]
+>()
+
+export function getPinnedPositionMap<
+  TFirst extends string,
+  TSecond extends string,
+>(
+  state: Partial<Record<TFirst | TSecond, ReadonlyArray<string>>> | undefined,
+  first: TFirst,
+  second: TSecond,
+): Record<string, TFirst | TSecond> | undefined {
+  if (!state) return undefined
+  const a = state[first]
+  const b = state[second]
+  if (!a?.length && !b?.length) return undefined
+  const cached = pinnedPositionMapCache.get(state)
+  if (cached && cached[0] === first) {
+    return cached[1] as Record<string, TFirst | TSecond>
+  }
+  const map = makeObjectMap<string>()
+  if (b) for (const id of b) map[id] = second
+  if (a) for (const id of a) map[id] = first
+  pinnedPositionMapCache.set(state, [first, map])
+  return map as Record<string, TFirst | TSecond>
+}
+
+export function copyObjectMap<T>(
+  src?: Record<string, T>,
+): Record<string, T> {
+  return src ? Object.assign(makeObjectMap<T>(), src) : makeObjectMap<T>()
+}
+
+export function createLazyRowModel<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: Array<Row<TFeatures, TData>>,
+  getFlatRows:
+    | Array<Row<TFeatures, TData>>
+    | ((model: RowModel<TFeatures, TData>) => Array<Row<TFeatures, TData>>),
+  getRowsById?: (
+    model: RowModel<TFeatures, TData>,
+  ) => Record<string, Row<TFeatures, TData>>,
+): RowModel<TFeatures, TData> {
+  const out = { rows } as RowModel<TFeatures, TData>
+  if (Array.isArray(getFlatRows)) out.flatRows = getFlatRows
+  else defineLazyProp(out, 'flatRows', getFlatRows)
+  defineLazyProp(
+    out,
+    'rowsById',
+    getRowsById ?? ((m) => indexRowsById(m.flatRows)),
+  )
+  return out
 }
 
 export function bindTableAPIs<
