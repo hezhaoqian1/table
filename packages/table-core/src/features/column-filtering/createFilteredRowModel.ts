@@ -542,7 +542,7 @@ export function createFilteredRowModel<
 
         let canFuseFlat = isFlat && activeCount > 0 && canFuseCols
 
-        const trackNarrowing = !!(canFuseFlat && narrowSpec)
+        const trackNarrowing = !!(canFuseFlat && narrowKey)
         const useBitset = canFuseFlat && canUseLazyBitset
         const filterBits = useBitset
           ? new Uint32Array(flatRows.length)
@@ -711,7 +711,7 @@ export function createFilteredRowModel<
                 nextEntries.splice(nextEntries[0]![1]?.length === 0 ? 0 : 1, 1)
               }
             }
-            narrowCache = [narrowKey!, nextEntries]
+            narrowCache = [narrowKey, nextEntries]
           }
           return buildFilteredRowModel(
             fusedRows ?? rootRows.slice(),

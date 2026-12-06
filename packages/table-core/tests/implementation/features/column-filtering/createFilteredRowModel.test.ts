@@ -1391,5 +1391,44 @@ describe('createFilteredRowModel', () => {
       expect(baseTable.getFilteredRowModel()).toBe(customModel)
       expect(flatReads).toBe(0)
     })
+
+    it('P0-recheck: does not crash or leak undefined narrowKey when table.getColumn or proto.getValue is overridden then restored', () => {
+      const table = constructTable<typeof features, TestRow>({
+        features,
+        columns,
+        data: [{ name: 'alpha' }, { name: 'alpo' }, { name: 'beta' }],
+      })
+      const origGetColumn = table.getColumn
+      table.getColumn = (id) => origGetColumn(id)
+      table.setColumnFilters([{ id: 'name', value: 'a' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 1, 2,
+      ])
+
+      // Restore stock getColumn -> must not crash inside sameArray(prevCache[0], narrowKey)
+      table.getColumn = origGetColumn
+      table.setColumnFilters([{ id: 'name', value: 'al' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 1,
+      ])
+
+      // Same sequence for row prototype getValue override-then-restore
+      const proto = Object.getPrototypeOf(table.getCoreRowModel().rows[0]!) as {
+        getValue: (id: string) => unknown
+      }
+      const origGetValue = proto.getValue
+      proto.getValue = function (id: string) {
+        return origGetValue.call(this, id)
+      }
+      table.setColumnFilters([{ id: 'name', value: 'a' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 1, 2,
+      ])
+      proto.getValue = origGetValue
+      table.setColumnFilters([{ id: 'name', value: 'alp' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 1,
+      ])
+    })
   })
 })
