@@ -131,10 +131,12 @@ function resolvePlainAccessorKey(
   const rawKey = col.columnDef.accessorKey
   const cached = tracker.plainById[colId]
   if (cached !== undefined) {
-    if (cached.col === col && cached.fn === fn && cached.rawKey === rawKey) {
+    if (cached.col !== col) {
+      return undefined
+    }
+    if (cached.fn === fn && cached.rawKey === rawKey) {
       return cached.key
     }
-    return undefined
   }
 
   if (table.getColumn(colId) !== col) {

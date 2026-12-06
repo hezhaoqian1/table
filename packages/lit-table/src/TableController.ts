@@ -9,8 +9,11 @@ import {
   table_publishExternalState,
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
-import { shallow } from '@tanstack/lit-store'
-import { litReactivity } from './reactivity'
+import {
+  litReactivity,
+  setLitReactivityControlledMode,
+  shallowEqual,
+} from './reactivity'
 import { renderFlexRenderWithTracker } from './flexRenderDirect'
 import {
   bindTableStockTracker,
@@ -19,6 +22,7 @@ import {
 } from './stockDefaultsProbe'
 
 import { subscribe } from './subscribe-directive'
+import type { LitTableReactivityBindings } from './reactivity'
 import type { FlexRender, FlexRenderProps, LitRenderable } from './flexRender'
 import type {
   StockDefaultsProbeResult,
@@ -33,6 +37,92 @@ import type {
   TableState,
 } from '@tanstack/table-core'
 import type { ReactiveController, ReactiveControllerHost } from 'lit'
+
+const hasOwn = Object.prototype.hasOwnProperty
+const propIsEnumerable = Object.prototype.propertyIsEnumerable
+
+function isStaticTableOptionKey(key: string): boolean {
+  return (
+    key === 'features' ||
+    key === 'atoms' ||
+    key === 'initialState' ||
+    key === 'state'
+  )
+}
+
+function isImperativeChangeCallbackKey(key: string): boolean {
+  return key.length > 8 && key.startsWith('on') && key.endsWith('Change')
+}
+
+function isShadowedByAtom(
+  atoms: Record<string, unknown> | undefined,
+  key: string,
+): boolean {
+  return Boolean(atoms && hasOwn.call(atoms, key) && atoms[key] !== undefined)
+}
+
+function isStateRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+}
+
+function hasOwnEnumerableSymbols(obj: object): boolean {
+  const syms = Object.getOwnPropertySymbols(obj)
+  for (let i = 0; i < syms.length; i++) {
+    if (propIsEnumerable.call(obj, syms[i]!)) {
+      return true
+    }
+  }
+  return false
+}
+
+function getDefaultFeatureOption<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(table: Table<TFeatures, TData>, key: string): unknown {
+  const features = (
+    table as unknown as {
+      _features?: Record<
+        string,
+        {
+          getDefaultTableOptions?: (
+            table: Table<TFeatures, TData>,
+          ) => Record<string, unknown> | undefined
+        }
+      >
+    }
+  )._features
+  if (!features) {
+    return undefined
+  }
+  let defaultValue: unknown = undefined
+  const featureValues = Object.values(features)
+  for (let i = 0; i < featureValues.length; i++) {
+    const defaults = featureValues[i]?.getDefaultTableOptions?.(table)
+    if (defaults && hasOwn.call(defaults, key)) {
+      defaultValue = defaults[key]
+    }
+  }
+  return defaultValue
+}
+
+function cloneReturnedTable<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TSelected,
+>(
+  coreTable: Table<TFeatures, TData>,
+  subscribeFn: typeof subscribe,
+  flexRenderFn: typeof FlexRender,
+  selectedState: TSelected,
+): LitTable<TFeatures, TData, TSelected> {
+  const cloned = {
+    ...coreTable,
+    subscribe: subscribeFn,
+    FlexRender: flexRenderFn,
+    state: selectedState,
+  }
+  return cloned as unknown as LitTable<TFeatures, TData, TSelected>
+}
 
 function probeStockDefaults(): StockDefaultsProbeResult {
   const probeTable = {
@@ -282,6 +372,7 @@ export class TableController<
   host: ReactiveControllerHost
 
   private _table: Table<TFeatures, TData> | null = null
+  private _reactivity?: LitTableReactivityBindings
   private _rootSource?: {
     get: () => TableState<TFeatures>
     markCommitted: (snapshot: TableState<TFeatures>) => void
@@ -297,8 +388,79 @@ export class TableController<
   private _lastSelected: unknown
   private _boundFlexRender?: typeof FlexRender
 
+  private _initialAtoms?: Record<string, unknown>
+  private _prevOptKeys: Array<string> = []
+  private _prevOptValues: Array<unknown> = []
+  private _prevStateKeys: Array<string> = []
+  private _prevStateValues: Array<unknown> = []
+  private _prevHadState = false
+  private _prevOptionsHadSymbols = false
+  private _hadControlledState = false
+  private _pendingPublish = false
+  private _renderedInPass = false
+
+  private _latestCallbacks: Record<
+    string,
+    ((...args: Array<unknown>) => unknown) | undefined
+  > = Object.create(null) as Record<
+    string,
+    ((...args: Array<unknown>) => unknown) | undefined
+  >
+  private _trampolines: Record<
+    string,
+    ((...args: Array<unknown>) => unknown) | undefined
+  > = Object.create(null) as Record<
+    string,
+    ((...args: Array<unknown>) => unknown) | undefined
+  >
+
+  private _returnedTable?: LitTable<TFeatures, TData, unknown>
+  private _returnedTableOptions?: TableOptions<TFeatures, TData>
+  private _lastMergedCoreOptions?: TableOptions<TFeatures, TData>
+  private _lastReturnedSnapshot?: TableState<TFeatures>
+  private _lastReturnedSelected: unknown
+  private _hasReturnedTable = false
+
   constructor(host: ReactiveControllerHost) {
     ;(this.host = host).addController(this)
+  }
+
+  private _getOrCreateTrampoline(
+    key: string,
+    fn: (...args: Array<unknown>) => unknown,
+  ): (...args: Array<unknown>) => unknown {
+    this._latestCallbacks[key] = fn
+    let trampoline = this._trampolines[key]
+    if (!trampoline) {
+      trampoline = (...args: Array<unknown>) =>
+        this._latestCallbacks[key]?.(...args)
+      this._trampolines[key] = trampoline
+    }
+    return trampoline
+  }
+
+  private _restoreOmittedTrampolines(
+    coreTable: Table<TFeatures, TData>,
+    prevOptKeys: Array<string>,
+    rawOptions: Record<PropertyKey, unknown>,
+    prevRecord: Record<string, unknown>,
+    merged: Record<string, unknown>,
+  ): void {
+    for (let i = 0; i < prevOptKeys.length; i++) {
+      const oldKey = prevOptKeys[i]!
+      if (
+        isImperativeChangeCallbackKey(oldKey) &&
+        !hasOwn.call(rawOptions, oldKey)
+      ) {
+        this._latestCallbacks[oldKey] = undefined
+        if (
+          this._trampolines[oldKey] !== undefined &&
+          prevRecord[oldKey] === this._trampolines[oldKey]
+        ) {
+          merged[oldKey] = getDefaultFeatureOption(coreTable, oldKey)
+        }
+      }
+    }
   }
 
   /**
@@ -321,6 +483,8 @@ export class TableController<
     tableOptions: TableOptions<TFeatures, TData>,
     selector?: (state: TableState<TFeatures>) => TSelected,
   ): LitTable<TFeatures, TData, TSelected> {
+    const rawOptions = tableOptions as unknown as Record<PropertyKey, unknown>
+
     if (!this._table) {
       registerStockDefaultsProbe(probeStockDefaults)
       const reactivity = litReactivity()
@@ -328,25 +492,56 @@ export class TableController<
       const { cleanupTableHook, cleanupAllHooks, getCapturedColumnFn } =
         attachStockCaptureHooks(reactivity, stockTracker)
 
-      const mergedOptions: TableOptions<TFeatures, TData> = {
-        ...tableOptions,
-        features: {
-          coreReactivityFeature: reactivity,
-          ...tableOptions.features,
-        },
-        mergeOptions: (
-          defaultOptions: TableOptions<TFeatures, TData>,
-          newOptions: Partial<TableOptions<TFeatures, TData>>,
-        ) => {
-          return {
-            ...defaultOptions,
-            ...newOptions,
+      const hasSymbols = hasOwnEnumerableSymbols(tableOptions)
+      const hasCustomMerge = rawOptions['mergeOptions'] !== undefined
+      const initialOptions: Record<PropertyKey, unknown> = {}
+      const prevOptKeys: Array<string> = []
+      const prevOptValues: Array<unknown> = []
+
+      for (const key in rawOptions) {
+        if (!hasOwn.call(rawOptions, key) || key === 'features') {
+          continue
+        }
+        const value = rawOptions[key]
+        if (!isStaticTableOptionKey(key)) {
+          prevOptKeys.push(key)
+          prevOptValues.push(value)
+          if (
+            !hasCustomMerge &&
+            !hasSymbols &&
+            isImperativeChangeCallbackKey(key) &&
+            typeof value === 'function'
+          ) {
+            initialOptions[key] = this._getOrCreateTrampoline(
+              key,
+              value as (...args: Array<unknown>) => unknown,
+            )
+            continue
           }
-        },
+        }
+        initialOptions[key] = value
+      }
+
+      if (hasSymbols) {
+        const syms = Object.getOwnPropertySymbols(rawOptions)
+        for (let i = 0; i < syms.length; i++) {
+          const sym = syms[i]!
+          if (!propIsEnumerable.call(rawOptions, sym)) {
+            continue
+          }
+          initialOptions[sym] = rawOptions[sym]
+        }
+      }
+
+      initialOptions['features'] = {
+        coreReactivityFeature: reactivity,
+        ...tableOptions.features,
       }
 
       try {
-        this._table = constructTable(mergedOptions)
+        this._table = constructTable(
+          initialOptions as TableOptions<TFeatures, TData>,
+        )
       } catch (err) {
         cleanupAllHooks()
         throw err
@@ -372,25 +567,349 @@ export class TableController<
         return renderFlexRenderWithTracker(props, coreTable, stockTracker)
       } as typeof FlexRender
 
+      this._reactivity = reactivity
+      this._initialAtoms = this._table.options.atoms as
+        | Record<string, unknown>
+        | undefined
+      this._prevOptKeys = prevOptKeys
+      this._prevOptValues = prevOptValues
+      this._prevOptionsHadSymbols = hasSymbols
+
+      const initialStateOpt = initialOptions['state']
+      const prevStateKeys: Array<string> = []
+      const prevStateValues: Array<unknown> = []
+      if (isStateRecord(initialStateOpt)) {
+        this._prevHadState = true
+        for (const key in initialStateOpt) {
+          if (
+            !hasOwn.call(initialStateOpt, key) ||
+            isShadowedByAtom(this._initialAtoms, key)
+          ) {
+            continue
+          }
+          prevStateKeys.push(key)
+          prevStateValues.push(initialStateOpt[key])
+        }
+      } else {
+        this._prevHadState = false
+      }
+      this._prevStateKeys = prevStateKeys
+      this._prevStateValues = prevStateValues
+
+      const hasControlledState = prevStateKeys.length > 0
+      this._hadControlledState = hasControlledState
+      this._pendingPublish = hasControlledState
+      this._lastMergedCoreOptions = this._table.options
+      setLitReactivityControlledMode(reactivity, hasControlledState)
+
       this._rootSource = createRenderPhaseSource<TableState<TFeatures>>(
         this._table.store,
-        shallow,
+        shallowEqual,
       )
 
       // Set up subscriptions immediately when table is created
       this._setupSubscriptions()
-    }
+    } else {
+      const hasSymbols = hasOwnEnumerableSymbols(tableOptions)
+      const hasCustomMerge =
+        rawOptions['mergeOptions'] !== undefined ||
+        this._table.options.mergeOptions !== undefined
 
-    // Stage current options for same-render table reads. Publication happens
-    // in hostUpdated() after Lit commits this render.
-    table_setOptions(
-      this._table,
-      (prev) => ({
-        ...prev,
-        ...tableOptions,
-      }),
-      { syncExternalState: false },
-    )
+      if (hasSymbols || this._prevOptionsHadSymbols || hasCustomMerge) {
+        // Materialize all own enumerable string + symbol options and state
+        // slices in a single pass so getters are evaluated at most once.
+        const materialized: Record<PropertyKey, unknown> = {}
+        const nextOptKeys: Array<string> = []
+        const nextOptValues: Array<unknown> = []
+        for (const key in rawOptions) {
+          if (!hasOwn.call(rawOptions, key)) {
+            continue
+          }
+          const value = rawOptions[key]
+          materialized[key] = value
+          if (!isStaticTableOptionKey(key)) {
+            nextOptKeys.push(key)
+            nextOptValues.push(value)
+            if (isImperativeChangeCallbackKey(key)) {
+              if (typeof value !== 'function') {
+                this._latestCallbacks[key] = undefined
+              } else if (this._trampolines[key] !== undefined) {
+                this._latestCallbacks[key] = value as (
+                  ...args: Array<unknown>
+                ) => unknown
+              }
+            }
+          }
+        }
+        if (hasSymbols) {
+          const syms = Object.getOwnPropertySymbols(rawOptions)
+          for (let i = 0; i < syms.length; i++) {
+            const sym = syms[i]!
+            if (!propIsEnumerable.call(rawOptions, sym)) {
+              continue
+            }
+            materialized[sym] = rawOptions[sym]
+          }
+        }
+
+        const hasStateProp = hasOwn.call(materialized, 'state')
+        const rawState = hasStateProp ? materialized['state'] : undefined
+        const stateObj = isStateRecord(rawState) ? rawState : undefined
+        const nextStateKeys: Array<string> = []
+        const nextStateValues: Array<unknown> = []
+        if (stateObj) {
+          for (const key in stateObj) {
+            if (
+              !hasOwn.call(stateObj, key) ||
+              isShadowedByAtom(this._initialAtoms, key)
+            ) {
+              continue
+            }
+            nextStateKeys.push(key)
+            nextStateValues.push(stateObj[key])
+          }
+        }
+
+        const hasControlledNow = nextStateKeys.length > 0
+        const needsControlledPublish =
+          hasControlledNow ||
+          this._hadControlledState ||
+          this._prevHadState ||
+          hasStateProp
+        setLitReactivityControlledMode(
+          this._reactivity!,
+          needsControlledPublish,
+        )
+
+        const coreTable = this._table
+        const prevOptKeys = this._prevOptKeys
+        const prevHadState = this._prevHadState
+        table_setOptions(
+          coreTable,
+          (prev) => {
+            const prevRecord = prev as Record<string, unknown>
+            const merged = {
+              ...prev,
+              ...materialized,
+            } as Record<string, unknown>
+            if (prevHadState && !hasStateProp) {
+              merged['state'] = undefined
+            }
+            this._restoreOmittedTrampolines(
+              coreTable,
+              prevOptKeys,
+              materialized,
+              prevRecord,
+              merged,
+            )
+            return merged as TableOptions<TFeatures, TData>
+          },
+          { syncExternalState: false },
+        )
+
+        this._lastMergedCoreOptions = coreTable.options
+        this._prevOptKeys = nextOptKeys
+        this._prevOptValues = nextOptValues
+        this._prevStateKeys = nextStateKeys
+        this._prevStateValues = nextStateValues
+        this._prevHadState = Boolean(stateObj)
+        this._prevOptionsHadSymbols = hasSymbols
+        this._hadControlledState = hasControlledNow
+        if (needsControlledPublish) {
+          this._pendingPublish = true
+        }
+      } else {
+        const coreOptionsChangedExternally =
+          this._table.options !== this._lastMergedCoreOptions
+        const prevOptKeys = this._prevOptKeys
+        const prevOptValues = this._prevOptValues
+        const liveOptions = this._table.options as Record<string, unknown>
+        let optIdx = 0
+        let optionsChanged = coreOptionsChangedExternally
+        let nextOptKeys: Array<string> | undefined = optionsChanged
+          ? []
+          : undefined
+        let nextOptValues: Array<unknown> | undefined = optionsChanged
+          ? []
+          : undefined
+
+        for (const key in rawOptions) {
+          if (!hasOwn.call(rawOptions, key) || isStaticTableOptionKey(key)) {
+            continue
+          }
+          const value = rawOptions[key]
+          if (!optionsChanged) {
+            if (optIdx < prevOptKeys.length && prevOptKeys[optIdx] === key) {
+              const prevValue = prevOptValues[optIdx]
+              if (!Object.is(prevValue, value)) {
+                if (
+                  isImperativeChangeCallbackKey(key) &&
+                  typeof prevValue === 'function' &&
+                  typeof value === 'function' &&
+                  this._trampolines[key] !== undefined &&
+                  liveOptions[key] === this._trampolines[key]
+                ) {
+                  prevOptValues[optIdx] = value
+                  this._latestCallbacks[key] = value as (
+                    ...args: Array<unknown>
+                  ) => unknown
+                } else {
+                  optionsChanged = true
+                  nextOptKeys = prevOptKeys.slice(0, optIdx)
+                  nextOptValues = prevOptValues.slice(0, optIdx)
+                }
+              }
+            } else {
+              optionsChanged = true
+              nextOptKeys = prevOptKeys.slice(0, optIdx)
+              nextOptValues = prevOptValues.slice(0, optIdx)
+            }
+          }
+          if (optionsChanged && nextOptKeys && nextOptValues) {
+            nextOptKeys.push(key)
+            nextOptValues.push(value)
+          }
+          optIdx++
+        }
+
+        if (!optionsChanged && optIdx !== prevOptKeys.length) {
+          optionsChanged = true
+          nextOptKeys = prevOptKeys.slice(0, optIdx)
+          nextOptValues = prevOptValues.slice(0, optIdx)
+        }
+
+        const hasStateProp = hasOwn.call(rawOptions, 'state')
+        const rawState = hasStateProp ? rawOptions['state'] : undefined
+        const stateObj = isStateRecord(rawState) ? rawState : undefined
+        const prevStateKeys = this._prevStateKeys
+        const prevStateValues = this._prevStateValues
+        let stateIdx = 0
+        let stateChanged =
+          coreOptionsChangedExternally && (hasStateProp || this._prevHadState)
+        let nextStateKeys: Array<string> | undefined = stateChanged
+          ? []
+          : undefined
+        let nextStateValues: Array<unknown> | undefined = stateChanged
+          ? []
+          : undefined
+
+        if (stateObj) {
+          for (const key in stateObj) {
+            if (
+              !hasOwn.call(stateObj, key) ||
+              isShadowedByAtom(this._initialAtoms, key)
+            ) {
+              continue
+            }
+            const value = stateObj[key]
+            if (
+              !stateChanged &&
+              (stateIdx >= prevStateKeys.length ||
+                prevStateKeys[stateIdx] !== key ||
+                !Object.is(prevStateValues[stateIdx], value))
+            ) {
+              stateChanged = true
+              nextStateKeys = prevStateKeys.slice(0, stateIdx)
+              nextStateValues = prevStateValues.slice(0, stateIdx)
+            }
+            if (stateChanged && nextStateKeys && nextStateValues) {
+              nextStateKeys.push(key)
+              nextStateValues.push(value)
+            }
+            stateIdx++
+          }
+          if (!stateChanged && stateIdx !== prevStateKeys.length) {
+            stateChanged = true
+            nextStateKeys = prevStateKeys.slice(0, stateIdx)
+            nextStateValues = prevStateValues.slice(0, stateIdx)
+          }
+          if (!stateChanged && !this._prevHadState) {
+            stateChanged = true
+            nextStateKeys = []
+            nextStateValues = []
+          }
+        } else if (
+          this._prevHadState ||
+          (hasStateProp && this._table.options.state !== rawState)
+        ) {
+          stateChanged = true
+          nextStateKeys = []
+          nextStateValues = []
+        }
+
+        if (optionsChanged || stateChanged) {
+          const finalOptKeys = optionsChanged ? nextOptKeys! : prevOptKeys
+          const finalOptValues = optionsChanged ? nextOptValues! : prevOptValues
+          const finalStateKeys = stateChanged ? nextStateKeys! : prevStateKeys
+          const finalStateValues = stateChanged
+            ? nextStateValues!
+            : prevStateValues
+          const hasControlledNow = finalStateKeys.length > 0
+          const needsControlledPublish =
+            stateChanged ||
+            (coreOptionsChangedExternally &&
+              (hasControlledNow || this._hadControlledState))
+
+          if (needsControlledPublish) {
+            setLitReactivityControlledMode(this._reactivity!, true)
+            this._pendingPublish = true
+          }
+
+          const patch: Record<string, unknown> = {}
+          for (let i = 0; i < finalOptKeys.length; i++) {
+            const key = finalOptKeys[i]!
+            const value = finalOptValues[i]
+            if (isImperativeChangeCallbackKey(key)) {
+              if (typeof value === 'function') {
+                patch[key] = this._getOrCreateTrampoline(
+                  key,
+                  value as (...args: Array<unknown>) => unknown,
+                )
+              } else {
+                this._latestCallbacks[key] = undefined
+                patch[key] = value
+              }
+            } else {
+              patch[key] = value
+            }
+          }
+          if (hasStateProp || this._prevHadState || stateChanged) {
+            patch['state'] = rawState
+          }
+
+          const coreTable = this._table
+          table_setOptions(
+            coreTable,
+            (prev) => {
+              const prevRecord = prev as Record<string, unknown>
+              const merged = {
+                ...prev,
+                ...patch,
+              } as Record<string, unknown>
+              if (optionsChanged) {
+                this._restoreOmittedTrampolines(
+                  coreTable,
+                  prevOptKeys,
+                  rawOptions,
+                  prevRecord,
+                  merged,
+                )
+              }
+              return merged as TableOptions<TFeatures, TData>
+            },
+            { syncExternalState: false },
+          )
+
+          this._lastMergedCoreOptions = coreTable.options
+          this._prevOptKeys = finalOptKeys
+          this._prevOptValues = finalOptValues
+          this._prevStateKeys = finalStateKeys
+          this._prevStateValues = finalStateValues
+          this._prevHadState = Boolean(stateObj)
+          this._hadControlledState = hasControlledNow
+        }
+      }
+    }
 
     this._capturedState = this._table.options.state
     const renderSnapshot = this._rootSource!.get()
@@ -403,17 +922,44 @@ export class TableController<
     // entirely, pushing granular reactivity into `table.subscribe` islands.
     this._hasSelector = selector !== undefined
     this._latestSelector = selector as
-      ((state: TableState<TFeatures>) => unknown) | undefined
-    this._lastSelected = selector ? selector(renderSnapshot) : renderSnapshot
+      | ((state: TableState<TFeatures>) => unknown)
+      | undefined
+    const selected = (
+      selector ? selector(renderSnapshot) : renderSnapshot
+    ) as TSelected
 
-    return {
-      ...this._table,
-      subscribe,
-      FlexRender: this._boundFlexRender!,
-      get state() {
-        return (selector?.(renderSnapshot) ?? renderSnapshot) as TSelected
-      },
-    } as unknown as LitTable<TFeatures, TData, TSelected>
+    const sameSelection =
+      this._hasReturnedTable &&
+      (Object.is(this._lastReturnedSelected, selected) ||
+        (selector !== undefined &&
+          shallowEqual(this._lastReturnedSelected, selected)))
+
+    this._lastSelected = selected
+    this._renderedInPass = true
+
+    if (
+      !this._hasReturnedTable ||
+      this._returnedTableOptions !== this._table.options ||
+      !Object.is(this._lastReturnedSnapshot, renderSnapshot) ||
+      !sameSelection
+    ) {
+      this._returnedTable = cloneReturnedTable(
+        this._table,
+        subscribe,
+        this._boundFlexRender!,
+        selected,
+      )
+      this._returnedTableOptions = this._table.options
+      this._lastReturnedSnapshot = renderSnapshot
+      this._lastReturnedSelected = selected
+      this._hasReturnedTable = true
+    }
+
+    return this._returnedTable as unknown as LitTable<
+      TFeatures,
+      TData,
+      TSelected
+    >
   }
 
   private _setupSubscriptions() {
@@ -424,7 +970,7 @@ export class TableController<
         // behavior of updating on every state change.
         if (this._hasSelector) {
           const nextSelected = this._latestSelector!(state)
-          if (shallow(this._lastSelected as any, nextSelected as any)) {
+          if (shallowEqual(this._lastSelected, nextSelected)) {
             return
           }
           this._lastSelected = nextSelected
@@ -442,15 +988,22 @@ export class TableController<
   }
 
   hostUpdated() {
-    if (!this._table) {
+    if (!this._table || !this._renderedInPass) {
       return
     }
-    this._rootSource!.markCommitted(this._capturedSnapshot!)
-    table_publishExternalState(
-      this._table,
-      this._capturedState ?? null,
-      shallow,
-    )
+    this._renderedInPass = false
+    if (this._capturedSnapshot !== undefined) {
+      this._rootSource!.markCommitted(this._capturedSnapshot)
+    }
+    if (this._pendingPublish) {
+      this._pendingPublish = false
+      table_publishExternalState(
+        this._table,
+        this._capturedState ?? null,
+        shallowEqual,
+      )
+      setLitReactivityControlledMode(this._reactivity!, false)
+    }
   }
 
   hostDisconnected() {

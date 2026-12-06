@@ -252,6 +252,121 @@ describe('table.subscribe', () => {
       expect(outputText('Directive lifecycle selection')).toBe('{"3":true}')
     })
   })
+
+  test('keeps subscription alive across inline selector host rerenders, evaluates selector once, and shallow-compares object slices', async () => {
+    const sourceAtom = createAtom({ count: 0, unrelated: 0 })
+    const subscribeSpy = vi.spyOn(sourceAtom, 'subscribe')
+    let selectorCalls = 0
+    let templateCalls = 0
+
+    class InlineSelectorHost extends LitElement {
+      private tick = 0
+
+      createRenderRoot() {
+        return this
+      }
+
+      bumpTick() {
+        this.tick++
+        this.requestUpdate()
+      }
+
+      protected render() {
+        const currentTick = this.tick
+        return html`
+          ${subscribe(
+            sourceAtom,
+            (s) => {
+              selectorCalls++
+              return { count: s.count }
+            },
+            (slice) => {
+              templateCalls++
+              return html`
+                <output aria-label="Inline selector output">
+                  ${currentTick}:${slice.count}
+                </output>
+              `
+            },
+          )}
+        `
+      }
+    }
+
+    const element = mount<InlineSelectorHost>(InlineSelectorHost)
+    await element.updateComplete
+
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+    expect(selectorCalls).toBe(1)
+    expect(templateCalls).toBe(1)
+    expect(outputText('Inline selector output')).toBe('0:0')
+
+    // Host rerenders with fresh inline selector arrows must NOT tear down / re-subscribe
+    element.bumpTick()
+    await element.updateComplete
+    element.bumpTick()
+    await element.updateComplete
+
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+    expect(selectorCalls).toBe(3)
+    expect(templateCalls).toBe(3)
+    expect(outputText('Inline selector output')).toBe('2:0')
+
+    // Unrelated atom mutation returns a new `{ count: 0 }` object that is shallow-equal:
+    // selector runs once, template must NOT re-render!
+    sourceAtom.set({ count: 0, unrelated: 1 })
+    await element.updateComplete
+
+    expect(selectorCalls).toBe(4)
+    expect(templateCalls).toBe(3)
+
+    // Genuine slice change updates the island using the latest tick closure (`2`)
+    sourceAtom.set({ count: 7, unrelated: 1 })
+    await waitFor(() => {
+      expect(outputText('Inline selector output')).toBe('2:7')
+    })
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+    expect(templateCalls).toBe(4)
+
+    // Disconnect and reconnect with UNCHANGED state must NOT re-render template
+    element.remove()
+    document.body.append(element)
+    await element.updateComplete
+    expect(subscribeSpy).toHaveBeenCalledTimes(2)
+    expect(templateCalls).toBe(4)
+
+    // Distinct RegExp selector values must NOT be treated as shallow-equal
+    const regexAtom = createAtom(/alpha/)
+    let regexRenders = 0
+    class RegexSubscribeHost extends LitElement {
+      createRenderRoot() {
+        return this
+      }
+
+      protected render() {
+        return html`
+          ${subscribe(
+            regexAtom,
+            (rx) => rx,
+            (rx) => {
+              regexRenders++
+              return html`<output aria-label="Regex output">${rx.source}</output>`
+            },
+          )}
+        `
+      }
+    }
+    const rxEl = mount<RegexSubscribeHost>(RegexSubscribeHost)
+    await rxEl.updateComplete
+    expect(outputText('Regex output')).toBe('alpha')
+    expect(regexRenders).toBe(1)
+
+    regexAtom.set(/beta/)
+    await waitFor(() => {
+      expect(outputText('Regex output')).toBe('beta')
+    })
+    expect(regexRenders).toBe(2)
+  })
 })
 
 describe('createTableHook runtime', () => {
