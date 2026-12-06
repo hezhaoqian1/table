@@ -4,7 +4,7 @@ import {
   isFunction,
   setStateSlice,
 } from '../../utils'
-import { isStockFlatRowModel } from '../../core/internalCache'
+import { getFirstColumnValue } from '../../core/internalCache'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -53,21 +53,9 @@ export function column_getAutoFilterFn<
   const filterFns: Record<string, FilterFn<TFeatures, TData>> | undefined =
     column.table._rowModelFns.filterFns
 
-  const coreRowModel = column.table.getCoreRowModel()
-  const rows = isStockFlatRowModel(coreRowModel)
-    ? coreRowModel.rows
-    : coreRowModel.flatRows
-  let value: unknown
-
   // Nullable columns should be inferred from their first available value,
   // rather than changing filter behavior based on which row happens to lead.
-  for (const row of rows) {
-    const rowValue = row.getValue(column.id)
-    if (rowValue != null) {
-      value = rowValue
-      break
-    }
-  }
+  const value = getFirstColumnValue(column.table, column)
 
   const t = typeof value
   const filterFnName =

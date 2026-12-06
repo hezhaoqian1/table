@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  columnFacetingFeature,
   columnFilteringFeature,
   constructTable,
+  createFacetedRowModel,
   createFilteredRowModel,
   filterFns,
   globalFilteringFeature,
@@ -873,6 +875,309 @@ describe('createFilteredRowModel', () => {
         'child-1.1',
         'grandchild-1.1.2',
         'child-1.2',
+      ])
+    })
+  })
+
+  describe('prefix/backspace stack, column dictionary, and auto-filter caching', () => {
+    const facetedFeatures = testFeatures({
+      columnFacetingFeature,
+      columnFilteringFeature,
+      globalFilteringFeature,
+      facetedRowModel: createFacetedRowModel(),
+      filteredRowModel: createFilteredRowModel(),
+      filterFns,
+    })
+
+    it('preserves exact rows, non-aliased output, and lazy columnFilters across global typing, backspace, diverge, and >8 stack eviction', () => {
+      const data: Array<TaggedRow> = [
+        { name: 'alpha', tag: 'active' },
+        { name: 'alpo', tag: 'archived' },
+        { name: 'alphabetical', tag: 'active' },
+        { name: 'beta', tag: 'pending' },
+      ]
+      const table = constructTable<typeof facetedFeatures, TaggedRow>({
+        features: facetedFeatures,
+        columns: taggedColumns as any,
+        data,
+      })
+
+      const sequence = [
+        'a',
+        'al',
+        'alp',
+        'alph',
+        'alpha',
+        'alphab',
+        'alphabe',
+        'alphabet',
+        'alphabeti',
+        'alphabet',
+        'alphabe',
+        'alph',
+        'alp',
+        'alpo',
+        'alp',
+        'al',
+        'a',
+        '',
+      ]
+
+      const firstAlphRows = (() => {
+        table.setGlobalFilter('a')
+        table.getFilteredRowModel()
+        table.setGlobalFilter('alph')
+        return table.getFilteredRowModel().rows
+      })()
+      table.setGlobalFilter('')
+      table.getFilteredRowModel()
+
+      for (const q of sequence) {
+        table.setGlobalFilter(q)
+        const model = table.getFilteredRowModel()
+        const expected = q
+          ? data.filter(
+              (r) =>
+                r.name.toLowerCase().includes(q) ||
+                r.tag.toLowerCase().includes(q),
+            )
+          : data
+        expect(model.rows.map((r) => r.original)).toEqual(expected)
+        expect(model.flatRows.map((r) => r.original)).toEqual(expected)
+        expect(Object.keys(model.rowsById).length).toBe(expected.length)
+
+        // Exact hit must never alias a previously returned rows array
+        if (q === 'alph') {
+          expect(model.rows).not.toBe(firstAlphRows)
+        }
+
+        const preRows = table.getPreFilteredRowModel().rows
+        for (const r of preRows) {
+          const shouldMatch = expected.includes(r.original)
+          if (q) {
+            expect(r.columnFilters.__global__).toBe(shouldMatch)
+          } else {
+            expect(r.columnFilters).toEqual({})
+          }
+        }
+      }
+    })
+
+    it('preserves single-column prefix/backspace parity, case sensitivity, and faceted row models', () => {
+      const data: Array<TaggedRow> = [
+        { name: 'Active', tag: 'x' },
+        { name: 'Archived', tag: 'y' },
+        { name: 'active', tag: 'z' },
+        { name: 'Blocked', tag: 'x' },
+      ]
+      const table = constructTable<typeof facetedFeatures, TaggedRow>({
+        features: facetedFeatures,
+        columns: [
+          { accessorKey: 'name', id: 'name', filterFn: 'includesStringSensitive' },
+          { accessorKey: 'tag', id: 'tag' },
+        ],
+        data,
+      })
+
+      for (const q of ['A', 'Ac', 'Act', 'Ac', 'Ar', 'A', '']) {
+        table.setColumnFilters(q ? [{ id: 'name', value: q }] : [])
+        const model = table.getFilteredRowModel()
+        const expected = q ? data.filter((r) => r.name.includes(q)) : data
+        expect(model.rows.map((r) => r.original)).toEqual(expected)
+        // Own column's faceted row model excludes own filter -> always full data
+        expect(table.getColumn('name')!.getFacetedRowModel().rows).toHaveLength(
+          data.length,
+        )
+        // Sibling column's faceted row model reflects the name filter
+        expect(
+          table
+            .getColumn('tag')!
+            .getFacetedRowModel()
+            .rows.map((r) => r.original),
+        ).toEqual(expected)
+      }
+    })
+
+    it('does not narrow across multi-filter states or non-monotonic equalsString filters', () => {
+      const data: Array<TaggedRow> = [
+        { name: 'ab', tag: 'x' },
+        { name: 'abc', tag: 'x' },
+        { name: 'ab', tag: 'y' },
+        { name: 'bcd', tag: 'y' },
+      ]
+      const table = constructTable<typeof facetedFeatures, TaggedRow>({
+        features: facetedFeatures,
+        columns: [
+          { accessorKey: 'name', id: 'name', filterFn: 'equalsString' },
+          { accessorKey: 'tag', id: 'tag' },
+        ],
+        data,
+      })
+
+      // Non-monotonic equalsString: 'ab' matches rows 0 & 2, 'abc' matches row 1 (not a subset!)
+      table.setColumnFilters([{ id: 'name', value: 'ab' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 2,
+      ])
+      table.setColumnFilters([{ id: 'name', value: 'abc' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([1])
+      table.setColumnFilters([{ id: 'name', value: 'ab' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 2,
+      ])
+
+      // Multi-filter: sibling facets must reflect full filterBits
+      table.setColumnFilters([
+        { id: 'name', value: 'ab' },
+        { id: 'tag', value: 'x' },
+      ])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([0])
+      expect(
+        table
+          .getColumn('name')!
+          .getFacetedRowModel()
+          .rows.map((r) => r.index),
+      ).toEqual([0, 1])
+      expect(
+        table
+          .getColumn('tag')!
+          .getFacetedRowModel()
+          .rows.map((r) => r.index),
+      ).toEqual([0, 2])
+    })
+
+    it('matches adaptive column string dictionary (>=256 rows) across Unicode foldings and numeric empty queries', () => {
+      type MixedRow = { status: string | number | null }
+      const baseVals: Array<string | number | null> = [
+        'Active',
+        'İstanbul',
+        'Kelvin',
+        'Archived',
+        42,
+        NaN,
+        Infinity,
+        null,
+      ]
+      const data: Array<MixedRow> = Array.from({ length: 320 }, (_, i) => ({
+        status: baseVals[i % baseVals.length]!,
+      }))
+
+      const table = constructTable<typeof features, MixedRow>({
+        features,
+        columns: [{ accessorKey: 'status', id: 'status', filterFn: 'includesString' }],
+        data,
+      })
+
+      for (const q of ['i', 'k', '42', 'nan', 'inf', 'act', 'ac', 'a']) {
+        table.setColumnFilters([{ id: 'status', value: q }])
+        const got = table.getFilteredRowModel().rows.map((r) => r.index)
+        const expected = data
+          .map((d, i) => ({ d, i }))
+          .filter(
+            ({ d }) => d.status != null && String(d.status).toLowerCase().includes(q),
+          )
+          .map(({ i }) => i)
+        expect(got).toEqual(expected)
+      }
+
+      // Empty query with trusted includesString (controlled state bypasses autoRemove)
+      const emptyTable = constructTable<typeof features, MixedRow>({
+        features,
+        columns: [
+          { accessorKey: 'status', id: 'status', filterFn: 'includesString' },
+        ],
+        data,
+        state: { columnFilters: [{ id: 'status', value: '' }] },
+      })
+      const emptyGot = emptyTable.getFilteredRowModel().rows.map((r) => r.index)
+      const emptyExpected = data
+        .map((d, i) => ({ d, i }))
+        .filter(({ d }) => d.status != null)
+        .map(({ i }) => i)
+      expect(emptyGot).toEqual(emptyExpected)
+    })
+
+    it('invalidates cached auto-filter and global-filter column inference when data or columns change', () => {
+      type FlexRow = { val: unknown }
+      const cols1: Array<ColumnDef<typeof features, FlexRow, any>> = [
+        { accessorKey: 'val', id: 'val' },
+      ]
+      const table = constructTable<typeof features, FlexRow>({
+        features,
+        columns: cols1,
+        data: [{ val: null }, { val: 'hello' }],
+      })
+
+      expect(table.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.includesString,
+      )
+      expect(table.getColumn('val')!.getCanGlobalFilter()).toBe(true)
+
+      // Swap data to numeric column -> must invalidate cached first value
+      table.setOptions((prev) => ({
+        ...prev,
+        data: [{ val: null }, { val: 42 }],
+      }))
+      expect(table.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.inNumberRange,
+      )
+      expect(table.getColumn('val')!.getCanGlobalFilter()).toBe(true)
+
+      // Swap columns with accessorFn returning an array -> must invalidate
+      table.setOptions((prev) => ({
+        ...prev,
+        columns: [{ id: 'val', accessorFn: () => ['tag'] }],
+      }))
+      expect(table.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.arrIncludes,
+      )
+      expect(table.getColumn('val')!.getCanGlobalFilter()).toBe(false)
+    })
+
+    it('keeps own row.columnFilters accurate across typing and backspace when lazy bitset is disabled', () => {
+      const data: Array<TestRow> = [
+        { name: 'alpha' },
+        { name: 'alpo' },
+        { name: 'beta' },
+      ]
+      const table = constructTable<typeof features, TestRow>({
+        features,
+        columns,
+        data,
+      })
+      // Force own columnFilters property on row 0 so canUseLazyBitset is false
+      table.getPreFilteredRowModel().rows[0]!.columnFilters = {}
+
+      for (const q of ['a', 'al', 'alp', 'alph', 'alp', 'al', 'a']) {
+        table.setColumnFilters([{ id: 'name', value: q }])
+        const model = table.getFilteredRowModel()
+        const expected = data.filter((r) => r.name.includes(q))
+        expect(model.rows.map((r) => r.original)).toEqual(expected)
+        for (const r of table.getPreFilteredRowModel().rows) {
+          expect(r.columnFilters.name).toBe(r.original.name.includes(q))
+        }
+      }
+    })
+
+    it('does not collide global narrowing cache with a column literally named __global__', () => {
+      const data: Array<TestRow> = [{ name: 'alpha' }, { name: 'zzz' }]
+      const table = constructTable<typeof features, TestRow>({
+        features,
+        columns: [
+          { accessorKey: 'name', id: '__global__', filterFn: 'includesString' },
+        ],
+        data,
+      })
+
+      table.setGlobalFilter('a')
+      expect(table.getFilteredRowModel().rows.map((r) => r.original.name)).toEqual([
+        'alpha',
+      ])
+
+      table.setGlobalFilter('')
+      table.setColumnFilters([{ id: '__global__', value: 'al' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.original.name)).toEqual([
+        'alpha',
       ])
     })
   })

@@ -695,6 +695,62 @@ export function defineLazyRowColumnFilters<
   defineLazyProp(proto, 'columnFiltersMeta', makeObjectMap)
 }
 
+const firstColumnValueCache = /* @__PURE__ */ new WeakMap<
+  object,
+  readonly [object, number, unknown, unknown]
+>()
+
+export function getFirstColumnValue<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  column: {
+    id: string
+    accessorFn?: unknown
+    columnDef?: unknown
+    table?: { getColumn?: (id: string) => unknown }
+  },
+): unknown {
+  const coreRowModel = table.getCoreRowModel()
+  const columnsVersion = getTableColumnsVersion(table)
+  const cached = firstColumnValueCache.get(column)
+  if (
+    cached &&
+    cached[0] === coreRowModel &&
+    cached[1] === columnsVersion &&
+    cached[2] === column.accessorFn
+  ) {
+    return cached[3]
+  }
+  const rows = isStockFlatRowModel(coreRowModel)
+    ? coreRowModel.rows
+    : coreRowModel.flatRows
+  const plainKey = getPlainAccessorKey(column)
+  const protoGetValue = getRowProtoGetValue(table)
+  let value: unknown
+  for (let i = 0; i < rows.length; i++) {
+    const v = readRowPlainOrCachedValue(
+      rows[i]!,
+      column.id,
+      plainKey,
+      columnsVersion,
+      protoGetValue,
+    )
+    if (v != null) {
+      value = v
+      break
+    }
+  }
+  firstColumnValueCache.set(column, [
+    coreRowModel,
+    columnsVersion,
+    column.accessorFn,
+    value,
+  ])
+  return value
+}
+
 export function bindTableAPIs<
   TFeatures extends TableFeatures,
   TData extends RowData,
