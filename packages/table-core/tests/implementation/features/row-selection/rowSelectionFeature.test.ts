@@ -1405,5 +1405,48 @@ describe('rowSelectionFeature', () => {
         typeof Object.getOwnPropertyDescriptor(filteredModel, 'rowsById')?.get,
       ).toBe('function')
     })
+
+    it('preserves exact order and row models when unchecking 1..17 rows after select-all on stock default-ID tables', () => {
+      const data = generateTestData(40)
+      const table = constructTable<typeof features, Person>({
+        features,
+        data,
+        columns: generateColumnDefs(data),
+        renderFallbackValue: '',
+      })
+
+      table.toggleAllRowsSelected(true)
+      expect(table.getSelectedRowModel().rows).toHaveLength(40)
+
+      // Uncheck in unsorted order spanning boundaries (0, 39, middle) across <=16 and >16 threshold
+      const uncheckOrder = [
+        19, 0, 39, 5, 12, 2, 30, 1, 25, 18, 7, 33, 9, 14, 28, 3, 21,
+      ]
+      const removed = new Set<number>()
+      for (const idx of uncheckOrder) {
+        table.getCoreRowModel().rows[idx]!.toggleSelected(false)
+        removed.add(idx)
+        const expected = Array.from({ length: 40 }, (_, i) => i).filter(
+          (i) => !removed.has(i),
+        )
+        const model = table.getSelectedRowModel()
+        expect(model.rows.map((r) => r.index)).toEqual(expected)
+        expect(model.flatRows.map((r) => r.index)).toEqual(expected)
+        expect(Object.keys(model.rowsById).length).toBe(expected.length)
+      }
+
+      // Re-check two rows back down into <=16 excluded splice fast path
+      table.getCoreRowModel().rows[0]!.toggleSelected(true)
+      table.getCoreRowModel().rows[39]!.toggleSelected(true)
+      removed.delete(0)
+      removed.delete(39)
+      const expectedAfterRecheck = Array.from(
+        { length: 40 },
+        (_, i) => i,
+      ).filter((i) => !removed.has(i))
+      expect(table.getSelectedRowModel().rows.map((r) => r.index)).toEqual(
+        expectedAfterRecheck,
+      )
+    })
   })
 })

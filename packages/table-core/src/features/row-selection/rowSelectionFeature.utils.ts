@@ -1197,13 +1197,14 @@ export function selectRowsFn<
   const meta = selectionMetaMap.get(rowSelection)
   if (meta?.[0] === rowModel && meta[1]) {
     const idSet = meta[2]
-    if (!idSet) return makeFlatModel(rows.slice(), () => rowModel.rowsById)
-    const out: Array<Row<TFeatures, TData>> = []
-    for (let i = 0; i < len; i++) {
-      const r = rows[i]!
-      if (!idSet.has(r.id)) out.push(r)
+    if (!idSet || (isStockFlatRowModel(rowModel, true) && idSet.size <= 16)) {
+      const out = rows.slice()
+      if (idSet) {
+        for (const id of [...idSet].sort((a, b) => +b - +a)) out.splice(+id, 1)
+      }
+      return makeFlatModel(out, idSet ? undefined : () => rowModel.rowsById)
     }
-    return makeFlatModel(out)
+    return makeFlatModel(rows.filter((r) => !idSet.has(r.id)))
   }
 
   const selectedRows: Array<Row<TFeatures, TData>> = []
