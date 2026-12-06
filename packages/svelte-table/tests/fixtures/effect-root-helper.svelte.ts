@@ -1,8 +1,65 @@
 import { flushSync } from 'svelte'
+import { stockFeatures } from '@tanstack/table-core'
+import { createTable } from '../../src/createTable.svelte'
 import type { Atom } from '@tanstack/svelte-store'
+import type { TableOptions } from '@tanstack/table-core'
 
 export function runInEffectRoot(fn: () => void): () => void {
   return $effect.root(fn)
+}
+
+export function runSymbolOptionCheck(): {
+  readOption: () => unknown
+  hasHiddenOption: () => boolean
+  getHiddenGetterCalls: () => number
+  updateTag: (next: string) => void
+  cleanup: () => void
+} {
+  const optSym = Symbol('svelteOptTag')
+  const hiddenSym = Symbol('svelteHiddenTag')
+  let tag = $state('v1')
+  let hiddenGetterCalls = 0
+  let tableRef!: ReturnType<
+    typeof createTable<typeof stockFeatures, { id: string }>
+  >
+
+  const rawOpts = {
+    data: [{ id: '1' }],
+    columns: [{ id: 'id', accessorKey: 'id' }],
+    features: stockFeatures,
+    get [optSym]() {
+      return tag
+    },
+  }
+  Object.defineProperty(rawOpts, hiddenSym, {
+    enumerable: false,
+    configurable: true,
+    get() {
+      hiddenGetterCalls += 1
+      return 'secret'
+    },
+  })
+
+  const cleanup = $effect.root(() => {
+    tableRef = createTable(
+      rawOpts as unknown as TableOptions<typeof stockFeatures, { id: string }>,
+    )
+  })
+
+  flushSync()
+
+  return {
+    readOption: () =>
+      (tableRef.options as unknown as Record<symbol, unknown>)[optSym],
+    hasHiddenOption: () =>
+      Object.prototype.hasOwnProperty.call(tableRef.options, hiddenSym),
+    getHiddenGetterCalls: () => hiddenGetterCalls,
+    updateTag: (next: string) => {
+      tag = next
+      flushSync()
+    },
+    cleanup,
+  }
 }
 
 export function runUntrackedListenerCheck(

@@ -204,6 +204,13 @@ export type FlexRenderProps<
       header?: never
     }
 
+export function isStockCellTemplate(comp: unknown): boolean {
+  return (
+    typeof comp === 'function' &&
+    (comp === lastStockCell || isStockCellFn(comp as UnknownFn))
+  )
+}
+
 function renderCellTemplate<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -243,37 +250,36 @@ function renderCellTemplate<
             accessorFn?: unknown
             columnDef: { accessorKey?: unknown; accessorFn?: unknown }
           }
-          const tableOptions = table.options
-          const curColumns = tableOptions.columns
-          const curDefaultColumn = tableOptions.defaultColumn
-          let plainKey: string | undefined
-          if (
-            tracker.cachedColumns === curColumns &&
-            tracker.cachedDefaultColumn === curDefaultColumn
-          ) {
-            const cached = tracker.plainById[col.id]
-            if (cached !== undefined) {
-              if (cached.col === col) {
-                if (
-                  cached.fn === col.accessorFn &&
-                  cached.rawKey === col.columnDef.accessorKey
-                ) {
-                  plainKey = cached.key
-                } else {
-                  plainKey = computePlainAccessorKey(tracker, table, col)
+          const plainKey = untrack(() => {
+            const tableOptions = table.options
+            const curColumns = tableOptions.columns
+            const curDefaultColumn = tableOptions.defaultColumn
+            if (
+              tracker.cachedColumns === curColumns &&
+              tracker.cachedDefaultColumn === curDefaultColumn
+            ) {
+              const cached = tracker.plainById[col.id]
+              if (cached !== undefined) {
+                if (cached.col === col) {
+                  if (
+                    cached.fn === col.accessorFn &&
+                    cached.rawKey === col.columnDef.accessorKey
+                  ) {
+                    return cached.key
+                  }
+                  return computePlainAccessorKey(tracker, table, col)
                 }
+                return undefined
               }
-            } else {
-              plainKey = computePlainAccessorKey(tracker, table, col)
+              return computePlainAccessorKey(tracker, table, col)
             }
-          } else {
             tracker.cachedColumns = curColumns
             tracker.cachedDefaultColumn = curDefaultColumn
             tracker.plainById = Object.create(
               null,
             ) as TableStockTracker['plainById']
-            plainKey = computePlainAccessorKey(tracker, table, col)
-          }
+            return computePlainAccessorKey(tracker, table, col)
+          })
           if (plainKey !== undefined) {
             const vc = hasOwn.call(row, '_valuesCache')
               ? row._valuesCache
@@ -286,7 +292,7 @@ function renderCellTemplate<
                 return raw
               }
               return formatDefaultCellValue(
-                raw ?? tableOptions.renderFallbackValue,
+                raw ?? table.options.renderFallbackValue,
               )
             }
           }
@@ -297,7 +303,7 @@ function renderCellTemplate<
     }
     return createComponent(
       comp as Component<Record<string, unknown>>,
-      cell.getContext() as unknown as Record<string, unknown>,
+      untrack(() => cell.getContext()) as unknown as Record<string, unknown>,
     )
   }
   return comp as JSX.Element
@@ -373,7 +379,7 @@ export function renderHeaderDirect<
     }
     return createComponent(
       comp as Component<Record<string, unknown>>,
-      header.getContext() as unknown as Record<string, unknown>,
+      untrack(() => header.getContext()) as unknown as Record<string, unknown>,
     )
   }
   return comp as JSX.Element
@@ -391,7 +397,7 @@ export function renderFooterDirect<
   if (typeof comp === 'function') {
     return createComponent(
       comp as Component<Record<string, unknown>>,
-      footer.getContext() as unknown as Record<string, unknown>,
+      untrack(() => footer.getContext()) as unknown as Record<string, unknown>,
     )
   }
   return comp as JSX.Element
@@ -475,19 +481,18 @@ export function FlexRender<
         return null
       }
       const cell = entity as Cell<TFeatures, TData, TValue>
-      return untrack(() =>
-        renderCellByMode(cell, prevMode, getTableStockTracker(cell.table)),
-      )
+      return renderCellByMode(cell, prevMode, getTableStockTracker(cell.table))
     }
     if (prevKind === KIND_HEADER) {
       const header = entity as Header<TFeatures, TData, TValue>
-      return untrack(() =>
-        renderHeaderDirect(header, getTableStockTracker(header.column.table)),
+      return renderHeaderDirect(
+        header,
+        getTableStockTracker(header.column.table),
       )
     }
     if (prevKind === KIND_FOOTER) {
       const footer = entity as Header<TFeatures, TData, TValue>
-      return untrack(() => renderFooterDirect(footer))
+      return renderFooterDirect(footer)
     }
     return null
   }) as unknown as JSX.Element

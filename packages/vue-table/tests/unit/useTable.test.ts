@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { computed, effectScope, nextTick, ref, watchEffect } from 'vue'
+import { createAtom } from '@tanstack/store'
 import { createPaginatedRowModel, stockFeatures } from '@tanstack/table-core'
 import { useTable } from '../../src/useTable'
 import type {
   ColumnDef,
   PaginationState,
   RowSelectionState,
+  TableFeature,
+  TableOptions,
 } from '@tanstack/table-core'
 import type { EffectScope, Ref } from 'vue'
 
@@ -349,6 +352,85 @@ describe('useTable', () => {
       expect(
         JSON.parse(stateJsonCaptor.mock.calls.at(-1)![0]).rowSelection,
       ).toEqual({ 1: true })
+    })
+
+    test('syncs enumerable Symbol-keyed options, skips non-enumerable symbols, and does not treat Object.prototype keys as shadowed by initialAtoms', async () => {
+      const optSym = Symbol('vueOptTag')
+      const hiddenSym = Symbol('vueHiddenTag')
+      const symTag = ref('v1')
+      const hiddenGetterCalls = vi.fn()
+      const controlledToString = ref('initial-slice')
+      const rowSelectionAtom = createAtom<RowSelectionState>({})
+      const toStringSliceFeature: TableFeature = {
+        getInitialState: (state) => ({
+          ...state,
+          toString: 'default-slice',
+        }),
+      }
+
+      const rawOpts = {
+        data: [{ id: '1', title: 'Title' }],
+        features: {
+          ...stockFeatures,
+          toStringSliceFeature,
+        } as typeof stockFeatures,
+        columns,
+        getRowId: (row: Data) => row.id,
+        atoms: { rowSelection: rowSelectionAtom },
+        state: {
+          get toString() {
+            return controlledToString.value
+          },
+        } as unknown as TableOptions<typeof stockFeatures, Data>['state'],
+        [optSym]: symTag,
+      }
+      Object.defineProperty(rawOpts, hiddenSym, {
+        enumerable: false,
+        configurable: true,
+        get() {
+          hiddenGetterCalls()
+          return 'secret'
+        },
+      })
+
+      const table = runInScope(() =>
+        useTable<typeof stockFeatures, Data>(
+          rawOpts as unknown as TableOptions<typeof stockFeatures, Data>,
+        ),
+      )
+
+      expect((table.options as unknown as Record<symbol, unknown>)[optSym]).toBe(
+        'v1',
+      )
+      expect(hiddenGetterCalls).toHaveBeenCalledTimes(0)
+      expect(
+        Object.prototype.hasOwnProperty.call(table.options, hiddenSym),
+      ).toBe(false)
+
+      symTag.value = 'v2'
+      await nextTick()
+
+      expect((table.options as unknown as Record<symbol, unknown>)[optSym]).toBe(
+        'v2',
+      )
+      expect(hiddenGetterCalls).toHaveBeenCalledTimes(0)
+      expect(
+        Object.prototype.hasOwnProperty.call(table.options, hiddenSym),
+      ).toBe(false)
+
+      // Mutating a controlled state slice whose key exists on Object.prototype
+      // (`toString`) must still trigger option sync rather than being treated as
+      // shadowed by `initialAtoms`.
+      const optsBeforeStateUpdate = table.options
+      const setOptionsSpy = vi.spyOn(table, 'setOptions')
+      controlledToString.value = 'updated-slice'
+      await nextTick()
+
+      expect(setOptionsSpy).toHaveBeenCalledTimes(1)
+      expect(table.options).not.toBe(optsBeforeStateUpdate)
+      expect(
+        (table.options.state as unknown as Record<string, unknown>)['toString'],
+      ).toBe('updated-slice')
     })
   })
 })

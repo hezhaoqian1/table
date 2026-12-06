@@ -1409,4 +1409,248 @@ describe('FlexRender stock fast path & edge cases', () => {
     fireEvent.click(screen.getByRole('button', { name: 'To none' }))
     expect(screen.getByRole('status', { name: 'switched' }).textContent).toBe('')
   })
+
+  test('tracks reactive renderFallbackValue and createStore row mutations across FlexRender and createTableHook CellFlexRender, and guards _memo_* prototype collisions', () => {
+    type StoreRow = { id: string; name: string | null }
+    const minimalFeatures = tableFeatures({
+      coreRowModel: createCoreRowModel(),
+    })
+    const MemoBadge = () => <span>memo-badge</span>
+    const nonGroupingHook = createTableHook({
+      features: minimalFeatures,
+      getRowId: (row: StoreRow) => row.id,
+      cellComponents: { _memo_custom: MemoBadge },
+    })
+    const groupingHook = createTableHook({
+      features: stockFeatures,
+      getRowId: (row: StoreRow) => row.id,
+    })
+
+    let memoCellProto!: object
+
+    function Harness() {
+      const [fallback, setFallback] = createSignal('N/A')
+      const [rows, setRows] = createStore<Array<StoreRow>>([
+        { id: '1', name: 'Alice' },
+        { id: '2', name: null },
+      ])
+      const columns: Array<ColumnDef<typeof stockFeatures, StoreRow>> = [
+        { id: 'name', accessorKey: 'name' },
+      ]
+
+      const directTable = createTable({
+        features: stockFeatures,
+        columns,
+        data: rows,
+        getRowId: (row) => row.id,
+        get renderFallbackValue() {
+          return fallback()
+        },
+      })
+      const ngTable = nonGroupingHook.createAppTable({
+        columns: [{ id: 'name', accessorKey: 'name' }],
+        data: rows,
+        get renderFallbackValue() {
+          return fallback()
+        },
+      })
+      const grpTable = groupingHook.createAppTable({
+        columns,
+        data: rows,
+        get renderFallbackValue() {
+          return fallback()
+        },
+      })
+
+      const directCell0 = directTable.getRow('1').getAllCells()[0]!
+      const directCell1 = directTable.getRow('2').getAllCells()[0]!
+      const ngCell0 = ngTable.getRow('1').getAllCells()[0]!
+      const ngCell1 = ngTable.getRow('2').getAllCells()[0]!
+      const grpCell0 = grpTable.getRow('1').getAllCells()[0]!
+      const grpCell1 = grpTable.getRow('2').getAllCells()[0]!
+      memoCellProto = Object.getPrototypeOf(ngCell0) as object
+
+      return (
+        <>
+          <output aria-label="direct-store">
+            <directTable.FlexRender cell={directCell0} />
+          </output>
+          <output aria-label="direct-fallback">
+            <directTable.FlexRender cell={directCell1} />
+          </output>
+          <ngTable.AppTable>
+            <ngTable.AppCell cell={ngCell0}>
+              {(c) => (
+                <>
+                  <output aria-label="ng-store">
+                    <c.FlexRender />
+                  </output>
+                  <output aria-label="ng-memo-comp">
+                    <c._memo_custom />
+                  </output>
+                </>
+              )}
+            </ngTable.AppCell>
+            <ngTable.AppCell cell={ngCell1}>
+              {(c) => (
+                <output aria-label="ng-fallback">
+                  <c.FlexRender />
+                </output>
+              )}
+            </ngTable.AppCell>
+          </ngTable.AppTable>
+          <grpTable.AppTable>
+            <grpTable.AppCell cell={grpCell0}>
+              {(c) => (
+                <output aria-label="grp-store">
+                  <c.FlexRender />
+                </output>
+              )}
+            </grpTable.AppCell>
+            <grpTable.AppCell cell={grpCell1}>
+              {(c) => (
+                <output aria-label="grp-fallback">
+                  <c.FlexRender />
+                </output>
+              )}
+            </grpTable.AppCell>
+          </grpTable.AppTable>
+          <button onClick={() => setRows(0, 'name', 'Bob')}>Mutate row</button>
+          <button onClick={() => setFallback('--')}>Change fallback</button>
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+
+    expect(screen.getByRole('status', { name: 'direct-store' }).textContent).toBe(
+      'Alice',
+    )
+    expect(
+      screen.getByRole('status', { name: 'direct-fallback' }).textContent,
+    ).toBe('N/A')
+    expect(screen.getByRole('status', { name: 'ng-store' }).textContent).toBe(
+      'Alice',
+    )
+    expect(
+      screen.getByRole('status', { name: 'ng-fallback' }).textContent,
+    ).toBe('N/A')
+    expect(screen.getByRole('status', { name: 'grp-store' }).textContent).toBe(
+      'Alice',
+    )
+    expect(
+      screen.getByRole('status', { name: 'grp-fallback' }).textContent,
+    ).toBe('N/A')
+    expect(
+      screen.getByRole('status', { name: 'ng-memo-comp' }).textContent,
+    ).toBe('memo-badge')
+    expect(
+      Object.prototype.hasOwnProperty.call(memoCellProto, '_memo_custom'),
+    ).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mutate row' }))
+    expect(screen.getByRole('status', { name: 'direct-store' }).textContent).toBe(
+      'Bob',
+    )
+    expect(screen.getByRole('status', { name: 'ng-store' }).textContent).toBe(
+      'Bob',
+    )
+    expect(screen.getByRole('status', { name: 'grp-store' }).textContent).toBe(
+      'Bob',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change fallback' }))
+    expect(
+      screen.getByRole('status', { name: 'direct-fallback' }).textContent,
+    ).toBe('--')
+    expect(
+      screen.getByRole('status', { name: 'ng-fallback' }).textContent,
+    ).toBe('--')
+    expect(
+      screen.getByRole('status', { name: 'grp-fallback' }).textContent,
+    ).toBe('--')
+  })
+
+  test('does not remount stateful custom headers or footers on unrelated table.setOptions updates', () => {
+    let headerMounts = 0
+    let headerCleanups = 0
+    let footerMounts = 0
+    let footerCleanups = 0
+
+    function StatefulHeader() {
+      headerMounts++
+      const [count, setCount] = createSignal(0)
+      onCleanup(() => {
+        headerCleanups++
+      })
+      return (
+        <button onClick={() => setCount((c) => c + 1)}>
+          hdr:{count()}
+        </button>
+      )
+    }
+
+    function StatefulFooter() {
+      footerMounts++
+      const [count, setCount] = createSignal(0)
+      onCleanup(() => {
+        footerCleanups++
+      })
+      return (
+        <button onClick={() => setCount((c) => c + 1)}>
+          ftr:{count()}
+        </button>
+      )
+    }
+
+    type RowItem = { id: string; name: string }
+    const customCols: Array<ColumnDef<typeof stockFeatures, RowItem>> = [
+      {
+        id: 'name',
+        accessorKey: 'name',
+        header: StatefulHeader,
+        footer: StatefulFooter,
+      },
+    ]
+
+    let tableRef!: ReturnType<typeof createTable<typeof stockFeatures, RowItem>>
+
+    function Harness() {
+      const table = createTable({
+        data: [{ id: '1', name: 'Ada' }],
+        columns: customCols,
+        features: stockFeatures,
+        getRowId: (row) => row.id,
+      })
+      tableRef = table
+      const header = table.getHeaderGroups()[0]!.headers[0]!
+      const footer = table.getFooterGroups()[0]!.headers[0]!
+      return (
+        <>
+          <FlexRender header={header} />
+          <FlexRender footer={footer} />
+        </>
+      )
+    }
+
+    render(() => <Harness />)
+    expect(headerMounts).toBe(1)
+    expect(footerMounts).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'hdr:0' }))
+    fireEvent.click(screen.getByRole('button', { name: 'ftr:0' }))
+    expect(screen.getByRole('button', { name: 'hdr:1' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'ftr:1' })).toBeDefined()
+
+    // Unrelated options update changes `table.optionsStore`; headers/footers must not remount.
+    tableRef.setOptions((prev) => ({ ...prev, meta: { tick: 1 } }))
+    tableRef.setOptions((prev) => ({ ...prev, meta: { tick: 2 } }))
+
+    expect(headerMounts).toBe(1)
+    expect(headerCleanups).toBe(0)
+    expect(footerMounts).toBe(1)
+    expect(footerCleanups).toBe(0)
+    expect(screen.getByRole('button', { name: 'hdr:1' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'ftr:1' })).toBeDefined()
+  })
 })

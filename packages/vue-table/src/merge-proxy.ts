@@ -2,8 +2,8 @@ function trueFn() {
   return true
 }
 
-const $PROXY = Symbol('merge-proxy')
-const $SOURCES = Symbol('merge-proxy-sources')
+const $PROXY = /* @__PURE__ */ Symbol('merge-proxy')
+const $SOURCES = /* @__PURE__ */ Symbol('merge-proxy-sources')
 
 // https://github.com/solidjs/solid/blob/c20ca4fd8c36bc0522fedb2c7f38a110b7ee2663/packages/solid/src/render/component.ts#L51-L118
 const propTraps: ProxyHandler<{

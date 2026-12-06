@@ -234,6 +234,12 @@ function areOptionsShallowEqual(
   next: Record<string, unknown>,
   ignoreSetupKeys: boolean,
 ): boolean {
+  if (
+    Object.getOwnPropertySymbols(prev).length > 0 ||
+    Object.getOwnPropertySymbols(next).length > 0
+  ) {
+    return false
+  }
   let prevCount = 0
   for (const key in prev) {
     if (!hasOwn.call(prev, key)) continue

@@ -725,5 +725,84 @@ describe('createTableHook runtime', () => {
     render(<InitCollisionHarness />)
     expect(outputText('Init badge 0')).toBe('INIT_COMP:Alice')
     expect(outputText('Init badge 1')).toBe('INIT_COMP:Alan')
+
+    cleanup()
+
+    const tableKeyContexts = createTableHookContexts<typeof features, Person>()
+    function TableKeyBadge() {
+      return <span>TABLE_KEY_COMP</span>
+    }
+    const tableKeyHook = createTableHook({
+      features,
+      tableContext: tableKeyContexts.tableContext as never,
+      cellContext: tableKeyContexts.cellContext as never,
+      headerContext: tableKeyContexts.headerContext as never,
+      cellComponents: { table: TableKeyBadge },
+    })
+
+    let tableKeyProto!: object
+    function TableKeyCollisionHarness() {
+      const table = tableKeyHook.useAppTable({
+        data: dataA,
+        columns: plainCols as never,
+      })
+      const cell0 = table.getRowModel().rows[0]!.getAllCells()[0]!
+      tableKeyProto = Object.getPrototypeOf(cell0) as object
+      return (
+        <table.AppCell cell={cell0}>
+          {(c) => {
+            const TableBadge = c.table as unknown as typeof TableKeyBadge
+            return (
+              <output aria-label="Table key comp">
+                <TableBadge />
+              </output>
+            )
+          }}
+        </table.AppCell>
+      )
+    }
+
+    render(<TableKeyCollisionHarness />)
+    expect(outputText('Table key comp')).toBe('TABLE_KEY_COMP')
+    expect(Object.hasOwn(tableKeyProto, 'FlexRender')).toBe(false)
+    expect((tableKeyProto as { table?: unknown }).table).not.toBe(TableKeyBadge)
+
+    cleanup()
+
+    const memoKeyContexts = createTableHookContexts<typeof features, Person>()
+    function MemoKeyBadge() {
+      return <span>MEMO_KEY_COMP</span>
+    }
+    const memoKeyHook = createTableHook({
+      features,
+      tableContext: memoKeyContexts.tableContext as never,
+      cellContext: memoKeyContexts.cellContext as never,
+      headerContext: memoKeyContexts.headerContext as never,
+      cellComponents: { _memo_custom: MemoKeyBadge },
+    })
+
+    let memoKeyProto!: object
+    function MemoKeyCollisionHarness() {
+      const table = memoKeyHook.useAppTable({
+        data: dataA,
+        columns: plainCols as never,
+      })
+      const cell0 = table.getRowModel().rows[0]!.getAllCells()[0]!
+      memoKeyProto = Object.getPrototypeOf(cell0) as object
+      return (
+        <table.AppCell cell={cell0}>
+          {(c) => (
+            <output aria-label="Memo key comp">
+              <c._memo_custom />
+            </output>
+          )}
+        </table.AppCell>
+      )
+    }
+
+    render(<MemoKeyCollisionHarness />)
+    expect(outputText('Memo key comp')).toBe('MEMO_KEY_COMP')
+    expect(Object.hasOwn(memoKeyProto, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(memoKeyProto, '_memo_custom')).toBe(false)
   })
 })

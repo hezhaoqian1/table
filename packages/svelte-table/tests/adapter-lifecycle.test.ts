@@ -13,6 +13,7 @@ import RuneStateHarness from './fixtures/RuneStateHarness.svelte'
 import UncontrolledSizingAndTicksHarness from './fixtures/UncontrolledSizingAndTicksHarness.svelte'
 import {
   runInEffectRoot,
+  runSymbolOptionCheck,
   runUntrackedListenerCheck,
 } from './fixtures/effect-root-helper.svelte'
 import type {
@@ -378,6 +379,21 @@ describe('Svelte adapter lifecycle and reactive options', () => {
       expect(check.effectRuns).toBe(1)
     } finally {
       check.cleanup()
+    }
+  })
+
+  test('syncs reactive enumerable Symbol-keyed table options and skips non-enumerable symbols', () => {
+    const symCheck = runSymbolOptionCheck()
+    try {
+      expect(symCheck.readOption()).toBe('v1')
+      expect(symCheck.getHiddenGetterCalls()).toBe(0)
+      expect(symCheck.hasHiddenOption()).toBe(false)
+      symCheck.updateTag('v2')
+      expect(symCheck.readOption()).toBe('v2')
+      expect(symCheck.getHiddenGetterCalls()).toBe(0)
+      expect(symCheck.hasHiddenOption()).toBe(false)
+    } finally {
+      symCheck.cleanup()
     }
   })
 })

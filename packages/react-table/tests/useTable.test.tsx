@@ -1400,4 +1400,41 @@ describe('useTable state subscriptions', () => {
       'kept',
     )
   })
+
+  it('syncs Symbol-keyed table option updates instead of returning a stale cached table', () => {
+    const optSym = Symbol('optTag')
+    let latestOptVal: unknown
+
+    function SymbolOptionHarness() {
+      const [tag, setTag] = React.useState('v1')
+      const table = useTable(
+        {
+          features,
+          columns,
+          data,
+          [optSym]: tag,
+        } as never,
+        () => null,
+      )
+      latestOptVal = (table.options as unknown as Record<symbol, unknown>)[
+        optSym
+      ]
+
+      return (
+        <>
+          <output aria-label="Symbol opt">{String(latestOptVal)}</output>
+          <button onClick={() => setTag('v2')}>Update symbol opt</button>
+        </>
+      )
+    }
+
+    render(<SymbolOptionHarness />)
+    expect(text('Symbol opt')).toBe('v1')
+
+    act(() => {
+      click('Update symbol opt')
+    })
+    expect(text('Symbol opt')).toBe('v2')
+    expect(latestOptVal).toBe('v2')
+  })
 })

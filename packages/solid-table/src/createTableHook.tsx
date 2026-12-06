@@ -1,15 +1,10 @@
 import { createColumnHelper as coreCreateColumnHelper } from '@tanstack/table-core'
-import {
-  createContext,
-  createMemo,
-  mergeProps,
-  untrack,
-  useContext,
-} from 'solid-js'
+import { createContext, createMemo, mergeProps, useContext } from 'solid-js'
 import { createTable } from './createTable'
 import {
   FlexRender,
   getCellGroupingMode,
+  isStockCellTemplate,
   renderCellByMode,
   renderFooterDirect,
   renderHeaderDirect,
@@ -91,7 +86,11 @@ function createBoundFlexRenderExtras<
       groupingCell.getIsAggregated === undefined &&
       groupingCell.getIsPlaceholder === undefined
     ) {
-      return untrack(() => renderCellByMode(cell, 0, tracker))
+      if (isStockCellTemplate(cell.column.columnDef.cell)) {
+        return (() =>
+          renderCellByMode(cell, 0, tracker)) as unknown as JSXElement
+      }
+      return renderCellByMode(cell, 0, tracker)
     }
 
     let version = 0
@@ -106,23 +105,21 @@ function createBoundFlexRenderExtras<
     })
     return createMemo(() => {
       modeKey()
-      return untrack(() => renderCellByMode(cell, prevMode, tracker))
+      return renderCellByMode(cell, prevMode, tracker)
     }) as unknown as JSXElement
   }
 
   function HeaderFlexRender(): JSXElement {
     const header = useHeaderContext()
-    return untrack(() =>
-      renderHeaderDirect(
-        header,
-        resolveBoundTracker(trackerCache, header.column.table),
-      ),
+    return renderHeaderDirect(
+      header,
+      resolveBoundTracker(trackerCache, header.column.table),
     )
   }
 
   function FooterFlexRender(): JSXElement {
     const header = useHeaderContext()
-    return untrack(() => renderFooterDirect(header))
+    return renderFooterDirect(header)
   }
 
   const cellExtras = {
@@ -176,7 +173,8 @@ function createBoundFlexRenderExtras<
                   key === 'id' ||
                   key === 'row' ||
                   key === 'table' ||
-                  key === '_context'
+                  key === '_context' ||
+                  key.startsWith('_memo_')
                 ) {
                   safe = false
                   break

@@ -457,7 +457,8 @@ function createBoundFlexRenderExtras<
                   key === 'id' ||
                   key === 'row' ||
                   key === 'table' ||
-                  key === '_context'
+                  key === '_context' ||
+                  key.startsWith('_memo_')
                 ) {
                   safe = false
                   break

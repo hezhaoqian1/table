@@ -1092,5 +1092,41 @@ describe('createTableHook prototype sharing, functional AppFlexRender, and isola
       ).toBe(false)
       expect(Object.prototype.hasOwnProperty.call(c, 'FlexRender')).toBe(true)
     }
+
+    // `_memo_*` cellComponents key must also block prototype sharing so lazy
+    // `assignPrototypeAPIs` own properties never shadow the component.
+    const memoCollideHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: { _memo_custom: ExtraComp },
+    })
+    let memoCellProto!: object
+    const MemoRoot = defineComponent({
+      setup() {
+        const tMemo = memoCollideHook.useAppTable({
+          data: [{ id: '1', title: 'Alpha' }],
+          columns: [{ id: 'title', accessorKey: 'title' }],
+        })
+        const cMemo = tMemo.getRowModel().rows[0]!.getAllCells()[0]!
+        memoCellProto = Object.getPrototypeOf(cMemo) as object
+        return () =>
+          h(
+            'output',
+            { 'aria-label': 'memo-collide-cell' },
+            h(
+              tMemo.AppCell,
+              { cell: cMemo },
+              {
+                default: ({ cell }: { cell: { _memo_custom: typeof ExtraComp } }) =>
+                  h(cell._memo_custom),
+              },
+            ),
+          )
+      },
+    })
+    render(MemoRoot)
+    expect(outputText('memo-collide-cell')).toBe('extra')
+    expect(
+      Object.prototype.hasOwnProperty.call(memoCellProto, '_memo_custom'),
+    ).toBe(false)
   })
 })

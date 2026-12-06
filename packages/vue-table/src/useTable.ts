@@ -173,6 +173,8 @@ export type TableOptionsWithReactiveData<
     : MaybeRef<TableOptions<TFeatures, TData>[K]>
 }
 
+const propIsEnumerable = Object.prototype.propertyIsEnumerable
+
 function hasOwn(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key)
 }
@@ -184,6 +186,13 @@ function isStaticTableOptionKey(key: string): boolean {
     key === 'initialState' ||
     key === 'state'
   )
+}
+
+function isShadowedByAtom(
+  atoms: Record<string, unknown> | undefined,
+  key: string,
+): boolean {
+  return Boolean(atoms && hasOwn(atoms, key) && atoms[key] !== undefined)
 }
 
 export type VueTable<
@@ -240,9 +249,9 @@ export function useTable<
     ...unref(tableOptions.features),
   }
 
-  let prevOptKeys: Array<string> = []
+  let prevOptKeys: Array<PropertyKey> = []
   let prevOptValues: Array<unknown> = []
-  const initialOptions: Record<string, unknown> = {
+  const initialOptions: Record<PropertyKey, unknown> = {
     // Remove state and onStateChange - store handles it internally
     mergeOptions: (
       defaultOptions: TableOptions<TFeatures, TData>,
@@ -264,6 +273,19 @@ export function useTable<
       prevOptKeys.push(key)
       prevOptValues.push(value)
     }
+  }
+  const initialSymbols = Object.getOwnPropertySymbols(rawOptions)
+  for (let i = 0; i < initialSymbols.length; i++) {
+    const sym = initialSymbols[i]!
+    if (!propIsEnumerable.call(rawOptions, sym)) {
+      continue
+    }
+    const value = unref((rawOptions as Record<PropertyKey, unknown>)[sym])
+    if (value !== undefined) {
+      initialOptions[sym] = value
+    }
+    prevOptKeys.push(sym)
+    prevOptValues.push(value)
   }
   initialOptions.features = resolvedFeatures
 
@@ -309,7 +331,10 @@ export function useTable<
   if (initialStateOption && typeof initialStateOption === 'object') {
     prevHadState = true
     for (const key in initialStateOption) {
-      if (!hasOwn(initialStateOption, key) || initialAtoms?.[key] !== undefined) {
+      if (
+        !hasOwn(initialStateOption, key) ||
+        isShadowedByAtom(initialAtoms, key)
+      ) {
         continue
       }
       prevStateKeys.push(key)
@@ -318,7 +343,7 @@ export function useTable<
   }
 
   let syncVersion = 0
-  let pendingSyncOptions: Record<string, unknown> | null = null
+  let pendingSyncOptions: Record<PropertyKey, unknown> | null = null
   let isCollectingInitialDeps = true
 
   try {
@@ -326,7 +351,7 @@ export function useTable<
       () => {
         let optIdx = 0
         let optionsChanged = false
-        let nextOptKeys: Array<string> | undefined
+        let nextOptKeys: Array<PropertyKey> | undefined
         let nextOptValues: Array<unknown> | undefined
 
         for (const key in rawOptions) {
@@ -347,6 +372,31 @@ export function useTable<
             }
             if (optionsChanged && nextOptKeys && nextOptValues) {
               nextOptKeys.push(key)
+              nextOptValues.push(value)
+            }
+          }
+          optIdx++
+        }
+        const optSymbols = Object.getOwnPropertySymbols(rawOptions)
+        for (let i = 0; i < optSymbols.length; i++) {
+          const sym = optSymbols[i]!
+          if (!propIsEnumerable.call(rawOptions, sym)) {
+            continue
+          }
+          const value = unref((rawOptions as Record<PropertyKey, unknown>)[sym])
+          if (!isCollectingInitialDeps) {
+            if (
+              !optionsChanged &&
+              (optIdx >= prevOptKeys.length ||
+                prevOptKeys[optIdx] !== sym ||
+                !Object.is(prevOptValues[optIdx], value))
+            ) {
+              optionsChanged = true
+              nextOptKeys = prevOptKeys.slice(0, optIdx)
+              nextOptValues = prevOptValues.slice(0, optIdx)
+            }
+            if (optionsChanged && nextOptKeys && nextOptValues) {
+              nextOptKeys.push(sym)
               nextOptValues.push(value)
             }
           }
@@ -376,7 +426,10 @@ export function useTable<
 
         if (stateObj) {
           for (const key in stateObj) {
-            if (!hasOwn(stateObj, key) || initialAtoms?.[key] !== undefined) {
+            if (
+              !hasOwn(stateObj, key) ||
+              isShadowedByAtom(initialAtoms, key)
+            ) {
               continue
             }
             // Reading controlled state slices here subscribes to getters and
@@ -416,7 +469,7 @@ export function useTable<
           return syncVersion
         }
 
-        const nextOptions: Record<string, unknown> = {}
+        const nextOptions: Record<PropertyKey, unknown> = {}
         if (optionsChanged && nextOptKeys && nextOptValues) {
           for (let i = 0; i < nextOptKeys.length; i++) {
             const val = nextOptValues[i]

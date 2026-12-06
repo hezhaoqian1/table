@@ -163,6 +163,8 @@ function attachStockCaptureHooks(
   }
 }
 
+const propIsEnumerable = Object.prototype.propertyIsEnumerable
+
 function hasOwn(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key)
 }
@@ -238,9 +240,9 @@ export function createTable<
     ...tableOptions.features,
   }
 
-  let prevOptKeys: Array<string> = []
+  let prevOptKeys: Array<PropertyKey> = []
   let prevOptValues: Array<unknown> = []
-  const initialOptions: Record<string, unknown> = {
+  const initialOptions: Record<PropertyKey, unknown> = {
     mergeOptions: (
       defaultOptions: TableOptions<TFeatures, TData>,
       newOptions: Partial<TableOptions<TFeatures, TData>>,
@@ -261,6 +263,19 @@ export function createTable<
       prevOptKeys.push(key)
       prevOptValues.push(value)
     }
+  }
+  const initialSymbols = Object.getOwnPropertySymbols(rawOptions)
+  for (let i = 0; i < initialSymbols.length; i++) {
+    const sym = initialSymbols[i]!
+    if (!propIsEnumerable.call(rawOptions, sym)) {
+      continue
+    }
+    const value = (rawOptions as Record<PropertyKey, unknown>)[sym]
+    if (value !== undefined) {
+      initialOptions[sym] = value
+    }
+    prevOptKeys.push(sym)
+    prevOptValues.push(value)
   }
   initialOptions.features = resolvedFeatures
 
@@ -334,7 +349,7 @@ export function createTable<
   $effect.pre(() => {
     let optIdx = 0
     let optionsChanged = false
-    let nextOptKeys: Array<string> | undefined
+    let nextOptKeys: Array<PropertyKey> | undefined
     let nextOptValues: Array<unknown> | undefined
 
     for (const key in rawOptions) {
@@ -354,6 +369,29 @@ export function createTable<
       }
       if (optionsChanged && nextOptKeys && nextOptValues) {
         nextOptKeys.push(key)
+        nextOptValues.push(value)
+      }
+      optIdx++
+    }
+    const optSymbols = Object.getOwnPropertySymbols(rawOptions)
+    for (let i = 0; i < optSymbols.length; i++) {
+      const sym = optSymbols[i]!
+      if (!propIsEnumerable.call(rawOptions, sym)) {
+        continue
+      }
+      const value = (rawOptions as Record<PropertyKey, unknown>)[sym]
+      if (
+        !optionsChanged &&
+        (optIdx >= prevOptKeys.length ||
+          prevOptKeys[optIdx] !== sym ||
+          !Object.is(prevOptValues[optIdx], value))
+      ) {
+        optionsChanged = true
+        nextOptKeys = prevOptKeys.slice(0, optIdx)
+        nextOptValues = prevOptValues.slice(0, optIdx)
+      }
+      if (optionsChanged && nextOptKeys && nextOptValues) {
+        nextOptKeys.push(sym)
         nextOptValues.push(value)
       }
       optIdx++
@@ -412,7 +450,7 @@ export function createTable<
       return
     }
 
-    const nextOptions: Record<string, unknown> = {}
+    const nextOptions: Record<PropertyKey, unknown> = {}
     if (optionsChanged && nextOptKeys && nextOptValues) {
       for (let i = 0; i < nextOptKeys.length; i++) {
         const val = nextOptValues[i]
