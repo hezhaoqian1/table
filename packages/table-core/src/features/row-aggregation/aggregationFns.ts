@@ -91,9 +91,14 @@ function reduceRange(
             key
           ]
         : context.getValue(rows[i]!)
-    const vk = getRangeKind(value)
+    const isNum = typeof value === 'number'
+    const vn = isNum
+      ? value
+      : value instanceof Date
+        ? value.getTime()
+        : Number.NaN
+    const vk: 0 | 1 | 2 = isNum ? 1 : !Number.isNaN(vn) ? 2 : 0
     if (!vk || (kind && kind !== vk)) continue
-    const vn = toRangeNumber(value as RangeValue)
     if (kind === 0) {
       kind = vk
       min = max = value as RangeValue

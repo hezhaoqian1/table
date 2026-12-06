@@ -325,7 +325,7 @@ function resolveRowIndex<
   const prePaginated = table.getPrePaginatedRowModel()
   if (rows === prePaginated.rows && isStockFlatRowModel(prePaginated, true)) {
     const n = +rowId
-    if (n >= 0 && n < rows.length && rows[n]?.id === rowId) return n
+    return n >= 0 && n < rows.length && rows[n]?.id === rowId ? n : -1
   }
 
   const preById = prePaginated.rowsById
@@ -849,7 +849,7 @@ function findRowIndexInModel<
   }
   if (isStockFlatRowModel(rowModel, true)) {
     const n = +rowId
-    if (n >= 0 && n < rows.length && rows[n]?.id === rowId) return n
+    return n >= 0 && n < rows.length && rows[n]?.id === rowId ? n : -1
   }
   const prePaginated = table.getPrePaginatedRowModel()
   if (isStockFlatRowModel(prePaginated, true)) {
@@ -864,6 +864,9 @@ function findRowIndexInModel<
         }
       }
     }
+    return rows === prePaginated.rows
+      ? -1
+      : rows.findIndex((row) => row.id === rowId)
   }
   const byId = rowModel.rowsById
   if (hasOwn(byId, rowId)) {

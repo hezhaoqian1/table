@@ -1046,5 +1046,47 @@ describe('cellSelectionFeature', () => {
         rangeOf('toString', 'a', 'toString', 'a'),
       ])
     })
+
+    it('P1-4: does not materialize lazy core rowsById on missing or off-page rowIds in stock default-ID tables', () => {
+      const flatFeatures = testFeatures({ cellSelectionFeature })
+      const flatTable = constructTable<typeof flatFeatures, TestRow>({
+        features: flatFeatures,
+        data: makeData(120),
+        columns: [
+          { id: 'a', accessorKey: 'a' },
+          { id: 'b', accessorKey: 'b' },
+          { id: 'c', accessorKey: 'c' },
+        ],
+        renderFallbackValue: '',
+      })
+      const flatCore = flatTable.getCoreRowModel()
+      expect(
+        Object.getOwnPropertyDescriptor(flatCore, 'rowsById')?.get,
+      ).toBeDefined()
+      flatTable.setFocusedCell('999', 'a')
+      flatTable.moveCellSelection('down')
+      expect(flatTable.getSelectedCellCount()).toBe(0)
+      expect(
+        Object.getOwnPropertyDescriptor(flatCore, 'rowsById')?.get,
+      ).toBeDefined()
+
+      const pagedTable = constructTable<typeof features, TestRow>({
+        features,
+        data: makeData(300),
+        columns,
+        renderFallbackValue: '',
+        initialState: {
+          pagination: { pageIndex: 2, pageSize: 100 },
+        },
+      })
+      const pagedCore = pagedTable.getCoreRowModel()
+      pagedTable.setFocusedCell('50', 'a')
+      pagedTable.moveCellSelection('down')
+      pagedTable.setFocusedCell('999', 'a')
+      pagedTable.moveCellSelection('down')
+      expect(
+        Object.getOwnPropertyDescriptor(pagedCore, 'rowsById')?.get,
+      ).toBeDefined()
+    })
   })
 })
