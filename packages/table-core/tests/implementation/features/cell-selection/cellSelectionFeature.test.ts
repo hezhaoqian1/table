@@ -946,4 +946,105 @@ describe('cellSelectionFeature', () => {
       expect(table.atoms.cellSelection.get()).toHaveLength(1)
     })
   })
+
+  describe('O(1) keyboard navigation fast paths', () => {
+    it('navigates and extends across flat and paginated tables without materializing lazy core rowsById', () => {
+      const flatFeatures = testFeatures({
+        cellSelectionFeature,
+        columnVisibilityFeature,
+      })
+      const flatColumns: Array<ColumnDef<typeof flatFeatures, TestRow>> = [
+        { id: 'a', accessorKey: 'a' },
+        { id: 'b', accessorKey: 'b' },
+        { id: 'c', accessorKey: 'c' },
+      ]
+      const table = constructTable<typeof flatFeatures, TestRow>({
+        features: flatFeatures,
+        data: makeData(500),
+        columns: flatColumns,
+        renderFallbackValue: '',
+      })
+
+      const coreModel = table.getCoreRowModel()
+      expect(
+        Object.getOwnPropertyDescriptor(coreModel, 'rowsById')?.get,
+      ).toBeDefined()
+
+      table.setFocusedCell('400', 'a')
+      table.moveCellSelection('down')
+      table.moveCellSelection('right')
+      table.extendCellSelection('down')
+      table.extendCellSelection('down')
+
+      expect(table.atoms.cellSelection.get()).toEqual([
+        rangeOf('401', 'b', '403', 'b'),
+      ])
+      expect(table.getSelectedCellCount()).toBe(3)
+      // Default-ID flat navigation & bounds resolution must keep core rowsById lazy
+      expect(
+        Object.getOwnPropertyDescriptor(coreModel, 'rowsById')?.get,
+      ).toBeDefined()
+
+      // Paginated default-ID table (both small page and large 100-row page) must also keep core rowsById lazy
+      const paginatedTable = constructTable<typeof features, TestRow>({
+        features,
+        data: makeData(500),
+        columns,
+        renderFallbackValue: '',
+        initialState: {
+          pagination: { pageIndex: 2, pageSize: 100 },
+        },
+      })
+      const pagedCore = paginatedTable.getCoreRowModel()
+      expect(
+        Object.getOwnPropertyDescriptor(pagedCore, 'rowsById')?.get,
+      ).toBeDefined()
+      paginatedTable.setFocusedCell('250', 'a')
+      paginatedTable.moveCellSelection('down')
+      paginatedTable.moveCellSelection('right')
+      expect(paginatedTable.atoms.cellSelection.get()).toEqual([
+        rangeOf('251', 'b', '251', 'b'),
+      ])
+      expect(
+        Object.getOwnPropertyDescriptor(pagedCore, 'rowsById')?.get,
+      ).toBeDefined()
+    })
+
+    it('navigates accurately within paginated slices, prototype-key rowIds, and opted-out columns', () => {
+      const protoData: Array<TestRow> = [
+        { id: 'toString', a: 1, b: 2, c: 3 },
+        { id: 'constructor', a: 4, b: 5, c: 6 },
+        { id: 'hasOwnProperty', a: 7, b: 8, c: 9 },
+        { id: 'r3', a: 10, b: 11, c: 12 },
+      ]
+      const table = makeTable({
+        data: protoData,
+        columns: [
+          { id: 'a', accessorKey: 'a' },
+          { id: 'b', accessorKey: 'b', enableCellSelection: false },
+          { id: 'c', accessorKey: 'c' },
+        ],
+        initialState: {
+          pagination: { pageIndex: 1, pageSize: 2 },
+        },
+      })
+
+      // Page 1 has rows ['hasOwnProperty', 'r3']
+      table.setFocusedCell('hasOwnProperty', 'a')
+      table.moveCellSelection('right')
+      expect(table.getFocusedCell()?.id).toBe('hasOwnProperty_c')
+      table.moveCellSelection('down')
+      expect(table.getFocusedCell()?.id).toBe('r3_c')
+      // Cannot cross page boundary upward past page 1's first row
+      table.moveCellSelection('up')
+      table.moveCellSelection('up')
+      expect(table.getFocusedCell()?.id).toBe('hasOwnProperty_c')
+      // Prototype key absent from current page does not crash or falsely match Object.prototype
+      table.setFocusedCell('toString', 'a')
+      table.moveCellSelection('down')
+      expect(table.atoms.cellSelection.get()).toEqual([
+        rangeOf('toString', 'a', 'toString', 'a'),
+      ])
+    })
+  })
 })

@@ -1,9 +1,11 @@
 import {
   callMemoOrStaticFn,
   cloneState,
+  hasOwn,
   makeObjectMap,
   setStateSlice,
 } from '../../utils'
+import { isStockFlatRowModel } from '../../core/internalCache'
 import {
   getCellSpanIndex,
   getVisibleLeafColumns,
@@ -14,6 +16,7 @@ import {
   expandCellSelectionBounds,
 } from './cellSelectionGeometry'
 import type { CellSelectionBoundsOperation } from './cellSelectionGeometry'
+import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { CellData, RowData, Updater } from '../../types/type-utils'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { Table_Internal } from '../../types/Table'
@@ -319,9 +322,18 @@ function resolveRowIndex<
   rows: ReadonlyArray<Row<TFeatures, TData>>,
   rowId: string,
 ): number {
-  const row =
-    table.getPrePaginatedRowModel().rowsById[rowId] ??
-    table.getCoreRowModel().rowsById[rowId]
+  const prePaginated = table.getPrePaginatedRowModel()
+  if (rows === prePaginated.rows && isStockFlatRowModel(prePaginated, true)) {
+    const n = +rowId
+    if (n >= 0 && n < rows.length && rows[n]?.id === rowId) return n
+  }
+
+  const preById = prePaginated.rowsById
+  let row = hasOwn(preById, rowId) ? preById[rowId] : undefined
+  if (!row) {
+    const coreById = table.getCoreRowModel().rowsById
+    if (hasOwn(coreById, rowId)) row = coreById[rowId]
+  }
 
   if (!row) return -1
 
@@ -760,6 +772,16 @@ export function table_selectCellRange<
  * predicate is not consulted, since navigation and select-all work in column
  * space rather than cell space.
  */
+function isColumnSelectable<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(column: Column<TFeatures, TData, unknown>): boolean {
+  return (
+    (column.columnDef as Partial<ColumnDef_CellSelection>)
+      .enableCellSelection !== false
+  )
+}
+
 function getSelectableColumns<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -770,11 +792,7 @@ function getSelectableColumns<
 
   if (table.options.enableCellSelection === false) return []
 
-  return columns.filter(
-    (column) =>
-      (column.columnDef as Partial<ColumnDef_CellSelection>)
-        .enableCellSelection !== false,
-  )
+  return columns.filter(isColumnSelectable)
 }
 
 /**
@@ -817,6 +835,82 @@ function getDirectionDelta(
         : [0, 1]
 }
 
+function findRowIndexInModel<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  table: Table_Internal<TFeatures, TData>,
+  rowModel: RowModel<TFeatures, TData>,
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+  rowId: string,
+): number {
+  if (rows.length <= 64) {
+    return rows.findIndex((row) => row.id === rowId)
+  }
+  if (isStockFlatRowModel(rowModel, true)) {
+    const n = +rowId
+    if (n >= 0 && n < rows.length && rows[n]?.id === rowId) return n
+  }
+  const prePaginated = table.getPrePaginatedRowModel()
+  if (isStockFlatRowModel(prePaginated, true)) {
+    const n = +rowId
+    if (n >= 0) {
+      if (n < rows.length && rows[n]?.id === rowId) return n
+      const base = rows[0]!.getDisplayIndex()
+      if (base >= 0) {
+        const rel = n - base
+        if (rel >= 0 && rel < rows.length && rows[rel]?.id === rowId) {
+          return rel
+        }
+      }
+    }
+  }
+  const byId = rowModel.rowsById
+  if (hasOwn(byId, rowId)) {
+    const candidate = byId[rowId]!
+    const displayIdx = candidate.getDisplayIndex()
+    if (displayIdx >= 0) {
+      if (rows[displayIdx]?.id === rowId) return displayIdx
+      const base = rows[0]!.getDisplayIndex()
+      if (base >= 0) {
+        const rel = displayIdx - base
+        if (rel >= 0 && rel < rows.length && rows[rel]?.id === rowId) {
+          return rel
+        }
+      }
+    }
+    const rawIdx = candidate.index
+    if (rawIdx >= 0 && rawIdx < rows.length && rows[rawIdx]?.id === rowId) {
+      return rawIdx
+    }
+  }
+  return rows.findIndex((row) => row.id === rowId)
+}
+
+function findRowIndexByDisplayIndex<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+>(
+  rows: ReadonlyArray<Row<TFeatures, TData>>,
+  targetDisplayIdx: number,
+): number {
+  if (rows[targetDisplayIdx]?.getDisplayIndex() === targetDisplayIdx) {
+    return targetDisplayIdx
+  }
+  const base = rows[0]!.getDisplayIndex()
+  if (base >= 0) {
+    const rel = targetDisplayIdx - base
+    if (
+      rel >= 0 &&
+      rel < rows.length &&
+      rows[rel]?.getDisplayIndex() === targetDisplayIdx
+    ) {
+      return rel
+    }
+  }
+  return rows.findIndex((row) => row.getDisplayIndex() === targetDisplayIdx)
+}
+
 /**
  * Steps one cell in a direction from a starting coordinate.
  *
@@ -830,17 +924,27 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
   columnId: string,
   direction: CellSelectionDirection,
 ): [string, string] | null {
+  if (table.options.enableCellSelection === false) return null
+
   // Navigation is constrained to the final row model. In particular, the
   // pre-pagination display-order model contains rows from every page and
   // would let ArrowDown move focus into a row that is not rendered.
-  const rows = table.getRowModel().rows
+  const rowModel = table.getRowModel()
+  const rows = rowModel.rows
   const columns = getDisplayOrderedColumns(table)
 
   if (!rows.length || !columns.length) return null
 
   const [rowDelta, columnDelta] = getDirectionDelta(direction)
-  const rowIndex = rows.findIndex((row) => row.id === rowId)
-  const columnIndex = columns.findIndex((column) => column.id === columnId)
+  const rowIndex = findRowIndexInModel(table, rowModel, rows, rowId)
+  const columnIndexes = callMemoOrStaticFn(
+    table,
+    'getCellSelectionColumnIndexes',
+    table_getCellSelectionColumnIndexes,
+  )
+  const columnIndex = hasOwn(columnIndexes, columnId)
+    ? columnIndexes[columnId]!
+    : -1
 
   if (rowIndex < 0 || columnIndex < 0) return null
 
@@ -869,9 +973,7 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
   let nextRowIndex = rowIndex + rowDelta
 
   if (rowDelta && fromRowIndex !== startDisplayRowIndex) {
-    const edgeRowIndex = rows.findIndex(
-      (row) => row.getDisplayIndex() === fromRowIndex,
-    )
+    const edgeRowIndex = findRowIndexByDisplayIndex(rows, fromRowIndex)
     if (edgeRowIndex < 0) return null
     nextRowIndex = edgeRowIndex + rowDelta
   }
@@ -879,12 +981,6 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
   if (nextRowIndex < 0 || nextRowIndex >= rows.length) {
     return null
   }
-
-  const selectableColumnIds = new Set(
-    getSelectableColumns(table).map((column) => column.id),
-  )
-
-  if (!selectableColumnIds.size) return null
 
   let nextColumnIndex = fromColumnIndex
 
@@ -894,20 +990,20 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
     } while (
       nextColumnIndex >= 0 &&
       nextColumnIndex < columns.length &&
-      !selectableColumnIds.has(columns[nextColumnIndex]!.id)
+      !isColumnSelectable(columns[nextColumnIndex]!)
     )
-  } else if (!selectableColumnIds.has(columnId)) {
+  } else if (!isColumnSelectable(columns[columnIndex]!)) {
     // A programmatically restored anchor may point at a column that has since
     // opted out. Snap vertical navigation to the closest selectable column.
     for (let distance = 1; distance < columns.length; distance++) {
       const before = columns[columnIndex - distance]
       const after = columns[columnIndex + distance]
 
-      if (before && selectableColumnIds.has(before.id)) {
+      if (before && isColumnSelectable(before)) {
         nextColumnIndex = columnIndex - distance
         break
       }
-      if (after && selectableColumnIds.has(after.id)) {
+      if (after && isColumnSelectable(after)) {
         nextColumnIndex = columnIndex + distance
         break
       }
@@ -917,7 +1013,7 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
   if (
     nextColumnIndex < 0 ||
     nextColumnIndex >= columns.length ||
-    !selectableColumnIds.has(columns[nextColumnIndex]!.id)
+    !isColumnSelectable(columns[nextColumnIndex]!)
   ) {
     return null
   }
@@ -933,8 +1029,9 @@ function stepCoordinate<TFeatures extends TableFeatures, TData extends RowData>(
       nextColumnIndex,
     )
     if (landingMerge) {
-      landingRowIndex = rows.findIndex(
-        (row) => row.getDisplayIndex() === landingMerge.minRowIndex,
+      landingRowIndex = findRowIndexByDisplayIndex(
+        rows,
+        landingMerge.minRowIndex,
       )
       if (landingRowIndex < 0) return null
       landingColumnIndex = landingMerge.minColumnIndex
