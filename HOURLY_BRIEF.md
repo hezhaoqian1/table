@@ -1,9 +1,15 @@
-# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道进展（`baseline @ a3d09694` → `HEAD @ 8459d4cd`，K1 已释放 `-136 B` Brotli 余量至 `29,834 / 30,000 B`、`73/73` 套件 `1,640/1,640` PASS、`research` `APPROVE`）（`2026-12-06 22:15 +08:00`）
+# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道进展（`baseline @ a3d09694` → `HEAD @ f131193a`，K2 已合入并推送：`kbd_global_filter` p50 **`31.5 → 12.2 ms (2.58×)`**、`kbd_col_filter` p50 **`18.9 → 11.2 ms (1.69×)`** / p99 **`48.5 → 29.9 ms (1.62×)`**、`size-limit 29,942 / 30,000 B`、`73/73` `1,647/1,647` PASS、`research` `APPROVE`）（`2026-12-06 23:10 +08:00`）
 
 > **阶段进展总览**：
 > - **`a3d09694`（基准套件落盘）**：新增 10 万行真 Chromium `keydown → Commit → Paint` 五场景基准套件（`benchmarks/lab/keyboard-e2e/`），全场景对称预热 3 轮中位数基线已锁盘且 **5/5 `parity = OK`**，完整报 p50 / p95 / p99 与 Commit p50 / p95。
 > - **`2fab650d`（K-nav 单元格键盘导航 O(1) 优化）**：`@tanstack/table-core/spreadsheet` 入口（对 `dist/index.js` 零字节增量），消除 row 80k 方向键导航扫描与懒 `rowsById` 物化；3 轮真 Chromium A/B 实测 `kbd_cell_nav` Commit p50 **`3.9 → 2.4 ms`（`1.63×`, 3/3）**、Commit p95 **`4.7 → 3.0 ms`（`1.57×`, 3/3）**、Paint p99 **`18.5 → 16.6 ms`（`1.11×`, 3/3，零掉帧）**、`parity = OK`。
-> - **`8459d4cd`（K1 30 kB Brotli 余量释放）**：仅保留 4 处高可读性、真正净降 Brotli 的精简（`createGroupedRowModel.ts` `-95 B`、`rowSelectionFeature.utils.ts` `-42 B`、`column-faceting` `-41 B`、`aggregationFns.ts` `-19 B`，剔除 6 处零/负收益改动）。实测正式 `size-limit` **`29,970 → 29,834 / 30,000 B`（净释放 `136 B`，当前余量 `166 B`）**，`constructTable` 严格零变化 **`5,990 / 6,000 B`**，三项 tree-shaking 护栏零变化（`222 / 244 / 209 B`）；`eslint`/`tsc`/`tsc-dts`/`publint` 全绿，全量单 worker 单测 **`73/73` 测试文件 `1,640/1,640` PASS**，`research` 只读对抗复审 **`APPROVE`**。已够开启 K2，现立即进入 K2 → K3 → K4（每步跑 3 轮真 Chromium A/B 取中位数并回填下表）。
+> - **`8459d4cd`（K1 30 kB Brotli 余量释放）**：保留 4 处高可读性精简，正式 `size-limit` 从 **`29,970 → 29,834 / 30,000 B`（净释放 `136 B`）**，`constructTable 5,990 / 6,000 B` 零变化，`73/73` `1,640/1,640` PASS，`research` `APPROVE`。
+> - **`f131193a`（K2 键盘筛选优化：共享首非空值缓存 + 列自适应字典 + 8 槽前缀/退格栈）**：
+>   - **基线 10 万行逐键分段与 CDP 剖析**（`dist-kb-base`）：
+>     - `kbd_global_filter`：PostCommit→Paint（排版绘制+VSync）仅 `2.1–6.9 ms/键`，`keydown→Commit` 占 85–92%；活跃 JS 中 `createFilteredRowModel` + `chk` 占 **`232.0 / 279.5 ms`（83.0%）**，5 次退格每次重扫 10 万行（Commit `31.9–36.3 ms`）。
+>     - `kbd_col_filter`：PostCommit→Paint 仅 `4.9–7.9 ms/键`；活跃 JS 中 **`column_getAutoFilterFn` + `row_getValue`** 占 **`100.18 / 249.7 ms`（40.1%，每键 3 次重扫 `notes` 前 5 万 null 行）**，列筛选无字典/无窄化栈占 **`84.91 / 249.7 ms`（34.0%）**。
+>   - **优化方案**：(1) 在 `core/internalCache.ts` 抽取共享 `getFirstColumnValue`（`/* @__PURE__ */` WeakMap，100% tree-shake 出 `constructTable`）供 `globalFilteringFeature` 与 `column_getAutoFilterFn` 共用；(2) 将 `makeDictStrChecker` 自适应列字符串字典复用到列字符串筛选并统一 `globalMatcher` 进 `resolvedColumnFilters` 主循环；(3) 将 1 槽全局窄化升级为 8 槽有界前缀/退格栈（支持全局与单列 `includesString`/`includesStringSensitive`，严格门控 `activeCount === 1 && canFuseCols`、`isExactHit` 非别名重建与非 bitset 回退）。
+>   - **验证门禁**：正式 `size-limit` **`29,942 / 30,000 B`**（`constructTable 5,990 / 6,000 B` 零变化，三项 tree-shaking `222 / 244 / 209 B` 零变化），`eslint`/`tsc`/`tsc-dts`/`publint` 全绿，新增 7 组 K2 专项回归用例，`73/73` 测试文件 `1,647/1,647` PASS（1 项无关 `cell-spanning` 墙钟抖动单独复跑 2/2 通过），`research` 二审 **`APPROVE`**。现立即切入 K3（先量透 10 万行排序切换分段与 CDP 剖析再动手）。
 
 ### 10 万行真 Chromium 按键基线（`dist-kb-base @ a3d09694`，对称预热 3 轮中位数，5/5 `parity = OK`）
 
@@ -21,6 +27,8 @@
 |---|---|---|---|---|---|
 | **K-nav** (`2fab650d`) | `kbd_cell_nav` | `7.4→12.4*` / `13.7→13.8` / **`18.5→16.6 ms (1.11×, 0掉帧)`** | **`3.9→2.4 ms (1.63×, 3/3)`** / **`4.7→3.0 ms (1.57×, 3/3)`** | `29,970` / `5,990 B`（0 B） | `OK` |
 | **K1** (`8459d4cd`) | 30 kB Brotli 余量 | —（纯结构重构，无运行时新增开销） | — | **`29,970 → 29,834 B (-136 B)`** / `5,990 B` | `73/73 (1,640/1,640)` |
+| **K2** (`f131193a`) | `kbd_global_filter` | **`31.5→12.2 ms (2.58×)`** / `45.8→45.7` / `56.4→58.6 ms`（`bksp` **`34.1→9.6` / p95 `44.6→13.9 ms 3.21×`**） | **`27.6→6.4 ms (4.31×, 3/3)`** / **`43.1→39.5 ms`**（`bksp` **`29.4→3.7 ms 7.95×`**） | **`29,942`** / `5,990 B` | `OK` |
+| **K2** (`f131193a`) | `kbd_col_filter` | **`18.9→11.2 ms (1.69×)`** / **`37.9→23.0 ms (1.65×)`** / **`48.5→29.9 ms (1.62×)`**（`notes` **`31.4→10.6 ms 2.96×`**，`status` **`16.6→10.3 ms 1.61×`**） | **`14.2→5.3 ms (2.68×, 3/3)`** / **`29.8→18.2 ms (1.64×, 3/3)`**（`notes` **`27.1→5.2 ms 5.21×`**） | **`29,942`** / `5,990 B` | `OK` |
 
 > `*` `kbd_cell_nav` 单次 Commit 已压至 `< 3 ms`、提前落入同一 16.67 ms VSync 周期头部导致 Paint p50 受 VSync 相位锁定，实际 JS 开销（Commit p50 `1.63×`、p95 `1.57×`）与尾延迟（Paint p99 `18.5 → 16.6 ms`、掉帧 `1 → 0`）均 3/3 稳定胜出。
 
