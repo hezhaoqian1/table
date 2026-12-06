@@ -572,4 +572,291 @@ describe('createTableHook runtime', () => {
 
     expect(outputText('Bound cell mode')).toBe('cell:Ada')
   })
+
+  test('shares cell/header extras on prototypes, guards _memo_*/table/init collisions, handles cross-hook ping-pong, and skips context cascades on unchanged renders', async () => {
+    const cellBadge = (cell: Cell<typeof stockFeatures, Data>) =>
+      `badgeA:${cell.id}`
+    const headerBadge = (header: Header<typeof stockFeatures, Data>) =>
+      `hdrA:${header.id}`
+
+    const hookA = createTableHook({
+      features: stockFeatures,
+      cellComponents: { cellBadge },
+      headerComponents: { headerBadge },
+    })
+    const hookB = createTableHook({
+      features: stockFeatures,
+      cellComponents: {
+        cellBadge: (cell: Cell<typeof stockFeatures, Data>) =>
+          `badgeB:${cell.id}`,
+      },
+    })
+    const memoCollisionHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: {
+        _memo_custom: () => 'MEMO_COMP',
+      },
+    })
+    const tableKeyCollisionHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: {
+        table: () => 'TABLE_COMP',
+      },
+    })
+
+    const plainCols: Array<ColumnDef<typeof stockFeatures, Data>> = [
+      { id: 'name', accessorKey: 'name', footer: 'FooterName' },
+    ]
+    const data: Array<Data> = [
+      { id: '1', name: 'Ada' },
+      { id: '2', name: 'Grace' },
+    ]
+
+    let contextConsumerRenders = 0
+    class CountConsumer extends LitElement {
+      private consumer = hookA.useTableContext<Data>(this)
+      createRenderRoot() {
+        return this
+      }
+      protected render() {
+        contextConsumerRenders++
+        return html`<span>${this.consumer.value ? 'ok' : 'none'}</span>`
+      }
+    }
+    customElements.define('lit-l4-count-consumer', CountConsumer)
+
+    let cell0!: Cell<typeof stockFeatures, Data>
+    let cell1!: Cell<typeof stockFeatures, Data>
+    let header0!: Header<typeof stockFeatures, Data>
+    let tableAProto!: object
+    let headerAProto!: object
+    let memoProto!: object
+    let tableKeyProto!: object
+
+    class ProtoHost extends LitElement {
+      private appA = hookA.useAppTable(
+        this,
+        { data, columns: plainCols, getRowId: (r) => r.id },
+        (s) => ({ sorting: s.sorting }),
+      )
+      private appB = hookB.useAppTable(this, {
+        data,
+        columns: plainCols,
+        getRowId: (r) => r.id,
+      })
+      private appMemo = memoCollisionHook.useAppTable(this, {
+        data,
+        columns: plainCols,
+        getRowId: (r) => r.id,
+      })
+      private appTableKey = tableKeyCollisionHook.useAppTable(this, {
+        data,
+        columns: plainCols,
+        getRowId: (r) => r.id,
+      })
+      private tick = 0
+      private phase: 'A' | 'B' | 'A_AGAIN' = 'A'
+
+      createRenderRoot() {
+        return this
+      }
+
+      bumpTick() {
+        this.tick++
+        this.requestUpdate()
+      }
+
+      setPhase(phase: 'A' | 'B' | 'A_AGAIN') {
+        this.phase = phase
+        this.requestUpdate()
+      }
+
+      protected render() {
+        const tA = this.appA.table()
+        const tB = this.appB.table()
+        const tMemo = this.appMemo.table()
+        const tKey = this.appTableKey.table()
+
+        const rowsA = tA.getRowModel().rows
+        cell0 = rowsA[0]!.getAllCells()[0]!
+        cell1 = rowsA[1]!.getAllCells()[0]!
+        header0 = tA.getHeaderGroups()[0]!.headers[0]!
+        tableAProto = Object.getPrototypeOf(cell0) as object
+        headerAProto = Object.getPrototypeOf(header0) as object
+
+        const memoCell = tMemo.getRowModel().rows[0]!.getAllCells()[0]!
+        memoProto = Object.getPrototypeOf(memoCell) as object
+        const keyCell = tKey.getRowModel().rows[0]!.getAllCells()[0]!
+        tableKeyProto = Object.getPrototypeOf(keyCell) as object
+
+        const pingPongOutput =
+          this.phase === 'B'
+            ? tB.AppCell(
+                cell0,
+                (c) => html`${c.cellBadge()}|${c.FlexRender()}`,
+              )
+            : tA.AppCell(
+                cell0,
+                (c) => html`${c.cellBadge()}|${c.FlexRender()}`,
+              )
+
+        return html`
+          <output aria-label="Tick">${this.tick}</output>
+          <output aria-label="PingPong">${pingPongOutput}</output>
+          <output aria-label="Cell1">
+            ${tA.AppCell(
+              cell1,
+              (c) => html`${c.cellBadge()}|${c.FlexRender()}`,
+            )}
+          </output>
+          <output aria-label="Header0">
+            ${tA.AppHeader(
+              header0,
+              (h) => html`${h.headerBadge()}|${h.FlexRender()}`,
+            )}
+          </output>
+          <output aria-label="Footer0">
+            ${tA.AppFooter(
+              header0,
+              (h) => html`${h.headerBadge()}|${h.FlexRender()}`,
+            )}
+          </output>
+          <output aria-label="MemoComp">
+            ${tMemo.AppCell(memoCell, (c) => c._memo_custom())}
+          </output>
+          <output aria-label="TableKeyComp">
+            ${tKey.AppCell(keyCell, (c) => (c.table as unknown as () => string)())}
+          </output>
+          <lit-l4-count-consumer></lit-l4-count-consumer>
+        `
+      }
+    }
+
+    const el = mount<ProtoHost>(ProtoHost)
+    await el.updateComplete
+
+    expect(outputText('PingPong')).toBe('badgeA:1_name|Ada')
+    expect(outputText('Cell1')).toBe('badgeA:2_name|Grace')
+    expect(outputText('Header0')).toBe('hdrA:name|name')
+    expect(outputText('Footer0')).toBe('hdrA:name|FooterName')
+    expect(outputText('MemoComp')).toBe('MEMO_COMP')
+    expect(outputText('TableKeyComp')).toBe('TABLE_COMP')
+
+    // Prototype sharing verified: cell1 has NO own FlexRender or cellBadge,
+    // and stock fast path kept cell1._context undefined!
+    expect(Object.hasOwn(tableAProto, 'FlexRender')).toBe(true)
+    expect(Object.hasOwn(tableAProto, 'cellBadge')).toBe(true)
+    expect(Object.hasOwn(cell1, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(cell1, 'cellBadge')).toBe(false)
+    expect(
+      (cell1 as unknown as { _context?: unknown })._context,
+    ).toBeUndefined()
+    expect(Object.hasOwn(headerAProto, 'headerBadge')).toBe(true)
+
+    // Collision guards prevented polluting _cellPrototype for _memo_* and table keys
+    expect(Object.hasOwn(memoProto, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(memoProto, '_memo_custom')).toBe(false)
+    expect(Object.hasOwn(tableKeyProto, 'FlexRender')).toBe(false)
+
+    // Unchanged host ticks must NOT cascade context consumer re-renders
+    const consumerCountBefore = contextConsumerRenders
+    el.bumpTick()
+    await el.updateComplete
+    el.bumpTick()
+    await el.updateComplete
+    expect(outputText('Tick')).toBe('2')
+    expect(contextConsumerRenders).toBe(consumerCountBefore)
+
+    // Cross-hook ping-pong: A -> B -> A must cleanly override and restore
+    el.setPhase('B')
+    await el.updateComplete
+    expect(outputText('PingPong')).toBe('badgeB:1_name|Ada')
+    el.setPhase('A_AGAIN')
+    await el.updateComplete
+    expect(outputText('PingPong')).toBe('badgeA:1_name|Ada')
+    // AppHeader still renders header (not FooterName) after AppFooter ran on the same Header instance,
+    // AND header0 still inherits `headerBadge` from `_headerPrototype` (never copied onto header0)!
+    expect(outputText('Header0')).toBe('hdrA:name|name')
+    expect(outputText('Footer0')).toBe('hdrA:name|FooterName')
+    expect(Object.hasOwn(header0, 'headerBadge')).toBe(false)
+
+    // Custom `FlexRender` overrides on `cellComponents`/`headerComponents` and
+    // Symbol-keyed `cellComponents` must bypass prototype sharing and preserve custom behavior.
+    const symComp = Symbol('symCellComp')
+    const customFlexHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: {
+        FlexRender: () => 'CUSTOM_CELL_FLEX',
+      },
+      headerComponents: {
+        FlexRender: () => 'CUSTOM_HEADER_FLEX',
+      },
+    })
+    const symCellHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: {
+        [symComp]: (c: Cell<typeof stockFeatures, Data>) => `SYM:${c.id}`,
+      } as Record<string, (c: Cell<typeof stockFeatures, Data>) => string>,
+    })
+
+    let customCellProto!: object
+    let customHeaderProto!: object
+    let symCellProto!: object
+
+    class EdgeHookHost extends LitElement {
+      private appCustom = customFlexHook.useAppTable(this, {
+        data,
+        columns: plainCols,
+        getRowId: (r) => r.id,
+      })
+      private appSym = symCellHook.useAppTable(this, {
+        data,
+        columns: plainCols,
+        getRowId: (r) => r.id,
+      })
+
+      createRenderRoot() {
+        return this
+      }
+
+      protected render() {
+        const tc = this.appCustom.table()
+        const ts = this.appSym.table()
+        const cCell = tc.getRowModel().rows[0]!.getAllCells()[0]!
+        const cHeader = tc.getHeaderGroups()[0]!.headers[0]!
+        const sCell = ts.getRowModel().rows[0]!.getAllCells()[0]!
+        customCellProto = Object.getPrototypeOf(cCell) as object
+        customHeaderProto = Object.getPrototypeOf(cHeader) as object
+        symCellProto = Object.getPrototypeOf(sCell) as object
+
+        return html`
+          <output aria-label="CustomCellFlex">
+            ${tc.AppCell(cCell, (c) => c.FlexRender())}
+          </output>
+          <output aria-label="CustomHeaderFlex">
+            ${tc.AppHeader(cHeader, (h) => h.FlexRender())}
+          </output>
+          <output aria-label="CustomFooterFlex">
+            ${tc.AppFooter(cHeader, (h) => h.FlexRender())}
+          </output>
+          <output aria-label="SymCellComp">
+            ${ts.AppCell(
+              sCell,
+              (c) => (c as unknown as Record<symbol, () => string>)[symComp]!(),
+            )}
+          </output>
+        `
+      }
+    }
+
+    const edgeEl = mount<EdgeHookHost>(EdgeHookHost)
+    await edgeEl.updateComplete
+    expect(outputText('CustomCellFlex')).toBe('CUSTOM_CELL_FLEX')
+    expect(outputText('CustomHeaderFlex')).toBe('CUSTOM_HEADER_FLEX')
+    expect(outputText('CustomFooterFlex')).toBe('CUSTOM_HEADER_FLEX')
+    expect(outputText('SymCellComp')).toBe('SYM:1_name')
+    expect(Object.hasOwn(customCellProto, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(customHeaderProto, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(symCellProto, 'FlexRender')).toBe(false)
+  })
 })
