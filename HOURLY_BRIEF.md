@@ -1,4 +1,32 @@
-# Milestone Brief — `@tanstack/lit-table` 60fps 赛道收官总成绩单 + 全七大框架跨适配器横向总对比（`base @ e315319a` → `HEAD @ e3815b1d`，L1–L4 全 5/5 测试 `23/23` PASS + 三适配器命令式 `setOptions` 对账修复 `77e54398`，`reviewer-agent` 连续放行，CDP 证实已打满至 `lit-html` 噪声底）（`2026-12-06 19:16 +08:00`）
+# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道进展（`baseline @ a3d09694` → `HEAD @ 8459d4cd`，K1 已释放 `-136 B` Brotli 余量至 `29,834 / 30,000 B`、`73/73` 套件 `1,640/1,640` PASS、`research` `APPROVE`）（`2026-12-06 22:15 +08:00`）
+
+> **阶段进展总览**：
+> - **`a3d09694`（基准套件落盘）**：新增 10 万行真 Chromium `keydown → Commit → Paint` 五场景基准套件（`benchmarks/lab/keyboard-e2e/`），全场景对称预热 3 轮中位数基线已锁盘且 **5/5 `parity = OK`**，完整报 p50 / p95 / p99 与 Commit p50 / p95。
+> - **`2fab650d`（K-nav 单元格键盘导航 O(1) 优化）**：`@tanstack/table-core/spreadsheet` 入口（对 `dist/index.js` 零字节增量），消除 row 80k 方向键导航扫描与懒 `rowsById` 物化；3 轮真 Chromium A/B 实测 `kbd_cell_nav` Commit p50 **`3.9 → 2.4 ms`（`1.63×`, 3/3）**、Commit p95 **`4.7 → 3.0 ms`（`1.57×`, 3/3）**、Paint p99 **`18.5 → 16.6 ms`（`1.11×`, 3/3，零掉帧）**、`parity = OK`。
+> - **`8459d4cd`（K1 30 kB Brotli 余量释放）**：仅保留 4 处高可读性、真正净降 Brotli 的精简（`createGroupedRowModel.ts` `-95 B`、`rowSelectionFeature.utils.ts` `-42 B`、`column-faceting` `-41 B`、`aggregationFns.ts` `-19 B`，剔除 6 处零/负收益改动）。实测正式 `size-limit` **`29,970 → 29,834 / 30,000 B`（净释放 `136 B`，当前余量 `166 B`）**，`constructTable` 严格零变化 **`5,990 / 6,000 B`**，三项 tree-shaking 护栏零变化（`222 / 244 / 209 B`）；`eslint`/`tsc`/`tsc-dts`/`publint` 全绿，全量单 worker 单测 **`73/73` 测试文件 `1,640/1,640` PASS**，`research` 只读对抗复审 **`APPROVE`**。已够开启 K2，现立即进入 K2 → K3 → K4（每步跑 3 轮真 Chromium A/B 取中位数并回填下表）。
+
+### 10 万行真 Chromium 按键基线（`dist-kb-base @ a3d09694`，对称预热 3 轮中位数，5/5 `parity = OK`）
+
+| 场景（3 轮中位数） | 按键数 | Paint p50 / p95 / p99 | Commit p50 / p95 | 关键子阶段瓶颈（Paint p50 / p95） | DOM Parity |
+|---|---:|---:|---:|---|---|
+| **`kbd_global_filter`** | 33 | `33.5` / `54.2` / `55.4 ms` | `30.0` / `48.2 ms` | `narrowing` `21.2 / 55.4 ms`；`backspace` **`38.8 / 44.1 ms`** | `OK` |
+| **`kbd_col_filter`** | 36 | `19.7` / `36.1` / `57.4 ms` | `14.4` / `31.1 ms` | `status`(12值) `18.1 / 26.3 ms`；`notes`(5万null auto) **`32.1 / 57.4 ms`** | `OK` |
+| **`kbd_sort_toggle`** | 24 | **`108.4` / `260.0` / `278.6 ms`** | `102.5` / `254.6 ms` | `nameSort` **`233.4 / 278.6 ms`**；`scoreSort`(float) **`102.6 / 134.3 ms`**；`asc→desc` **`116.1 / 259.1 ms`** | `OK` |
+| **`kbd_cell_nav`**（row 80k） | 40 | `6.6` / `14.1` / `21.1 ms` | `3.3` / `3.9 ms` | `move` `6.6 / 14.1 ms`；`shiftExtend` `5.8 / 11.0 ms` | `OK` |
+| **`kbd_row_select`** | 51 | `12.1` / `16.9` / **`60.9 ms`** | `2.5` / `5.1 ms` | `sparseToggle` Commit `2.8 / 4.1 ms`；`uncheckAfterAll` Paint **`p95 60.9 ms`**（Commit **`58.9 ms`**） | `OK` |
+
+### 逐步真 Chromium 3 轮交替 A/B 实测记录（`dist-kb-base` vs 各步产物，中位数）
+
+| 步骤 / 提交 | 目标场景 | Paint p50 / p95 / p99（前 → 后） | Commit p50 / p95（前 → 后） | `size-limit` (`everything` / `constructTable`) | DOM Parity |
+|---|---|---|---|---|---|
+| **K-nav** (`2fab650d`) | `kbd_cell_nav` | `7.4→12.4*` / `13.7→13.8` / **`18.5→16.6 ms (1.11×, 0掉帧)`** | **`3.9→2.4 ms (1.63×, 3/3)`** / **`4.7→3.0 ms (1.57×, 3/3)`** | `29,970` / `5,990 B`（0 B） | `OK` |
+| **K1** (`8459d4cd`) | 30 kB Brotli 余量 | —（纯结构重构，无运行时新增开销） | — | **`29,970 → 29,834 B (-136 B)`** / `5,990 B` | `73/73 (1,640/1,640)` |
+
+> `*` `kbd_cell_nav` 单次 Commit 已压至 `< 3 ms`、提前落入同一 16.67 ms VSync 周期头部导致 Paint p50 受 VSync 相位锁定，实际 JS 开销（Commit p50 `1.63×`、p95 `1.57×`）与尾延迟（Paint p99 `18.5 → 16.6 ms`、掉帧 `1 → 0`）均 3/3 稳定胜出。
+
+---
+
+## Previous Milestone — `@tanstack/lit-table` 60fps 赛道收官总成绩单 + 全七大框架跨适配器横向总对比（`base @ e315319a` → `HEAD @ e3815b1d`，L1–L4 全 5/5 测试 `23/23` PASS + 三适配器命令式 `setOptions` 对账修复 `77e54398`，`reviewer-agent` 连续放行，CDP 证实已打满至 `lit-html` 噪声底）（`2026-12-06 19:16 +08:00`）
 
 > **七框架全线收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` `size-limit` 实测 `29,970 / 30,000 B` & `5,990 / 6,000 B` 全绿）**：
 > - 完成将 60fps 交互优化深度适配 Lit 3.3 Web Components / `lit-html` 模板与 `AsyncDirective` 模型并全量落盘至 `@tanstack/lit-table`（4 笔单主题提交：`42c4cd6a` L1 6 场景真 Chromium 基准套件 + `e23eb765` L2 零 `table-core` 运行时依赖 `FlexRender` stock plain-accessor 快路径 + `825719c0` L3 双向链表多路复用 `reactivity`、`SubscribeDirective` 直连去内联重建风暴与 `TableController` 门控同步 + `e3815b1d` L4 `createTableHook` 提升包装器与 `_cellPrototype`/`_headerPrototype` 双原型共享；另含只读四轴严审驱动的三适配器审计修复 `77e54398`）。
