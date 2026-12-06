@@ -1,4 +1,4 @@
-import { callMemoOrStaticFn } from '../../utils'
+import { callMemoOrStaticFn, hasOwn } from '../../utils'
 import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
   checkPlainRows,
@@ -8,6 +8,7 @@ import {
   getTableColumnsVersion,
   isStockFlatRowModel,
   isStockFn,
+  readRowPlainOrCachedValue,
 } from '../../core/internalCache'
 import { isFlatFilteredRowModel } from '../column-filtering/filterRowsUtils'
 import {
@@ -48,17 +49,18 @@ export function forEachGlobalFacetCol<
   }
 }
 
-export function prepareFacetScan<
+export function forEachFacetValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
 >(
   table: Table_Internal<TFeatures, TData>,
   columnId: string,
   flatRows: Array<Row<TFeatures, TData>>,
-  forUnique?: boolean,
-):
-  | readonly [Array<FacetedColumnSpec>, number, unknown, boolean, unknown]
-  | undefined {
+  forUnique: boolean,
+  visit: (value: unknown) => void,
+): void {
+  const rowCount = flatRows.length
+  if (!rowCount) return
   const protoGetValue = getRowProtoGetValue(table)
   const rawUnique = (
     table._rowPrototype as { getUniqueValues?: unknown } | undefined
@@ -88,7 +90,7 @@ export function prepareFacetScan<
   } else {
     forEachGlobalFacetCol(table, getFlatColMap(table), push)
   }
-  if (!cols.length) return undefined
+  if (!cols.length) return
   const columnsVersion = getTableColumnsVersion(table)
   const allPlainVC =
     stockProto !== undefined &&
@@ -99,7 +101,37 @@ export function prepareFacetScan<
       protoGetValue,
       plainIds.length === 1 ? plainIds[0]! : plainIds,
     ) === 1
-  return [cols, columnsVersion, protoGetValue, allPlainVC, protoGetUnique]
+  const colCount = cols.length
+  for (let i = 0; i < rowCount; i++) {
+    const row = flatRows[i]!
+    const isStockUnique =
+      !forUnique ||
+      (protoGetUnique !== undefined &&
+        row.getUniqueValues === protoGetUnique &&
+        !hasOwn(row, '_uniqueValuesCache'))
+    const orig = allPlainVC
+      ? (row.original as Record<string, unknown> | null | undefined)
+      : undefined
+    for (let c = 0; c < colCount; c++) {
+      const col = cols[c]!
+      if (forUnique && (col[2] || !isStockUnique)) {
+        const values = row.getUniqueValues(col[0]) as Array<unknown> | undefined
+        if (values) for (let j = 0; j < values.length; j++) visit(values[j])
+      } else {
+        visit(
+          allPlainVC && col[1] !== undefined
+            ? orig?.[col[1]]
+            : readRowPlainOrCachedValue(
+                row,
+                col[0],
+                col[1],
+                columnsVersion,
+                protoGetValue,
+              ),
+        )
+      }
+    }
+  }
 }
 
 export function toFacetNumber(raw: unknown): number {

@@ -18,6 +18,7 @@ import {
   markGroupedGetValue,
   readRowGroupingValue,
   readRowPlainOrCachedValue,
+  sameArray,
   setGroupedRowClonedResolver,
   setGroupedRowRawRows,
 } from '../../core/internalCache'
@@ -94,8 +95,7 @@ export function createGroupedRowModel<
           : grouping.map((id) => table.getColumn(id))
         if (
           cols !== customCols &&
-          (cols?.length !== customCols?.length ||
-            cols!.some((c, i) => c !== customCols![i]))
+          (!cols || !customCols || !sameArray(cols, customCols))
         ) {
           customCols = cols
           nonPlainGen++

@@ -1,6 +1,7 @@
 import { hasOwn, makeObjectMap } from '../../utils'
 import {
   checkPlainRows,
+  getColAccessorKey,
   getGroupedRowClonedResolver,
   getGroupedRowRawRows,
   getModelFlatRows,
@@ -107,7 +108,7 @@ export function getTableGroupAggSig<
     }
     sig.push(
       col.id,
-      getPlainAccessorKey(col) ?? col.accessorFn,
+      getColAccessorKey(col),
       def.getGroupingValue,
       def.aggregationFn,
       resolveMaxAggregationDepth(def.maxAggregationDepth),
@@ -625,11 +626,11 @@ export function aggregateColumnValue<
             else if (counts) {
               const n = typeof v === 'number' ? v : toMeanNumber(v)
               if (!Number.isNaN(n)) {
-                sums![g] = sums![g]! + n
-                counts[g] = counts[g]! + 1
+                sums![g]! += n
+                counts[g]!++
               }
             } else if (typeof v === 'number') {
-              sums![g] = sums![g]! + v
+              sums![g]! += v
             }
           }
           for (const g of eligible) {
@@ -821,16 +822,17 @@ export function column_getAggregationValue<
   if (providedResult) return providedResult.value as any
   if (table.options.manualAggregation) return undefined
 
-  if (rows !== undefined || !isStockFn(table.getColumn)) {
-    return aggregateColumnValue({
+  const model = rows === undefined ? table.getPreGroupedRowModel() : undefined
+  const compute = () =>
+    aggregateColumnValue({
       column: column as any,
       maxDepth: resolvedMaxDepth,
-      rows: rows ?? table.getPreGroupedRowModel().rows,
+      rows: rows ?? model!.rows,
       uniqueRows: rows === undefined,
     }) as any
-  }
 
-  const model = table.getPreGroupedRowModel()
+  if (!model || !isStockFn(table.getColumn)) return compute()
+
   const colId = column.id
   const isCanonical = (table.getColumn(colId) as unknown) === column
   const colHost = column as unknown as { _agv?: FooterAggCacheEntry }
@@ -848,12 +850,7 @@ export function column_getAggregationValue<
     return prev[4] as ColumnAggregationValue<TFeatures>
   }
 
-  const value = aggregateColumnValue({
-    column: column as any,
-    maxDepth: resolvedMaxDepth,
-    rows: model.rows,
-    uniqueRows: true,
-  })
+  const value = compute()
   const entry: FooterAggCacheEntry = [
     aggGen,
     isCanonical && aggPlain[0] ? 0 : curColsVer,
@@ -863,7 +860,7 @@ export function column_getAggregationValue<
   ]
   if (isCanonical) footers[colId] = entry
   else colHost._agv = entry
-  return value as any
+  return value
 }
 
 /** Implements `cell.getIsAggregated()` for synthetic grouped rows. */

@@ -1,8 +1,7 @@
 import { tableMemo } from '../../utils'
-import { readRowPlainOrCachedValue } from '../../core/internalCache'
 import {
+  forEachFacetValue,
   getFacetedMemoDeps,
-  prepareFacetScan,
   toFacetNumber,
 } from './facetedMemoDeps'
 import type { Table, Table_Internal } from '../../types/Table'
@@ -25,49 +24,21 @@ export function createFacetedMinMaxValues<
     const table = _table as unknown as Table_Internal<TFeatures, TData>
     return tableMemo({
       feature: 'columnFacetingFeature',
-      fn: (flatRows): undefined | [number, number] => {
-        const rowCount = flatRows.length
-        const scan = rowCount
-          ? prepareFacetScan(table, columnId, flatRows)
-          : undefined
-        if (!scan) return undefined
-
-        const [cols, columnsVersion, protoGetValue, allPlainVC] = scan
-        const colCount = cols.length
-
-        let facetedMinValue = Infinity
-        let facetedMaxValue = -Infinity
-        let foundAny = false
-
-        for (let i = 0; i < rowCount; i++) {
-          const row = flatRows[i]!
-          const orig = allPlainVC
-            ? (row.original as Record<string, unknown> | null | undefined)
-            : undefined
-          for (let c = 0; c < colCount; c++) {
-            const col = cols[c]!
-            const raw =
-              allPlainVC && col[1] !== undefined
-                ? orig?.[col[1]]
-                : readRowPlainOrCachedValue(
-                    row,
-                    col[0],
-                    col[1],
-                    columnsVersion,
-                    protoGetValue,
-                  )
-            const value = typeof raw === 'number' ? raw : toFacetNumber(raw)
-            if (value < facetedMinValue) facetedMinValue = value
-            if (value > facetedMaxValue) facetedMaxValue = value
-            if (value === value) foundAny = true
-          }
-        }
-
-        return foundAny ? [facetedMinValue, facetedMaxValue] : undefined
-      },
+      table,
       fnName: 'table.getFacetedMinMaxValues',
       memoDeps: () => getFacetedMemoDeps(table, columnId),
-      table,
+      fn: (flatRows): undefined | [number, number] => {
+        let facetedMinValue = Infinity
+        let facetedMaxValue = -Infinity
+        forEachFacetValue(table, columnId, flatRows, false, (raw) => {
+          const value = toFacetNumber(raw)
+          if (value < facetedMinValue) facetedMinValue = value
+          if (value > facetedMaxValue) facetedMaxValue = value
+        })
+        return facetedMinValue <= facetedMaxValue
+          ? [facetedMinValue, facetedMaxValue]
+          : undefined
+      },
     })
   }
 }
