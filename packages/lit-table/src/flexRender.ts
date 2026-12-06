@@ -1,3 +1,9 @@
+import {
+  renderCellDirect,
+  renderFooterDirect,
+  renderHeaderDirect,
+} from './flexRenderDirect'
+import { getTableStockTracker } from './stockDefaultsProbe'
 import type {
   Cell,
   CellData,
@@ -103,43 +109,19 @@ export function FlexRender<
   TData extends RowData,
   TValue extends CellData = CellData,
 >(props: FlexRenderProps<TFeatures, TData, TValue>): LitRenderable {
-  if ('cell' in props && props.cell) {
-    const cell = props.cell
-    const columnDef = cell.column.columnDef
-    const groupingCell = cell as typeof cell & {
-      getIsAggregated?: () => boolean
-      getIsPlaceholder?: () => boolean
-    }
-    const groupingColumnDef = columnDef as typeof columnDef & {
-      aggregatedCell?: typeof columnDef.cell
-    }
-
-    if (groupingCell.getIsAggregated?.()) {
-      return flexRender(
-        groupingColumnDef.aggregatedCell ?? columnDef.cell,
-        cell.getContext(),
-      )
-    }
-
-    if (groupingCell.getIsPlaceholder?.()) {
-      return null
-    }
-
-    return flexRender(columnDef.cell, cell.getContext())
+  const cell = props.cell
+  if (cell) {
+    return renderCellDirect(cell, getTableStockTracker(cell.table))
   }
 
-  if ('header' in props && props.header) {
-    return flexRender(
-      props.header.column.columnDef.header,
-      props.header.getContext(),
-    )
+  const header = props.header
+  if (header) {
+    return renderHeaderDirect(header, getTableStockTracker(header.column.table))
   }
 
-  if ('footer' in props && props.footer) {
-    return flexRender(
-      props.footer.column.columnDef.footer,
-      props.footer.getContext(),
-    )
+  const footer = props.footer
+  if (footer) {
+    return renderFooterDirect(footer)
   }
 
   return null

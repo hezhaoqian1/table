@@ -1,15 +1,31 @@
-import { constructTable } from '@tanstack/table-core'
+import {
+  constructColumn,
+  constructTable,
+  coreFeatures,
+} from '@tanstack/table-core'
 import { createRenderPhaseSource } from '@tanstack/table-core/reactivity'
 import {
+  table_getDefaultColumnDef,
   table_publishExternalState,
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
 import { shallow } from '@tanstack/lit-store'
 import { litReactivity } from './reactivity'
-import { FlexRender } from './flexRender'
+import { renderFlexRenderWithTracker } from './flexRenderDirect'
+import {
+  bindTableStockTracker,
+  createTableStockTracker,
+  registerStockDefaultsProbe,
+} from './stockDefaultsProbe'
 
 import { subscribe } from './subscribe-directive'
+import type { FlexRender, FlexRenderProps, LitRenderable } from './flexRender'
 import type {
+  StockDefaultsProbeResult,
+  TableStockTracker,
+} from './stockDefaultsProbe'
+import type {
+  CellData,
   RowData,
   Table,
   TableFeatures,
@@ -17,6 +33,145 @@ import type {
   TableState,
 } from '@tanstack/table-core'
 import type { ReactiveController, ReactiveControllerHost } from 'lit'
+
+function probeStockDefaults(): StockDefaultsProbeResult {
+  const probeTable = {
+    _features: {},
+    _columnInstanceInitFns: [],
+    options: {},
+    getDefaultColumnDef: () => ({}),
+  } as never
+  const defaultDef = table_getDefaultColumnDef(probeTable)
+  const probeColumn = constructColumn(
+    probeTable,
+    { accessorKey: '__probe__' } as never,
+    0,
+  )
+  return {
+    cell: defaultDef.cell,
+    header: defaultDef.header,
+    plainAccessor: probeColumn.accessorFn,
+  }
+}
+
+function hasAllStockCoreFeatures(
+  features: Record<string, unknown> | undefined,
+): boolean {
+  return Boolean(
+    features &&
+    features.coreCellsFeature === coreFeatures.coreCellsFeature &&
+    features.coreColumnsFeature === coreFeatures.coreColumnsFeature &&
+    features.coreHeadersFeature === coreFeatures.coreHeadersFeature &&
+    features.coreRowModelsFeature === coreFeatures.coreRowModelsFeature &&
+    features.coreRowsFeature === coreFeatures.coreRowsFeature &&
+    features.coreTablesFeature === coreFeatures.coreTablesFeature,
+  )
+}
+
+function attachStockCaptureHooks(
+  reactivity: object,
+  tracker: TableStockTracker,
+): {
+  cleanupTableHook: () => void
+  cleanupAllHooks: () => void
+  getCapturedColumnFn: () => unknown
+} {
+  let capturedGetColumn: unknown
+
+  // Capture stock methods right after `coreFeatures` run and before any
+  // optional/custom feature runs WITHOUT installing accessor descriptors on
+  // `_cellPrototype`/`_headerPrototype`/`_rowPrototype`, keeping all entity
+  // prototypes in V8 fast-properties mode.
+  Object.defineProperty(reactivity, 'constructTableAPIs', {
+    configurable: true,
+    enumerable: false,
+    value(t: { _features?: Record<string, unknown>; getColumn?: unknown }) {
+      if (
+        hasAllStockCoreFeatures(t._features) &&
+        typeof t.getColumn === 'function'
+      ) {
+        capturedGetColumn = t.getColumn
+      }
+    },
+  })
+
+  Object.defineProperty(reactivity, 'assignCellPrototype', {
+    configurable: true,
+    enumerable: false,
+    value(
+      proto: {
+        getContext?: unknown
+        renderValue?: unknown
+        getValue?: unknown
+      },
+      t: { _features?: Record<string, unknown> },
+    ) {
+      delete (reactivity as { assignCellPrototype?: unknown })
+        .assignCellPrototype
+      if (hasAllStockCoreFeatures(t._features)) {
+        if (typeof proto.getContext === 'function') {
+          tracker.cellGetContext = proto.getContext
+        }
+        if (typeof proto.renderValue === 'function') {
+          tracker.cellRenderValue = proto.renderValue
+        }
+        if (typeof proto.getValue === 'function') {
+          tracker.cellGetValue = proto.getValue
+        }
+      }
+    },
+  })
+
+  Object.defineProperty(reactivity, 'assignHeaderPrototype', {
+    configurable: true,
+    enumerable: false,
+    value(
+      proto: { getContext?: unknown },
+      t: { _features?: Record<string, unknown> },
+    ) {
+      delete (reactivity as { assignHeaderPrototype?: unknown })
+        .assignHeaderPrototype
+      if (
+        hasAllStockCoreFeatures(t._features) &&
+        typeof proto.getContext === 'function'
+      ) {
+        tracker.headerGetContext = proto.getContext
+      }
+    },
+  })
+
+  Object.defineProperty(reactivity, 'assignRowPrototype', {
+    configurable: true,
+    enumerable: false,
+    value(
+      proto: { getValue?: unknown },
+      t: { _features?: Record<string, unknown> },
+    ) {
+      delete (reactivity as { assignRowPrototype?: unknown }).assignRowPrototype
+      if (
+        hasAllStockCoreFeatures(t._features) &&
+        typeof proto.getValue === 'function'
+      ) {
+        tracker.rowGetValue = proto.getValue
+      }
+    },
+  })
+
+  return {
+    cleanupTableHook: () => {
+      delete (reactivity as { constructTableAPIs?: unknown }).constructTableAPIs
+    },
+    cleanupAllHooks: () => {
+      delete (reactivity as { constructTableAPIs?: unknown }).constructTableAPIs
+      delete (reactivity as { assignCellPrototype?: unknown })
+        .assignCellPrototype
+      delete (reactivity as { assignHeaderPrototype?: unknown })
+        .assignHeaderPrototype
+      delete (reactivity as { assignRowPrototype?: unknown }).assignRowPrototype
+    },
+    getCapturedColumnFn: () => capturedGetColumn,
+  }
+}
 
 /**
  * The extended table type returned by the Lit adapter.
@@ -140,6 +295,7 @@ export class TableController<
   private _hasSelector = false
   private _latestSelector?: (state: TableState<TFeatures>) => unknown
   private _lastSelected: unknown
+  private _boundFlexRender?: typeof FlexRender
 
   constructor(host: ReactiveControllerHost) {
     ;(this.host = host).addController(this)
@@ -166,10 +322,16 @@ export class TableController<
     selector?: (state: TableState<TFeatures>) => TSelected,
   ): LitTable<TFeatures, TData, TSelected> {
     if (!this._table) {
+      registerStockDefaultsProbe(probeStockDefaults)
+      const reactivity = litReactivity()
+      const stockTracker = createTableStockTracker()
+      const { cleanupTableHook, cleanupAllHooks, getCapturedColumnFn } =
+        attachStockCaptureHooks(reactivity, stockTracker)
+
       const mergedOptions: TableOptions<TFeatures, TData> = {
         ...tableOptions,
         features: {
-          coreReactivityFeature: litReactivity(),
+          coreReactivityFeature: reactivity,
           ...tableOptions.features,
         },
         mergeOptions: (
@@ -183,7 +345,32 @@ export class TableController<
         },
       }
 
-      this._table = constructTable(mergedOptions)
+      try {
+        this._table = constructTable(mergedOptions)
+      } catch (err) {
+        cleanupAllHooks()
+        throw err
+      } finally {
+        cleanupTableHook()
+      }
+
+      const capturedGetColumn = getCapturedColumnFn()
+      if (
+        capturedGetColumn !== undefined &&
+        this._table.getColumn === capturedGetColumn
+      ) {
+        stockTracker.tableGetColumn = capturedGetColumn
+      }
+      bindTableStockTracker(this._table, stockTracker)
+
+      const coreTable = this._table
+      this._boundFlexRender = function BoundFlexRender<
+        TF extends TableFeatures,
+        TD extends RowData,
+        TV extends CellData = CellData,
+      >(props: FlexRenderProps<TF, TD, TV>): LitRenderable {
+        return renderFlexRenderWithTracker(props, coreTable, stockTracker)
+      } as typeof FlexRender
 
       this._rootSource = createRenderPhaseSource<TableState<TFeatures>>(
         this._table.store,
@@ -222,7 +409,7 @@ export class TableController<
     return {
       ...this._table,
       subscribe,
-      FlexRender,
+      FlexRender: this._boundFlexRender!,
       get state() {
         return (selector?.(renderSnapshot) ?? renderSnapshot) as TSelected
       },
