@@ -1,15 +1,19 @@
-# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道进展（`baseline @ a3d09694` → `HEAD @ f131193a`，K2 已合入并推送：`kbd_global_filter` p50 **`31.5 → 12.2 ms (2.58×)`**、`kbd_col_filter` p50 **`18.9 → 11.2 ms (1.69×)`** / p99 **`48.5 → 29.9 ms (1.62×)`**、`size-limit 29,942 / 30,000 B`、`73/73` `1,647/1,647` PASS、`research` `APPROVE`）（`2026-12-06 23:10 +08:00`）
+# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道进展（`baseline @ a3d09694` → `HEAD @ 03c82865`，四轴审计 P0/P1 全清 + `K3a` 零回退 Float64 `DataView` 基数排序落盘推送：`kbd_sort_toggle` p50 **`96.5 → 24.7 ms (3.91×)`** / Commit **`90.0 → 15.5 ms (5.81×)`**、`kbd_global_filter` p50 **`33.1 → 12.2 ms (2.71×)`**、`kbd_col_filter` p50 **`20.7 → 12.4 ms (1.67×)`** / p99 **`57.5 → 28.6 ms (2.01×)`**、`size-limit 29,958 / 30,000 B`）（`2026-12-07 02:40 +08:00`）
 
 > **阶段进展总览**：
 > - **`a3d09694`（基准套件落盘）**：新增 10 万行真 Chromium `keydown → Commit → Paint` 五场景基准套件（`benchmarks/lab/keyboard-e2e/`），全场景对称预热 3 轮中位数基线已锁盘且 **5/5 `parity = OK`**，完整报 p50 / p95 / p99 与 Commit p50 / p95。
 > - **`2fab650d`（K-nav 单元格键盘导航 O(1) 优化）**：`@tanstack/table-core/spreadsheet` 入口（对 `dist/index.js` 零字节增量），消除 row 80k 方向键导航扫描与懒 `rowsById` 物化；3 轮真 Chromium A/B 实测 `kbd_cell_nav` Commit p50 **`3.9 → 2.4 ms`（`1.63×`, 3/3）**、Commit p95 **`4.7 → 3.0 ms`（`1.57×`, 3/3）**、Paint p99 **`18.5 → 16.6 ms`（`1.11×`, 3/3，零掉帧）**、`parity = OK`。
 > - **`8459d4cd`（K1 30 kB Brotli 余量释放）**：保留 4 处高可读性精简，正式 `size-limit` 从 **`29,970 → 29,834 / 30,000 B`（净释放 `136 B`）**，`constructTable 5,990 / 6,000 B` 零变化，`73/73` `1,640/1,640` PASS，`research` `APPROVE`。
-> - **`f131193a`（K2 键盘筛选优化：共享首非空值缓存 + 列自适应字典 + 8 槽前缀/退格栈）**：
->   - **基线 10 万行逐键分段与 CDP 剖析**（`dist-kb-base`）：
->     - `kbd_global_filter`：PostCommit→Paint（排版绘制+VSync）仅 `2.1–6.9 ms/键`，`keydown→Commit` 占 85–92%；活跃 JS 中 `createFilteredRowModel` + `chk` 占 **`232.0 / 279.5 ms`（83.0%）**，5 次退格每次重扫 10 万行（Commit `31.9–36.3 ms`）。
->     - `kbd_col_filter`：PostCommit→Paint 仅 `4.9–7.9 ms/键`；活跃 JS 中 **`column_getAutoFilterFn` + `row_getValue`** 占 **`100.18 / 249.7 ms`（40.1%，每键 3 次重扫 `notes` 前 5 万 null 行）**，列筛选无字典/无窄化栈占 **`84.91 / 249.7 ms`（34.0%）**。
->   - **优化方案**：(1) 在 `core/internalCache.ts` 抽取共享 `getFirstColumnValue`（`/* @__PURE__ */` WeakMap，100% tree-shake 出 `constructTable`）供 `globalFilteringFeature` 与 `column_getAutoFilterFn` 共用；(2) 将 `makeDictStrChecker` 自适应列字符串字典复用到列字符串筛选并统一 `globalMatcher` 进 `resolvedColumnFilters` 主循环；(3) 将 1 槽全局窄化升级为 8 槽有界前缀/退格栈（支持全局与单列 `includesString`/`includesStringSensitive`，严格门控 `activeCount === 1 && canFuseCols`、`isExactHit` 非别名重建与非 bitset 回退）。
->   - **验证门禁**：正式 `size-limit` **`29,942 / 30,000 B`**（`constructTable 5,990 / 6,000 B` 零变化，三项 tree-shaking `222 / 244 / 209 B` 零变化），`eslint`/`tsc`/`tsc-dts`/`publint` 全绿，新增 7 组 K2 专项回归用例，`73/73` 测试文件 `1,647/1,647` PASS（1 项无关 `cell-spanning` 墙钟抖动单独复跑 2/2 通过），`research` 二审 **`APPROVE`**。现立即切入 K3（先量透 10 万行排序切换分段与 CDP 剖析再动手）。
+> - **`f131193a`（K2 键盘筛选优化）**：共享 `getFirstColumnValue` + 自适应列字符串字典 + 8 槽前缀/退格栈，`size-limit 29,942 / 30,000 B`、`73/73` `1,647/1,647` PASS；后经 `research`（`8a404416`）独立四轴严审并在下方拆为 4 笔单主题提交逐一修复闭环。
+> - **四轴只读严审（`research` `8a404416`）与 4 笔单主题拆分提交（全部推送 `github/ai-lab/table-core-perf`）**：
+>   - **1. `c2d478f8`（`K1b` 缓存与共享行模型 helper + `P0-2` 修复，15 文件）**：抽取 `getCachedRowCells`（先 `compute()` 再写 `slot[1..3]` 防异常污染，`P0-2` 补单测）、`getPinnedPositionMap`、`copyObjectMap`、`cloneRowObject`、`indexRowsById`、`getRawOrSubRows`、`getModelFlatRows`、`createLazyRowModel`，清理 `RowCellCacheEntry` 过期字段（`P2-5`）。`size-limit` **`29,855 / 30,000 B`（`-87 B`）**，21 组相关测试 **`656/656` PASS**，3 轮 Chromium A/B（`k2` vs `k1b`，`kbd_cell_nav`/`kbd_row_select`）`0.99–1.03×` 零回退（`uncheckAfterAll` p99 3/3 严格跟随先后槽位 GC 触发，Commit p50 `5.0→4.1 ms`），`parity = OK`。
+>   - **2. `f2a8c14d`（过滤与分面审计修复，6 文件）**：按 TDD 先补红灯复现再修复 **`P0-3`**（`narrowKey` 补齐 `protoGetValue`/`isStockFn(table.getColumn)`/`getColAccessorKey`）、**`P0-4`**（`getFirstColumnValue` 首行 O(1) 实时直读，仅 `len >= 64` 且前导 null `>= 64` plain scan 缓存 `firstIdx` 并命中复读+失效删除）、**`P0-1`**（保留 `flatById ? flatById[f.id] : table.getColumn(f.id)` 并补回归）、**`P1-3`**（`equalsStringSensitive` 直连 `===` 免字典、`makeDictStrChecker` 延迟至 `!isExactHit` 并按 `loopCount >= 256` 门控）、**`P2-1`**（无过滤早退不物化自定义 `flatRows`）、**`P2-2`**（0 命中根槽位优先淘汰），复用 `createLazyRowModel`/`cloneRowObject`/`getColAccessorKey`/`sameArray`。`size-limit` **`29,950 / 30,000 B`**，`6/6` 测试 **`187/187` PASS**。
+>   - **3. `4658867c`（`K-nav` `P1-4` + `K1` `P1-5` 修复，3 文件）**：TDD 先红后绿修复 `resolveRowIndex`/`findRowIndexInModel` 对 stock 默认 ID 表缺失/跨页 `rowId` 回退触发懒 `coreRowModel.rowsById` 物化（`0 B` 进 `dist/index.js`）；修复 `aggregationFns.ts` `reduceRange` 对 `Date` 双重 `instanceof Date` + `getTime()`。`size-limit` **`29,956 / 30,000 B`（`+6 B`）**，`3/3` 测试 **`117/117` PASS**。
+>   - **4. `03c82865`（`K3a` 零回退 Float64 `DataView` 基数排序，2 文件）**：
+>     - **基线 10 万行 `kbd_sort_toggle` 分段与 CDP 剖析（`dist-kb-base`）**：`name`（`sortFn_alphanumeric`，10 万唯一串）`asc` Paint `263.6 ms` = Commit `256.3 ms`（排序 `~252.7 ms` / 95.9%）+ Paint `7.3 ms`；`desc` `270.3 ms`；`none` `11.2 ms`（纯 React+绘制底）；活跃 JS 中 `compareAlphanumeric` `36.6%` + TimSort `32.1%` + 内层闭包 `26.0%` = `94.8%`。`score`（`sortFn_basic`，10 万 float64）`asc` `130.2 ms` / `desc` `121.1 ms` / `none` `9.6 ms`，排序占 `90.8%`（因首行 `(v0 | 0) !== v0` 直接退回 TimSort）。
+>     - **放弃旧统一无字典草案（`P1-2`）**：去掉 `dict`/`int32` 虽能加速 `name` 但导致 12 值 CJK `74.0 vs 4.88 ms`（~15× 回退）、ISO 日期 `102.6 vs 82.2 ms`、`status` `0.46×`、`0..999` 小整数 `0.15×` 且体积超线 `30,039 B`。
+>     - **`K3a` 零回退实现**：在 `createSortedRowModel.ts` 复用 `K1b` helper（`cloneRowObject`/`createLazyRowModel`/`indexRowsById`/`copyObjectMap`/`getRawOrSubRows`/`getColAccessorKey`），**完整保留 `dict <= 2048` + 单字 `int32` + O(1) `v0` 预检**（同时 O(1) 拒掉 `bigint`/`boolean`/`Date-under-basic`/`NaN`），仅在遇到非 `int32` 浮点或 `Date` 时升级至统一 `DataView` 2-word IEEE-754 bit-flip LSD 基数排序（含首行 int/null 后接 float 的 `i = -1` 重扫与 `!twoWords` 状态 getter 防护）。
+>     - **验证**：`size-limit` **`29,958 / 30,000 B`（仅 `+2 B`，余量 `42 B`，`constructTable 5,990 / 6,000 B`）**，`eslint`/`tsc`/`tsc-dts`/`publint` 全绿，对抗 fuzz **`530/530` 零失败**，**23 用例 10 万行多分布 `23/23 PARITY OK`**（`score asc` **`109.1→24.8 ms 4.40×`**、`scoreNullLead` **`9.22×/9.98×`**、`scoreIntLead` **`5.57×`**、`multi [status,score]` **`9.45×`**、`smallInt/amount/bigInt` `2.29–2.52×`、`cjk12`/`isoDate`/`status` 全部留在 `dict` 快路径），`5/5` 排序 Vitest **`224/224` PASS**。待 `research` 复审放行后推进 `K4`（`kbd_row_select` p99 `55–61 ms`），并按需评估 `K1c` + `K3b`（`nameSort` `~210 ms`）。
 
 ### 10 万行真 Chromium 按键基线（`dist-kb-base @ a3d09694`，对称预热 3 轮中位数，5/5 `parity = OK`）
 
@@ -21,7 +25,7 @@
 | **`kbd_cell_nav`**（row 80k） | 40 | `6.6` / `14.1` / `21.1 ms` | `3.3` / `3.9 ms` | `move` `6.6 / 14.1 ms`；`shiftExtend` `5.8 / 11.0 ms` | `OK` |
 | **`kbd_row_select`** | 51 | `12.1` / `16.9` / **`60.9 ms`** | `2.5` / `5.1 ms` | `sparseToggle` Commit `2.8 / 4.1 ms`；`uncheckAfterAll` Paint **`p95 60.9 ms`**（Commit **`58.9 ms`**） | `OK` |
 
-### 逐步真 Chromium 3 轮交替 A/B 实测记录（`dist-kb-base` vs 各步产物，中位数）
+### 逐步真 Chromium 3 轮交替 A/B 实测记录（`dist-kb-base` vs 各步产物，中位数；`K1b` 为 `k2` vs `k1b` 回归对照）
 
 | 步骤 / 提交 | 目标场景 | Paint p50 / p95 / p99（前 → 后） | Commit p50 / p95（前 → 后） | `size-limit` (`everything` / `constructTable`) | DOM Parity |
 |---|---|---|---|---|---|
@@ -29,8 +33,14 @@
 | **K1** (`8459d4cd`) | 30 kB Brotli 余量 | —（纯结构重构，无运行时新增开销） | — | **`29,970 → 29,834 B (-136 B)`** / `5,990 B` | `73/73 (1,640/1,640)` |
 | **K2** (`f131193a`) | `kbd_global_filter` | **`31.5→12.2 ms (2.58×)`** / `45.8→45.7` / `56.4→58.6 ms`（`bksp` **`34.1→9.6` / p95 `44.6→13.9 ms 3.21×`**） | **`27.6→6.4 ms (4.31×, 3/3)`** / **`43.1→39.5 ms`**（`bksp` **`29.4→3.7 ms 7.95×`**） | **`29,942`** / `5,990 B` | `OK` |
 | **K2** (`f131193a`) | `kbd_col_filter` | **`18.9→11.2 ms (1.69×)`** / **`37.9→23.0 ms (1.65×)`** / **`48.5→29.9 ms (1.62×)`**（`notes` **`31.4→10.6 ms 2.96×`**，`status` **`16.6→10.3 ms 1.61×`**） | **`14.2→5.3 ms (2.68×, 3/3)`** / **`29.8→18.2 ms (1.64×, 3/3)`**（`notes` **`27.1→5.2 ms 5.21×`**） | **`29,942`** / `5,990 B` | `OK` |
+| **K1b** (`c2d478f8`) | `kbd_cell_nav` / `row_select` (`k2→k1b`) | `nav 12.8→12.9` / `13.7→13.8` / `14.0→14.4 ms`；`sel 12.9→12.8` / `13.7→13.7` / `27→55.5† ms` | `nav 1.9→2.0` (`p95 2.2→2.3`)；`sel 2.1→2.1` (**`p95 5.0→4.1 ms`**) | **`29,855 B (-87 B)`** / `5,990 B` | `OK` |
+| **K2-fix** (`f2a8c14d`) | `kbd_global_filter` | **`33.1→12.2 ms (2.71×)`** / **`54.6→50.8 ms (1.07×)`** / `55.0→59.2 ms`（`bksp` **`36.7→9.6 ms 3.82×`**） | **`28.5→6.8 ms (4.19×, 3/3)`** / **`48.0→46.2 ms`**（`bksp` **`31.9→3.7 ms 8.62×`**） | **`29,950`** / `5,990 B` | `OK` |
+| **K2-fix** (`f2a8c14d`) | `kbd_col_filter` | **`20.7→12.4 ms (1.67×)`** / **`50.5→26.7 ms (1.89×)`** / **`57.5→28.6 ms (2.01×)`**（`notes` **`33.8→12.8` / p95 `57.5→28.6 ms`**，`status` **`19.4→11.4 ms`**） | **`15.0→6.0 ms (2.50×, 3/3)`** / **`40.8→19.4 ms (2.10×, 3/3)`** | **`29,950`** / `5,990 B` | `OK` |
+| **Audit** (`4658867c`) | `P1-4` + `P1-5` 缺陷修复 | —（`cellSelection` 缺失/跨页 `rowId` 避免懒 `rowsById` 物化 + `Date` 聚合单次检查） | — | **`29,956 (+6 B)`** / `5,990 B` | `3/3 (117/117)` |
+| **K3a** (`03c82865`) | `kbd_sort_toggle` | **`96.5→24.7 ms (3.91×, 3/3)`** / `236.8→238.6` / **`248.0→241.4 ms`**（`score` **`91.4→19.5 ms 4.69×`**，`asc→desc` **`111.8→70.5 ms 1.59×`**，`name` `201.6→209.7 ms`） | **`90.0→15.5 ms (5.81×, 3/3)`** / **`230.6→229.3 ms`**（`score` **`86.9→13.8 ms 6.30×`**） | **`29,958 (+2 B)`** / `5,990 B` | `OK` |
 
 > `*` `kbd_cell_nav` 单次 Commit 已压至 `< 3 ms`、提前落入同一 16.67 ms VSync 周期头部导致 Paint p50 受 VSync 相位锁定，实际 JS 开销（Commit p50 `1.63×`、p95 `1.57×`）与尾延迟（Paint p99 `18.5 → 16.6 ms`、掉帧 `1 → 0`）均 3/3 稳定胜出。
+> `†` `K1b` `kbd_row_select` 每轮先后槽位 GC 严格对称（R1 `k2`先 `23` / `k1b`后 `55.5`；R2 `k1b`先 `24.1` / `k2`后 `59.6`；R3 `k2`先 `27` / `k1b`后 `59.7 ms`），`uncheckAfterAll` Commit p50 `5.0 → 4.1 ms`，确认零回退（同时印证 `K4` 消除 `Ctrl+A` 后 10 万 key `selected` 映射分配的收益）。
 
 ---
 
