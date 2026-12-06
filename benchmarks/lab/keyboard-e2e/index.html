@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TanStack Table 100k Keyboard-to-Paint E2E Benchmark</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 10px;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        font-size: 13px;
+        color: #111827;
+        background: #f9fafb;
+      }
+      .kb-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 6px;
+        padding: 6px 8px;
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        font-size: 12px;
+      }
+      .kb-toolbar label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .kb-toolbar input[type='text'] {
+        width: 170px;
+        padding: 4px 7px;
+        border: 1px solid #cbd5e1;
+        border-radius: 4px;
+        font-size: 12px;
+      }
+      .kb-toolbar input[type='text']:focus {
+        outline: 2px solid #2563eb;
+        outline-offset: 1px;
+      }
+      .kb-sort-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+        height: 26px;
+        padding: 0 6px;
+        border: 1px solid transparent;
+        border-radius: 3px;
+        background: transparent;
+        font-size: 12px;
+        font-weight: 600;
+        color: #111827;
+        cursor: pointer;
+        text-align: left;
+      }
+      .kb-sort-btn:focus {
+        outline: 2px solid #2563eb;
+        background: #eff6ff;
+      }
+      .kb-scroller {
+        height: 640px;
+        overflow: auto;
+        position: relative;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 4px;
+      }
+      .kb-grid:focus {
+        outline: 2px solid #2563eb;
+        outline-offset: -2px;
+      }
+      .kb-cell-selected {
+        background: #dbeafe;
+      }
+      .kb-cell-focused {
+        outline: 2px solid #1d4ed8;
+        outline-offset: -2px;
+        background: #bfdbfe;
+      }
+      .kb-row-active {
+        outline: 2px solid #2563eb;
+        outline-offset: -2px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
