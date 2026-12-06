@@ -5,23 +5,27 @@
   - `reviewer-agent`（只读黑脸审查官）：`483c3086-dc75-4217-a63b-7b997d956ef2`（2026-12-02 13:12 接替运行 ~18h / transcript `2.08 MB` 的旧会话 `3056ed85`）
   - `table-bench-fuzz-agent`（仅改 `tests/lab/` 与 `benchmarks/lab/`）：`aba76338-6e54-4b2f-ab83-4b1814d867fd`
   - `table-core-agent`（仅改 `packages/table-core/src/`）：`26e647ca-6f0f-4b4f-8322-843e2ede4dc4`
-- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-7085`）。
+- **心跳**：15 分钟静默常驻 cron（`*/15 * * * *`，`task-7910`）。
 
-### `reviewer-agent` 轮换交接（`2026-12-06 16:50 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮 + `solid-table` 3 轮 + `vue-table` 3 轮 + `svelte-table` 3 轮 + `angular-table` 2 轮 + 跨适配器质量审计修复 1 轮）
-- **当前已批准基线（`HEAD = dc513f2e`，六框架 `@tanstack/react-table` / `preact-table` / `solid-table` / `vue-table` / `svelte-table` / `angular-table` 全部饱和收官 + 跨分支 4 项审计真缺陷修复已合并）**：
+### `reviewer-agent` 轮换交接（`2026-12-06 19:16 +08:00`，会话 `483c3086` 已连续批准 `react-table` 9 轮 + `preact-table` 5 轮 + `solid-table` 3 轮 + `vue-table` 3 轮 + `svelte-table` 3 轮 + `angular-table` 2 轮 + `lit-table` 3 轮 + 跨适配器质量审计修复 2 轮）
+- **当前已批准基线（`HEAD = e3815b1d`，全七大框架 `react` / `preact` / `solid` / `vue` / `svelte` / `angular` / `lit` 全部饱和收官 + 跨适配器质量严审全部归零）**：
   - `@tanstack/table-core`（至 `488732f6`，src 自 `d531b4f9` 零改动）：73/73 Vitest PASS，`size-limit` **5/5 全过**（`everything = 29,970 / 30,000 B`、`constructTable = 5,990 / 6,000 B`、`222 / 244 / 209 <= 300 B`）。
   - `@tanstack/react-table`（`f7562c47`..`0076fa93` + `dc513f2e`）：8/8 Vitest PASS，饱和收官。
   - `@tanstack/preact-table`（`9d31016d`..`87e09eae` + `dc513f2e`）：8/8 Vitest PASS，饱和收官。
   - `@tanstack/solid-table`（`084820f6`..`f2d22999` + `dc513f2e`）：5/5 Vitest PASS，饱和收官。
-  - `@tanstack/vue-table`（`66ef8160`..`b60548d6` + `dc513f2e`）：5/5 Vitest PASS，饱和收官。
-  - `@tanstack/svelte-table`（`7fe5c7f3`..`1c08e599` + `dc513f2e`）：3/3 Vitest PASS，`svelte-check` 0/0，饱和收官。
-  - `@tanstack/angular-table`（`bba1e852`..`e1af0e08`，1 笔基准 A1 + 2 笔代码 A2–A3）：严格串行单 worker 全量 **6/6 Vitest `69/69` PASS**，`eslint ./src --max-warnings=0` 0/0，`tsc --noEmit` 0 错误，`ng-packagr` + `publint --strict --pack npm` PASS；`stockDefaultsProbe.ts` / `stockFastPath.ts` 零 `@tanstack/table-core` 运行时依赖；6 轮对称预热真 Chromium A/B（`dist-ng60-base` vs `dist-ng60-a3flex`，6/6 `parity = OK`）：`scroll_flex` Commit `13.95→10.60 ms (1.32×)` / Paint `24.05→21.25 ms (1.13×)` / p95 `29.95→25.90 ms (1.16×)` / CDP Total JS `-20.9%`、`resize_100c_std` Commit `7.10→4.90 ms (1.45×, 6/6)` / Paint `28.75→26.75 ms (1.07×, 6/6)` / CDP Total JS `-26.9%`、`composable_scroll` Commit `8.70→7.00 ms (1.24×)` / p95 Paint `20.50→19.35 ms (1.06×)` / CDP GC `-73.3%`、`live_ticks_sub_controlled` Commit `1.40→0.40 ms (3.50×, 6/6)` / `subSel 11,200→400 (-96.4% / 28.0×)`、`resize_100c_sub` 换槽 4 轮 Commit `8.90→7.75 ms (1.15×, 4/4)` / Paint `35.45→33.80 ms (1.05×, 3/4)`；CDP 实测适配器自耗时 `0.00–0.63 ms/帧`，彻底饱和。
+  - `@tanstack/vue-table`（`66ef8160`..`b60548d6` + `dc513f2e` + `77e54398`）：5/5 Vitest PASS，饱和收官。
+  - `@tanstack/svelte-table`（`7fe5c7f3`..`1c08e599` + `dc513f2e` + `77e54398`）：3/3 Vitest PASS，`svelte-check` 0/0，饱和收官。
+  - `@tanstack/angular-table`（`bba1e852`..`e315319a` + `77e54398`）：6/6 Vitest `70/70` PASS，饱和收官。
+  - `@tanstack/lit-table`（`42c4cd6a`..`e3815b1d`，1 笔基准 L1 + 3 笔代码 L2–L4）：严格串行单 worker 全量 **5/5 Vitest `23/23` PASS**，`eslint ./src --max-warnings=0` 0/0，`tsc --noEmit` 0 错误，`tsdown` + `publint --strict --pack npm` PASS；`flex-render` 零 `@tanstack/table-core` 运行时依赖；6 轮对称预热真 Chromium A/B（`dist-lit60-base` vs `dist-lit60-l4hook`，6/6 `parity = OK`）：`scroll_flex` Commit `5.75→5.00 ms (1.15×, 6/6)` / Paint `16.65→15.85 ms (1.05×，压进 60fps)` / p95 `21.00→18.90 ms (1.11×)` / p99 `25.90→21.30 ms (1.22×)` / 掉帧 `-31%`、`resize_100c_sub` Commit `1.85→0.95 ms (1.95×, 6/6)` / Paint `20.30→19.60 ms (1.04×, 6/6)` / CDP JS `-32.5%` / GC `6.7→0.0 ms`、`resize_100c_std` Commit `2.40→2.10 ms (1.14×, 6/6)` / CDP JS `-18.8%`、`composable_scroll` Commit `3.80→3.40 ms (1.12×, 6/6)` / `AppCell 18.65→3.39 ms (5.50×)` / GC `14.3→0.0 ms` / `tableContextRenders 122→2`、`live_ticks_sub_uncontrolled`/`controlled` Commit `1.70/1.55→0.10 ms (17.0×/15.5×, 6/6)` / `subSel 48,800→400 (-99.2% / 122×)` / `memoGridRenders 61→1`；CDP 证实已饱和。
 - **审查硬线**：
   1. 只读复审，不改文件；
   2. 严查缓存失效（`memoDeps`/WeakMap/版本号/`columnDef.meta`/行覆写）、排序稳定性与非 ASCII、Concurrent Mode / StrictMode / SSR / React Compiler / ErrorBoundary 语义、内存泄漏（禁止模块级强引用 `table` 或闭包含 `table` 的函数）、`.d.ts` 公共 JSDoc/`@deprecated` 归属、零新增 `any`/`@ts-ignore`/`eslint-disable`、`/* @__PURE__ */` 标注；
   3. 严守 `table-core` `everything <= 30,000 B` 与 `constructTable <= 6,000 B`（绝不修改 `size-limit` 配置）。
 - **本赛道新踩坑**：
-  - `run-react60fps-chrome-ab.mjs` 原只对 `baseUrlA` 做单边预热，会给槽位 A 带来 `~1.0–1.5 ms` V8 字节码缓存优势（已修复为 A+B 对称预热 + `srv.server.closeAllConnections?.()`）。
+  - `@tanstack/store` 的 `shallow(a, b)` 对 `RegExp` / 自定义类实例 / 跨类型容器（`new Map(...)` vs `{}`、`new Date(...)` vs `{}`、`[]` vs `{}`）会退回比 own keys 数量导致 `0 === 0` 误判相等；Lit `shallowEqual` 用 `shallowKind` 标签精准限定同类型 `plain/Array/Map/Set/Date` 才委托 `shallow`，非普通实例按 `Object.is` 比较。
+  - 命令式 `table.setOptions(...)` 对账：Angular/Vue/Svelte 若只对比 `prevOptions` vs `nextOptions`，会忽略外部命令式 `table.setOptions` 对已拥有键（`data`/`state`/`on*Change`）的覆盖；须用无追踪方式记录 `lastMergedCoreOptions`（Angular `untracked(() => table.options)`、Vue `peekWritableAtom(optionsAtom)`、Svelte `untrack(() => table.options)`），仅当 `liveOptions !== lastMergedCoreOptions` 时核对已拥有键是否漂移（保留无关命令式字段如 `debugTable: true` 不触发多余同步）。
+  - Lit `TableController` `options` 对象常以同引用 getter 传入（如 `get data() { return host.data }`），绝不可按 `prevOptions === tableOptions` 短路；`AppHeader` 与 `AppFooter` 共用同一 `Header` 实例与 `_headerPrototype`，共享原型须配合 `hasUnique*FlexRender` + `AppHeader` 清理自有 `FlexRender` 以防多渲染退回 `Object.assign` 或覆盖自定义 `headerComponents.FlexRender`。
+  - `run-react60fps-chrome-ab.mjs` 原只对 `baseUrlA` 做单边预热，会给槽位 A 带来 `~1.0–1.5 ms` V8 字节码缓存优势（已修复为 A+B 对称预热 + `srv.server.closeAllConnections?.()` + 关闭超时保护）。
   - Solid `FlexRender` 不可对外层 `renderCellByMode` 整体 `untrack()`（否则 `createStore` 行字段变更与响应式 `renderFallbackValue` 断链），只能把 `untrack()` 精准收窄到 `plainById` 查列与自定义组件 `cell/header/footer.getContext()`（否则 `header/footer.getContext()` 读 `table.optionsStore` 会在无关 `setOptions` 时卸载重建有状态表头/表尾）。
   - 跨适配器 `Object.getOwnPropertySymbols(rawOptions)` 必须以 `Object.prototype.propertyIsEnumerable.call(rawOptions, sym)` 过滤不可枚举 symbol；`_cellPrototype` 共享守卫须统一排除 `table` 与 `_memo_*`；`atoms` 遮蔽判断须统一做 `atoms != null && hasOwn(atoms, key) && atoms[key] !== undefined`（`table-core` `getEntityPrototype` 会把 `table` 放在 `_cellPrototype` 自有属性上）。
   - Angular `FlexRenderTemplateView` 若用普通可变 `{ $implicit }` 替代 signal getter，更新 `$implicit` 后必须对 `EmbeddedViewRef` 调 `markForCheck()` 才能在 `ChangeDetectionStrategy.OnPush` 下刷新自定义 `TemplateRef`；`TanStackTableToken`/`CellToken`/`HeaderToken` 必须通过懒 `useFactory` 暴露真实 Angular `computed()` 信号以通过 `isSignal()` 契约。
@@ -38,7 +42,15 @@
   - 绝不要在共享实体原型（`_rowPrototype`/`_cellPrototype`/`_headerPrototype`）上挂 `Object.defineProperty` getter->data 转换陷阱，否则会把原型退化为 V8 慢字典模式，导致 10 万行表挂载退化 `+5~11 ms`；用 `reactivity` 无枚举一次性捕获钩子可保持纯 V8 快原型。
   - `run-react60fps-chrome-ab.mjs` 奇数轮（3 轮 `AB/BA/AB`）在 `scroll_flex` 10 万行堆切页时存在 `A` 先跑两次的顺序偏置；A/B 验证须用偶数平衡轮（4–6 轮）。
 
-## 一、已完成并提交的工作（最新 `HEAD = dc513f2e`）
+## 一、已完成并提交的工作（最新 `HEAD = e3815b1d`）
+
+- **`@tanstack/lit-table` 60fps 交互卡顿赛道（`42c4cd6a`..`e3815b1d`，4 笔单主题提交全绿 + 红队 3 轮 `APPROVE`，全七大官方框架全部饱和收官！）**：
+  - 61. `42c4cd6a`（Commit L1）：`test(lab): add 60fps real-Chromium lit-table benchmark suite`（`benchmarks/lab/lit-e2e/` 6 场景镜像套件，兼容 `run-react60fps-chrome-ab.mjs`）。
+  - 62. `e23eb765`（Commit L2）：`perf(lit-table): add stock plain-accessor fast path and skip getContext for static templates in FlexRender`（`stockDefaultsProbe.ts` + `flexRenderDirect.ts` + `flexRender.ts` + `TableController.ts` + tests；零 `@tanstack/table-core` 运行时依赖，`scroll_flex` Paint `17.05→15.70 ms (1.09×, 4/4)` 压进 60fps、`resize_100c_std` Commit `1.14× (4/4)`）。
+  - 63. `825719c0`（Commit L3）：`perf(lit-table): multiplex reactivity listeners, optimize SubscribeDirective, and gate TableController option syncs`（`reactivity.ts` + `subscribe-directive.ts` + `TableController.ts` + `flexRenderDirect.ts` + tests；修复 `mergeOptions` 覆盖与 `??` 吞 `null` 缺陷，消除内联 selector 销毁重建风暴与 `commitAtom` 惊群，`live_ticks` Commit `1.70/1.55→0.10 ms (17.0×/15.5×)`、`subSel 48,800→400 (-99.2%)`、`resize_100c_sub` Commit `1.95×`）。
+  - 64. `77e54398`（Audit-Fix）：`fix(adapters): reconcile owned options after imperative table.setOptions across Angular, Vue, and Svelte`（四轴只读严审先补复现测试再修：Angular `injectTable.ts` + Vue `reactivity.ts`/`useTable.ts` + Svelte `createTable.svelte.ts`，无追踪 `lastMergedCoreOptions` 精确对账已拥有键且保留无关命令式覆写）。
+  - 65. `e3815b1d`（Commit L4）：`perf(lit-table): hoist table hook wrappers, share cell and header prototypes, and gate context updates in createTableHook`（`createTableHook.ts` + tests；`composable_scroll` `AppCell` 自耗时 `18.65→3.39 ms (5.50×)`、GC `14.3→0.0 ms`、`tableContextRenders 122→2`；全赛道 6 轮真 Chromium A/B 全线正收益且 CDP 饱和）。
+  - **下一阶段（收尾，严格本地不推送）**：按 `CONTRIBUTING.md` 在本地按适配器/主题整理干净的上游 PR 提交序列与 changeset（排除 `benchmarks/lab/`）。
 
 - **跨适配器四轴严审修复（`dc513f2e`，`research` `6dac120e` 审计 + `reviewer-agent` `483c3086` 二审 `APPROVE`）**：
   - 59. `dc513f2e`：`fix(adapters): restore Solid stock cell reactivity and harden prototype collision, Symbol option, and hasOwn guards across adapters`（19 文件 `+848/-65`：恢复 Solid `createStore`/响应式 `renderFallbackValue` 追踪并给 `header`/`footer.getContext()` 加 `untrack` 防 remount；补齐 React/Preact/Solid/Vue `_cellPrototype` `table` & `_memo_*` 碰撞守卫；补齐 React/Preact/Vue/Svelte 可枚举 Symbol 选项同步；补齐 Vue `isShadowedByAtom` `hasOwn` 守卫与 `merge-proxy.ts` `/* @__PURE__ */`）。

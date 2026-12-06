@@ -1,4 +1,46 @@
-# Milestone Brief — `@tanstack/angular-table` 60fps 赛道收官总成绩单 + 跨适配器四轴严审修复（`dc513f2e`）+ 六框架横向对比（`base @ 1c08e599` → `HEAD @ dc513f2e`，全 6/6 Angular 测试 `69/69` PASS，五适配器审计修复 `122/122` PASS，`reviewer-agent` 连续放行，CDP 证实已打满至 Angular 框架噪声底）（`2026-12-06 16:50 +08:00`）
+# Milestone Brief — `@tanstack/lit-table` 60fps 赛道收官总成绩单 + 全七大框架跨适配器横向总对比（`base @ e315319a` → `HEAD @ e3815b1d`，L1–L4 全 5/5 测试 `23/23` PASS + 三适配器命令式 `setOptions` 对账修复 `77e54398`，`reviewer-agent` 连续放行，CDP 证实已打满至 `lit-html` 噪声底）（`2026-12-06 19:16 +08:00`）
+
+> **七框架全线收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` `size-limit` 实测 `29,970 / 30,000 B` & `5,990 / 6,000 B` 全绿）**：
+> - 完成将 60fps 交互优化深度适配 Lit 3.3 Web Components / `lit-html` 模板与 `AsyncDirective` 模型并全量落盘至 `@tanstack/lit-table`（4 笔单主题提交：`42c4cd6a` L1 6 场景真 Chromium 基准套件 + `e23eb765` L2 零 `table-core` 运行时依赖 `FlexRender` stock plain-accessor 快路径 + `825719c0` L3 双向链表多路复用 `reactivity`、`SubscribeDirective` 直连去内联重建风暴与 `TableController` 门控同步 + `e3815b1d` L4 `createTableHook` 提升包装器与 `_cellPrototype`/`_headerPrototype` 双原型共享；另含只读四轴严审驱动的三适配器审计修复 `77e54398`）。
+> - **Lit 3 专属关键发现与 4 处上游真实缺陷修复**：
+>   1. **L2 零 `table-core` 运行时依赖 `FlexRender` 快路径（`e23eb765`）**：对 nullish / 静态 Lit 渲染值（`''`、`0`、`false`、`nothing`、`noChange`、`TemplateResult`）及 stock 默认单元格/表头免除 `getContext()`；通过 `hasOwn.call(row, '_valuesCache')` 保护懒行缓存、`table.getColumn(colId) === col` 保护重名列，单步即令 `scroll_flex` Paint p50 从 `17.05 → 15.70 ms`（`1.09×`, 4/4）压进 60fps。
+>   2. **L3 根治 4 处真实上游缺陷与两大致命 60fps 热点（`825719c0`）**：(a) 移除 `TableController` 强制覆盖用户 `mergeOptions` 的代码，恢复 `table-core` 对象展开快合并路径；(b) 修复 `table.state` 用 `??` 吞掉 `null`/`undefined` selector 返回值及每读双跑 `selector` 的 bug；(c) 移植双向链表 O(1) 监听多路复用器 + `controlledActive` O(1) 读绕过 + 跨容器类型安全的 `shallowEqual`（阻断 `RegExp`/`Map` vs `{}` 误等）；(d) 彻底移除 `SubscribeDirective` 内联箭头 selector 每次宿主重渲染销毁重建 `TanStackStoreSelector`/`fakeHost` 与双次求值风暴，直接订阅并按 `isSingleArgSource` 直读推送快照。`live_ticks_sub_uncontrolled`/`controlled` Commit 分别暴降 **`1.70 / 1.55 → 0.10 ms`（`17.0× / 15.5×`）**、`subSelectorCalls` **`48,800 → 400`（`-99.2% / 122×`）**、`memoGridRenders` **`61 → 1`**；`resize_100c_sub` Commit **`1.85 → 0.95 ms`（`1.95×`, 6/6）**。
+>   3. **L4 `createTableHook` 消灭头号 `AppCell` 热点（`e3815b1d`）**：将 `AppCell`/`AppHeader`/`AppFooter` 提升出 `table()` 并对 `_cellPrototype`/`_headerPrototype` 实施带 `hasUnique*FlexRender` / `_memo_*` / `table` / Symbol / 跨 hook ping-pong 守卫的双原型共享，门控 `provider.setValue` 仅在返回表快照变化时触发（`tableContextRenders 122 → 2`）；`AppCell` CDP 自耗时暴降 **`18.65 → 3.39 ms`（`5.50×`, `0.056 ms/帧`）**，GC **`14.3 → 0.0 ms`**。
+>   4. **Post-L4 全链路 CDP V8 CPU Profile 饱和度证明**（`dist-lit60-prof-l4` vs `dist-lit60-prof-base`）：
+>      - `composable_scroll`（60 帧）：Total JS+GC **`360.4 → 299.6 ms` (`-16.9%`)**，GC **`14.3 → 0.0 ms` (`-100%`)**，`AppCell 0.056 ms/帧`、`renderCellTemplate 0.046 ms/帧`；
+>      - `resize_100c_sub`（45 帧）：Total JS+GC **`159.8 → 107.8 ms` (`-32.5%`)**，GC **`6.7 → 0.0 ms` (`-100%`)**，`alien-signals` `propagate`/`shallowPropagate`/`link` 全部归零；
+>      - `resize_100c_std`（45 帧）：Total JS+GC **`180.9 → 146.9 ms` (`-18.8%`)**，`renderCellTemplate + resolvePlainAccessorKey` 合计 `0.29 ms/帧`；
+>      - `scroll_flex`（60 帧）：GC **`16.5 → 9.8 ms` (`-40.6%`)**，`renderCellTemplate` 仅 `0.11 ms/帧`，`lit-html` DOM patching 占 >90%。
+>      - 结论：**全部 7 个官方框架适配器（Solid / React / Preact / Vue / Svelte / Angular / Lit）60fps 赛道全部饱和收官！下一步进入收尾阶段：按上游 PR 规范在本地整理干净的单主题提交序列（排除 `benchmarks/lab/`，不推送）。**
+
+### `@tanstack/lit-table` 全赛道累计 6 轮对称预热真 Chromium A/B（`dist-lit60-base` vs `dist-lit60-l4hook`，**6/6 `parity = OK`**，`resize_100c_std === resize_100c_sub: OK`）
+
+| 场景（6 轮 `AB/BA`×3 对称预热中位数） | Lit Commit p50（提速） | Paint p50 / p95 / p99（提速） | 掉帧 / 关键计数 & CDP 佐证 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`5.75 → 5.00 ms` (`1.15×`, 6/6)** | **`16.65 → 15.85 ms` (`1.05×`, 压进 60fps!)** / **`21.00 → 18.90 ms` (`1.11×`)** / **`25.90 → 21.30 ms` (`1.22×`)** | 掉帧 `29.5 → 20.5 (-31%)`；`subSel 7,920 → 3,960 (-50%)`；CDP GC **`-40.6%`** | `OK` |
+| **`resize_100c_sub`**（100 列细粒度订阅拖拽） | **`1.85 → 0.95 ms` (`1.95×`, 6/6)** | **`20.30 → 19.60 ms` (`1.04×`, 6/6)** / **`23.35 → 22.20 ms` (`1.05×`)** / `24.50 → 24.65 ms` | Mount **`249.5 → 231.8 ms (-17.7 ms)`**；CDP Total JS **`-32.5%`**、GC **`6.7 → 0.0 ms`** | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | **`2.40 → 2.10 ms` (`1.14×`, 6/6)** | `20.25 → 20.25 ms` / `22.20 → 22.30 ms` | CDP Total JS **`180.9 → 146.9 ms (-18.8%)`** | `OK` |
+| **`composable_scroll`**（100k×25 列 `useAppTable`） | **`3.80 → 3.40 ms` (`1.12×`, 6/6)** | **`11.85 → 11.45 ms` (`1.03×`)** / `14.10 → 14.15 ms` / **`16.25 → 14.95 ms` (`1.09×`)** | `tableContextRenders 122 → 2 (-98.4%)`；CDP `AppCell 18.65 → 3.39 ms (5.50×)`、GC **`14.3 → 0.0 ms`** | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | **`1.70 → 0.10 ms` (`17.00×`, 6/6)** | **`14.25 → 14.10 ms`** / **`15.00 → 14.90 ms`** | **`subSel 48,800 → 400 (-99.2% / 122×)`**；`memoGridRenders 61 → 1`；`0` 掉帧 | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`1.55 → 0.10 ms` (`15.50×`, 6/6)** | **`14.40 → 14.20 ms`** / **`15.15 → 14.85 ms`** | **`subSel 48,800 → 400 (-99.2% / 122×)`**；`memoGridRenders 61 → 1`；Mount **`76.0 → 53.0 ms`** | `OK` |
+
+### 全七大官方框架跨适配器 60fps 终态横向总对比（同源 6 场景、真 Chromium 平衡多轮中位数，全部 100% DOM Parity & CDP 饱和收官）
+
+| 适配器（终态提交 / 单元测试） | `scroll_flex` Commit / Paint p50 | `composable_scroll` Commit / Paint p50 | `resize_100c_std` Commit / Paint p50 | `resize_100c_sub` Commit / Paint p50 | `live_ticks_ctrl` Commit / `subSel` | 适配器 CDP 自耗时/帧 |
+|---|---:|---:|---:|---:|---:|---:|
+| **`@tanstack/solid-table`** (`dc513f2e`, `34/34`) | **`1.80` / `6.60 ms`** (`2.00×` / `1.29×`) | **`1.50` / `5.40 ms`** (`1.67×` / `1.15×`) | **`1.50` / `11.25 ms`** (`2.20×` / `1.35×`) | **`1.60` / `12.85 ms`** (`1.69×` / `1.02×`) | **`0.15 ms`** / `11,286→400` | `0.05–0.06 ms` |
+| **`@tanstack/react-table`** (`dc513f2e`, `76/76`) | **`4.20` / `11.20 ms`** (`1.19×` / `1.09×`) | **`2.75` / `6.75 ms`** (`1.47×` / `1.28×`) | **`4.15` / `16.15 ms`** (`1.22×` / `1.01×`) | **`1.90` / `11.80 ms`** (`1.95×` / `1.33×`) | **`0.35 ms`** / `24,400→400` | `0.14–0.31 ms` |
+| **`@tanstack/preact-table`** (`dc513f2e`, `68/68`) | **`5.00` / `11.70 ms`** (`1.11×` / p95 `1.06×`) | **`4.35` / R3 `6.3 ms`** (`tableCtx 122→2`) | **`4.05` / `13.75 ms`** (`1.15×` / 掉帧 `-55%`) | **`0.50` / `9.75 ms`** (`2.70×` / `1.13×`) | **`0.20 ms`** / `24,400→400` | 已饱和 |
+| **`@tanstack/vue-table`** (`77e54398`, `37/37`) | **`4.45` / `9.95 ms`** (`1.17×` / `1.06×`) | **`5.20` / `8.95 ms`** (`1.25×` / `1.16×`) | **`8.00` / `18.05 ms`** (掉帧 `-17%`) | **`2.35` / `12.10 ms`** (`1.19×` / `1.05×`) | **`0.20 ms`** / `11,200→400` | `0.01–0.32 ms` |
+| **`@tanstack/lit-table`** (`e3815b1d`, `23/23`) | **`5.00` / `15.85 ms`** (`1.15×` / `1.05×`, 掉帧 `-31%`) | **`3.40` / `11.45 ms`** (`1.12×` / `1.03×`, GC `0 ms`) | **`2.10` / `20.25 ms`** (`1.14×`, JS `-18.8%`) | **`0.95` / `19.60 ms`** (`1.95×` / `1.04×`, GC `0 ms`) | **`0.10 ms`** (`15.5×`) / `48,800→400` | `0.05–0.41 ms` |
+| **`@tanstack/svelte-table`** (`77e54398`, `24/24`) | **`10.30` / `22.60 ms`** (`1.23×` / `1.15×`, Mount `-367 ms`) | **`12.15` / `21.10 ms`** (`1.10×` / SV4 `19.6 ms`, Mount `-158 ms`) | **`4.50` / `28.20 ms`** (修断链 + SV3 `1.10×`) | **`6.15` / `30.50 ms`** (修断链 + SV3 `1.19×`) | **`0.20 ms`** / `11,202→400` | `0.01–0.43 ms` |
+| **`@tanstack/angular-table`** (`77e54398`, `70/70`) | **`10.60` / `21.25 ms`** (`1.32×` / `1.13×`, JS `-20.9%`) | **`7.00` / `16.90 ms`** (`1.24×` / p95 `1.06×`, GC `-73.3%`) | **`4.90` / `26.75 ms`** (`1.45×` / `1.07×`, JS `-26.9%`) | **`7.75` / `33.80 ms`** (`1.15×` / `1.05×` 换槽对照) | **`0.40 ms`** / `11,200→400` | `0.00–0.63 ms` |
+
+> 注：七大官方框架（Solid / React / Preact / Vue / Lit / Svelte / Angular）均已实现 `live_ticks_sub_controlled` 精确收敛至 **`400` 次**选择器调用（`-96.4%` 至 `-99.2%`），且所有框架适配器层热路径均已压至运行时噪声底（`0.00–0.63 ms/帧`）。`@tanstack/table-core` 始终严格守住 `29,970 / 30,000 B` 与 `constructTable 5,990 / 6,000 B` 体积硬线。
+
+---
+
+## Previous Milestone — `@tanstack/angular-table` 60fps 赛道收官总成绩单 + 跨适配器四轴严审修复（`dc513f2e`）+ 六框架横向对比（`base @ 1c08e599` → `HEAD @ dc513f2e`，全 6/6 Angular 测试 `69/69` PASS，五适配器审计修复 `122/122` PASS，`reviewer-agent` 连续放行，CDP 证实已打满至 Angular 框架噪声底）（`2026-12-06 16:50 +08:00`）
 
 > **赛道收官与质量抽查双闭环结论（零回退、全量 100% DOM parity、`@tanstack/table-core` `size-limit` 实测 `29,970 / 30,000 B` & `5,990 / 6,000 B` 全绿）**：
 > - 完成将 60fps 交互优化深度适配 Angular 21 Signals + Ivy 模板指令模型并全量落盘至 `@tanstack/angular-table`（3 笔单主题提交：`bba1e852` A1 6 场景真 Chromium 基准套件 + `9d13b2ea` A2 `injectTable` 挂载/受控选项门控同步与 `injectLazyInit` Proxy 硬化 + `e1af0e08` A3 `FlexRenderCell` stock plain-accessor 快路径与 `FlexViewRenderer` 单 effect/纯对象上下文重构；Angular `createTableHook` 已天然在 `_cellPrototype`/`_headerPrototype` 原型共享组件且 CDP 已饱和，无需冗余 A4）。
