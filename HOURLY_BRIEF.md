@@ -1,4 +1,4 @@
-# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道进展（`baseline @ a3d09694` → `HEAD @ 0f017d75`，`K-nav` / `K1–K4` 与四轴审计全清闭环 + `research` 全线 `APPROVE`：`kbd_global_filter` Commit **`27.1→6.1 ms (4.44×)`**、`kbd_col_filter` Paint **`29.5→13.7 ms (2.15×)`**、`kbd_sort_toggle` Paint **`103.6→22.4 ms (4.63×)`** / Commit **`97.5→15.4 ms (6.33×)`**、`kbd_cell_nav` Commit **`3.3→2.1 ms (1.57×)`**、`kbd_row_select` 单步 p99 **`56.6→13.9 ms (4.07×, 3/3 压进 60fps)`**、`size-limit 29,955 / 30,000 B`）（`2026-12-07 04:12 +08:00`）
+# Active Track Brief — 10 万行真 Chromium 按键到画面延迟（`keydown → React Commit → Paint`）赛道收官（`baseline @ a3d09694` → `HEAD @ 0f017d75`，`K-nav` / `K1–K4` 与四轴审计全清、`73/73` (`1,659/1,659`) Vitest 全绿 + `research` 全线 `APPROVE` + 方案 2 分组/聚合真 Chromium 10% 门禁实测退回方案 1：`kbd_global_filter` Commit **`27.1→6.1 ms (4.44×)`**、`kbd_col_filter` Paint **`29.5→13.7 ms (2.15×)`**、`kbd_sort_toggle` Paint **`103.6→22.4 ms (4.63×)`** / Commit **`97.5→15.4 ms (6.33×)`**、`kbd_cell_nav` Commit **`3.3→2.1 ms (1.57×)`**、`kbd_row_select` 单步 p99 **`56.6→13.9 ms (4.07×, 3/3 压进 60fps)`**、`size-limit 29,955 / 30,000 B`）（`2026-12-07 05:35 +08:00`）
 
 > **阶段进展总览**：
 > - **`a3d09694`（基准套件落盘）**：新增 10 万行真 Chromium `keydown → Commit → Paint` 五场景基准套件（`benchmarks/lab/keyboard-e2e/`），全场景对称预热 3 轮中位数基线已锁盘且 **5/5 `parity = OK`**，完整报 p50 / p95 / p99 与 Commit p50 / p95。
@@ -56,6 +56,27 @@
 > `*` `kbd_cell_nav` 单次 Commit 已压至 `< 3 ms`、提前落入同一 16.67 ms VSync 周期头部导致 Paint p50 受 VSync 相位锁定，实际 JS 开销（Commit p50 `1.57–1.63×`、p95 `1.57–1.74×`）与尾延迟（Paint p99 `18.5 → 16.6 ms`、掉帧 `1 → 0`）均 3/3 稳定胜出。
 > `†` `K1b` `kbd_row_select` 每轮先后槽位对称性对比已验证零回退；`K4` 单步 `k3→k4` 3 轮对称 A/B 已彻底消除 `uncheckAfterAll` 56.6 ms 尖峰（p99 **`56.6 → 13.9 ms`, 4.07×, 3/3**，全部压进 60fps）。
 > `‡` 全五场景连续跑 4 分钟期间宿主机偶发单键合成器毛刺推高了个别 p99，Commit 指标（不含合成器抖动）及分场景单步 3 轮 A/B（`K2-fix` `kbd_col_filter` p99 `57.5→28.6 ms`、`K4` `kbd_row_select` p99 `56.6→13.9 ms`）均 3/3 稳定大幅胜出。
+
+### 收官深挖与门禁决策实测（`0f017d75` 全量 **`73/73` (`1,659/1,659`)** Vitest 全绿封盘 + `globalFilter` / `nameSort` CDP 剖析 + 分组/聚合 3 轮真 Chromium 门禁验证）
+
+1. **全量单测封盘（`0f017d75`）**：`@tanstack/table-core` 全部 **`73/73` 测试文件（`1,659/1,659` tests）100% PASS**（72 文件顺跑 `1,590/1,590` + `cellSelectionFeature.test.ts` 独立复跑 `69/69`）；正式 `size-limit` **`29,955 / 30,000 B`**（`45 B` 余量）、`constructTable` **`5,990 / 6,000 B`**、tree-shaking `222 / 244 / 209 B`。
+2. **`kbd_global_filter` 首字/次字真 Chromium CDP 剖析（`dist-kb-k4`）**：
+   - 预热后逐键耗时：`""→"a"`（99,136 行）Commit `25.3–29.7 ms` / Paint `28.2–33.7 ms`；**`"a"→"al"`（32,432 行）Commit `34.3 ms` / Paint `40.0 ms`（最慢单键，因 6.7 万条不匹配行需扫完全部 8 列）**；`"al"→"alp"` Commit `15.0 ms` / Paint `20.6 ms`；`"alph"→"alpha"` Commit `6.0 ms` / Paint `7.8 ms`；全部退格 Commit `2.3–4.6 ms` / Paint `4.0–9.6 ms`。
+   - 5× `"a"` 活跃 JS（`154.05 ms`，`gcMs = 0.51 ms`）：`createFilteredRowModel` 主循环 + `globalMatcher` 占 **`48.1%`（`14.8 ms/键`）**，`makeDictStrChecker` 占 **`25.9%`（`8.0 ms/键`）**（Node 微基准确认 V8 `/a/i.test` `5.34 ms` 已快于 `indexOf('a')||indexOf('A')` `5.74 ms` 与 `toLowerCase().includes` `6.92 ms`），`@tanstack/react-virtual` `getMeasurements` 占 `6.8%`（`2.1 ms/键`），`checkPlainRows` 占 `3.9%`（`1.2 ms/键`）。
+3. **`kbd_sort_toggle` `nameSort` CDP 剖析与 `K3b` 体积约束分析**：
+   - `dist-kb-k4` 真 Chromium 剖析：`name→asc/desc` Commit **`280.6 / 276.7 ms`**（Paint `289.1 / 284.2 ms`，`name→none` 仅 `4.4 / 11.8 ms`，`gcMs = 0`），其中 `compareAlphanumeric` 占 **`42.5%`（`238.87 ms`）**、`indices.sort` 多态比较器占 **`36.2%`（`203.56 ms`）**、`sortLevel` 占 `17.1%`（`95.80 ms`）。
+   - `K3b` 2-word ASCII 前缀基数排序原型在 10 万条唯一字符串上可提速 **`5.61×–9.30×`（`~280 → ~35 ms`）**；全 1,114,112 Unicode 码位审计证实仅 `U+0130`（`İ`）与 `U+212A`（`K`）折叠落入 ASCII、且 CJK `0x4e00..0x9fff` 存在 94 个跨区大小写折叠边界，因此必须严格限制纯 ASCII 并对任何非 ASCII/重音/中文/代理对无条件回退精确 `sortLevel`。但 `K3b` 净增约 **`+400–420 B` Brotli**，超出当前 `45 B` 余量。
+4. **方案 2 门禁实测（精简分组/聚合 `linearPlan` 释放 `-367 B` 至 `29,588 B` 的 3 轮真 Chromium A/B，`100k` 行，`DOM + Aggregated Values Parity: OK`）**：
+
+| 分组/聚合场景（3 轮交替中位数，10 万行） | Paint（改前 → 删 `linearPlan`） | Commit（改前 → 删 `linearPlan`） | 10% 门禁判定 |
+|---|---:|---:|---|
+| **`grp_1lvl`**（`status` 12 组） | `167.6 → 135.2 ms` (`-19.3%`) | `164.0 → 131.9 ms` (`-19.6%`) | 提速 |
+| **`grp_2lvl`**（`status + region` 288 组） | **`51.0 → 84.0 ms` (`+64.7%`)** | **`47.4 → 80.5 ms` (`+69.8%`)** | **超 10% 门禁（退步）** |
+| **`grp_3lvl`**（`status + region + tier` 1,152 组） | **`77.9 → 106.6 ms` (`+36.8%`)** | **`74.1 → 102.7 ms` (`+38.6%`)** | **超 10% 门禁（退步）** |
+| **`grp_2lvl_expand`**（展开一级） | `17.8 → 14.6 ms` (`-18.0%`) | `8.15 → 5.30 ms` (`-35.0%`) | 提速 |
+| **`grp_3lvl_expand`**（展开二级） | `9.35 → 8.80 ms` (`-5.9%`) | `2.35 → 1.90 ms` (`-19.1%`) | 提速 |
+
+> **门禁结论**：`linearPlan` 在 2 级/3 级多维分组中通过连续内存单趟预扫描叶子行避免跨 288/1,152 组四列随机回扫，删除会导致真 Chromium 延迟暴涨 **`+64.7%` / `+36.8%`**，明确触碰 `> 10%` 红线。已按决策**彻底回滚 `linearPlan` 精简**、重编验证 `size-limit` 回到 **`29,955 / 30,000 B`**（`constructTable 5,990 / 6,000 B`），`K3b` 暂缓落盘，本轮以 **`0f017d75`（`73/73` 全绿 + `research` 全线 `APPROVE` + 5/5 真 Chromium `parity = OK`）** 干净收官。
 
 ---
 
