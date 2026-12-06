@@ -184,7 +184,6 @@ export function createGroupedRowModel<
           cur = node
         }
 
-        const [pk0, pk1, pk2] = groupingPlainKeys
         const allPlain =
           protoGetValue !== undefined &&
           groupingPlainKeys.every(
@@ -197,45 +196,36 @@ export function createGroupedRowModel<
             existingGrouping,
           ) === 1
         nonPlainCv = allPlain ? 0 : columnsVersion
-        if (depthCount <= 3 && allPlain) {
-          for (let i = 0; i < sourceLen; i++) {
-            const row = sourceRows[i]!
-            if (row.subRows.length) isFlatInput = false
-            const orig = row.original as
-              Record<string, unknown> | null | undefined
-            cur = root
-            step(orig?.[pk0!], row, depthCount > 1, i)
-            if (depthCount > 1) step(orig?.[pk1!], row, depthCount > 2, i)
-            if (depthCount > 2) step(orig?.[pk2!], row, false, i)
-          }
-        } else {
-          for (let i = 0; i < sourceLen; i++) {
-            const row = sourceRows[i]!
-            if (row.subRows.length) isFlatInput = false
-            cur = root
-            for (let d = 0; d < depthCount; d++) {
-              const colId = existingGrouping[d]!
-              const getGroupingValue = groupingGetFns[d]
-              step(
-                getGroupingValue
+        for (let i = 0; i < sourceLen; i++) {
+          const row = sourceRows[i]!
+          if (row.subRows.length) isFlatInput = false
+          const orig = allPlain
+            ? (row.original as Record<string, unknown> | null | undefined)
+            : undefined
+          cur = root
+          for (let d = 0; d < depthCount; d++) {
+            const getGroupingValue = groupingGetFns[d]
+            step(
+              allPlain
+                ? orig?.[groupingPlainKeys[d]!]
+                : getGroupingValue
                   ? readRowGroupingValue(
                       row,
-                      colId,
+                      existingGrouping[d]!,
                       columnsVersion,
                       getGroupingValue,
                     )
                   : readRowPlainOrCachedValue(
                       row,
-                      colId,
+                      existingGrouping[d]!,
                       groupingPlainKeys[d],
                       columnsVersion,
                       protoGetValue,
                     ),
-                row,
-                d + 1 < depthCount,
-                i,
-              )
-            }
+              row,
+              d + 1 < depthCount,
+              i,
+            )
           }
         }
 
@@ -375,34 +365,32 @@ export function createGroupedRowModel<
             _agp?: number
           }
           const aggGen = stockGetCol ? getTableGroupAggSig(table)[1] : 0
-
-          if (stockGetCol) {
-            if (!isValidAggHost(aggHost, aggGen, curColsVer)) {
-              aggHost._aggregationValuesCache = undefined
-              aggHost._agp = 0
+          let val: unknown
+          const readAgg = (h: typeof aggHost, reset?: boolean) => {
+            if (!isValidAggHost(h, aggGen, curColsVer)) {
+              if (reset) {
+                h._aggregationValuesCache = undefined
+                h._agp = 0
+              }
+              return false
             }
-            const aggCache = aggHost._aggregationValuesCache
-            if (aggCache && hasOwn(aggCache, colId)) {
-              aggPlain[0] = aggHost._agcv !== undefined && !aggHost._agp
-              return aggCache[colId]
+            const c = h._aggregationValuesCache
+            if (c && hasOwn(c, colId)) {
+              val = c[colId]
+              aggPlain[0] = h._agcv !== undefined && !h._agp
+              return true
             }
+            return false
           }
 
-          const orig =
-            stockGetCol && isClone
-              ? (origRow as unknown as typeof aggHost)
-              : undefined
-          const origCache = orig?._aggregationValuesCache
-          let val: unknown
+          if (stockGetCol && readAgg(aggHost, true)) return val
           if (
-            orig &&
-            origCache &&
-            isValidAggHost(orig, aggGen, curColsVer) &&
-            hasOwn(origCache, colId)
+            !(
+              stockGetCol &&
+              isClone &&
+              readAgg(origRow as unknown as typeof aggHost)
+            )
           ) {
-            val = origCache[colId]
-            aggPlain[0] = orig._agcv !== undefined && !orig._agp
-          } else {
             // rowAggregationFeature provides the executor, so grouping
             // without aggregation never bundles it
             const aggregate = getAggregateColumnValue(table)

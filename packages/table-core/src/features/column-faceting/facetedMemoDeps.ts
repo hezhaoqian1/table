@@ -68,16 +68,18 @@ export function prepareFacetScan<
       : undefined
   const stockProto = forUnique ? protoGetUnique : protoGetValue
   const cols: Array<FacetedColumnSpec> = []
+  const plainIds: Array<string> = []
   const push = (
     id: string,
     col: Column_Internal<TFeatures, TData, unknown> | undefined,
   ) => {
     if (stockProto === undefined || col?.accessorFn) {
-      cols.push([
-        id,
-        col ? getPlainAccessorKey(col) : undefined,
-        Boolean(col?.columnDef.getUniqueValues),
-      ])
+      const pk = col ? getPlainAccessorKey(col) : undefined
+      const hasCustomUnique = Boolean(col?.columnDef.getUniqueValues)
+      cols.push([id, pk, hasCustomUnique])
+      if ((!forUnique || !hasCustomUnique) && pk !== undefined) {
+        plainIds.push(id)
+      }
     }
   }
   if (columnId !== '__global__') {
@@ -87,10 +89,6 @@ export function prepareFacetScan<
   }
   if (!cols.length) return undefined
   const columnsVersion = getTableColumnsVersion(table)
-  const plainIds: Array<string> = []
-  for (const col of cols) {
-    if ((!forUnique || !col[2]) && col[1] !== undefined) plainIds.push(col[0])
-  }
   const allPlainVC =
     stockProto !== undefined &&
     plainIds.length > 0 &&

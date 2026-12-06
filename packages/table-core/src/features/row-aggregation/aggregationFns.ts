@@ -70,24 +70,6 @@ function reduceRange(
     if (typeof v0 === 'number') {
       let lo = v0
       let hi = v0
-      if (mode > 0) {
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && v < lo) lo = v
-        }
-        return lo
-      }
-      if (mode < 0) {
-        for (let i = 1; i < rows.length; i++) {
-          const v = (
-            rows[i]!.original as Record<string, unknown> | null | undefined
-          )?.[key]
-          if (typeof v === 'number' && v > hi) hi = v
-        }
-        return hi
-      }
       for (let i = 1; i < rows.length; i++) {
         const v = (
           rows[i]!.original as Record<string, unknown> | null | undefined
@@ -97,7 +79,7 @@ function reduceRange(
           if (v > hi) hi = v
         }
       }
-      return [lo, hi]
+      return mode === 0 ? [lo, hi] : mode > 0 ? lo : hi
     }
   }
   // 0=none, 1=number, 2=date
@@ -109,29 +91,20 @@ function reduceRange(
             key
           ]
         : context.getValue(rows[i]!)
-    let vk: 0 | 1 | 2 = 0
-    let vn = 0
-    if (typeof value === 'number') {
-      vk = 1
-      vn = value
-    } else if (kind !== 1 && value instanceof Date) {
-      vn = value.getTime()
-      if (Number.isNaN(vn)) continue
-      vk = 2
-    } else {
-      continue
-    }
+    const vk = getRangeKind(value)
+    if (!vk || (kind && kind !== vk)) continue
+    const vn = toRangeNumber(value as RangeValue)
     if (kind === 0) {
       kind = vk
-      min = max = value
+      min = max = value as RangeValue
       minNumber = maxNumber = vn
-    } else if (kind === vk) {
+    } else {
       if (vn < minNumber) {
-        min = value
+        min = value as RangeValue
         minNumber = vn
       }
       if (vn > maxNumber) {
-        max = value
+        max = value as RangeValue
         maxNumber = vn
       }
     }

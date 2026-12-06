@@ -1,9 +1,11 @@
-import { assignPrototypeAPIs, assignTableAPIs } from '../../utils'
+import { bindProtoAPIs, bindTableAPIs } from '../../core/internalCache'
 import {
   column_getFacetedMinMaxValues,
   column_getFacetedRowModel,
   column_getFacetedUniqueValues,
-  globalFacetCol,
+  table_getGlobalFacetedMinMaxValues,
+  table_getGlobalFacetedRowModel,
+  table_getGlobalFacetedUniqueValues,
 } from './columnFacetingFeature.utils'
 import type { TableFeature } from '../../types/TableFeatures'
 
@@ -17,31 +19,19 @@ import type { TableFeature } from '../../types/TableFeatures'
  * their memoization.
  */
 export const columnFacetingFeature: TableFeature = {
-  assignColumnPrototype: (prototype, table) => {
-    assignPrototypeAPIs('columnFacetingFeature', prototype, table, {
-      column_getFacetedRowModel: {
-        fn: (column) => column_getFacetedRowModel(column, column.table),
-      },
-      column_getFacetedMinMaxValues: {
-        fn: (column) => column_getFacetedMinMaxValues(column, column.table),
-      },
-      column_getFacetedUniqueValues: {
-        fn: (column) => column_getFacetedUniqueValues(column, column.table),
-      },
+  assignColumnPrototype: (prototype) => {
+    bindProtoAPIs(prototype, {
+      getFacetedRowModel: column_getFacetedRowModel,
+      getFacetedMinMaxValues: column_getFacetedMinMaxValues,
+      getFacetedUniqueValues: column_getFacetedUniqueValues,
     })
   },
 
   constructTableAPIs: (table) => {
-    assignTableAPIs('columnFacetingFeature', table, {
-      table_getGlobalFacetedRowModel: {
-        fn: () => column_getFacetedRowModel(globalFacetCol, table),
-      },
-      table_getGlobalFacetedMinMaxValues: {
-        fn: () => column_getFacetedMinMaxValues(globalFacetCol, table),
-      },
-      table_getGlobalFacetedUniqueValues: {
-        fn: () => column_getFacetedUniqueValues(globalFacetCol, table),
-      },
+    bindTableAPIs(table, {
+      getGlobalFacetedRowModel: table_getGlobalFacetedRowModel,
+      getGlobalFacetedMinMaxValues: table_getGlobalFacetedMinMaxValues,
+      getGlobalFacetedUniqueValues: table_getGlobalFacetedUniqueValues,
     })
   },
 }

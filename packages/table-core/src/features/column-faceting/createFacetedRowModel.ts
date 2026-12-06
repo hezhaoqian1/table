@@ -64,8 +64,7 @@ export function createFacetedRowModel<
               deps.push(f.id)
               const v = f.value
               if (Array.isArray(v) && v.length <= 32) {
-                deps.push(ARRAY_TAG, v.length)
-                for (let j = 0; j < v.length; j++) deps.push(v[j])
+                deps.push(ARRAY_TAG, v.length, ...v)
               } else {
                 deps.push(v)
               }

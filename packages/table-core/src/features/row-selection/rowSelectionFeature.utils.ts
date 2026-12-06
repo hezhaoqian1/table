@@ -162,40 +162,32 @@ function applyFlatRange<
   if (oldMeta?.[0] === rowModel) {
     const prevD = oldMeta[2]
     if (!value && isFull) return makeObjectMap<true>()
-    const keepMode1 =
-      value || (prevD?.size ?? 0) + (end - start + 1) <= META_SET_MAX
-    let nextD: Set<string> | undefined
-    if (keepMode1) {
+    if (value || (prevD?.size ?? 0) + (end - start + 1) <= META_SET_MAX) {
       if (value && !prevD) return old
-      nextD = new Set(prevD)
+      const nextD = new Set(prevD)
       for (let i = start; i <= end; i++) {
         const id = rows[i]!.id
         if (value) nextD.delete(id)
         else if (old[id]) nextD.add(id)
       }
       if (nextD.size === (prevD?.size ?? 0)) return old
-    }
-    const rowSelection = buildSelectedMap(rows, isDefaultIds)
-    const delSet = keepMode1 ? nextD : prevD
-    if (delSet) for (const id of delSet) delete rowSelection[id]
-    if (!keepMode1) {
-      for (let i = start; i <= end; i++) {
-        delete rowSelection[isDefaultIds ? i : rows[i]!.id]
+      const rowSelection = buildSelectedMap(rows, isDefaultIds)
+      for (const id of nextD) delete rowSelection[id]
+      if (
+        isDefaultIds
+          ? nextD.size < len
+          : !nextD.size
+            ? len > 0
+            : rows.some((r) => rowSelection[r.id])
+      ) {
+        selectionMetaMap.set(rowSelection, [
+          rowModel,
+          true,
+          nextD.size ? nextD : undefined,
+        ])
       }
-    } else if (
-      isDefaultIds
-        ? nextD!.size < len
-        : !nextD!.size
-          ? len > 0
-          : rows.some((r) => rowSelection[r.id])
-    ) {
-      selectionMetaMap.set(rowSelection, [
-        rowModel,
-        true,
-        nextD!.size ? nextD : undefined,
-      ])
+      return rowSelection
     }
-    return rowSelection
   }
 
   const fromEmpty = !oldMeta && !hasOwnCacheKey(old)
@@ -376,35 +368,16 @@ export function table_toggleAllRowsSelected<
 
     const preGroupedFlatRows = getModelFlatRows(preGroupedRowModel)
     const len = preGroupedFlatRows.length
-
-    if (!resolvedValue) {
-      const enableRowSelectionFn = isFunction(enableRowSelection)
-        ? enableRowSelection
-        : undefined
-      const rowSelection = cloneMap(old)
-      for (let i = 0; i < len; i++) {
-        const row = preGroupedFlatRows[i]!
-        if (
-          row.id in rowSelection &&
-          (!enableRowSelectionFn || enableRowSelectionFn(row))
-        ) {
-          delete rowSelection[row.id]
-        }
-      }
-      return rowSelection
-    }
-
     const enableSubRowSelection = table.options.enableSubRowSelection
 
     // We don't use `mutateRowIsSelected` here for performance reasons.
     // All of the rows are flat already, so it wouldn't be worth it
     if (
+      resolvedValue &&
       isAlwaysTrue(enableRowSelection) &&
       isAlwaysTrue(enableSubRowSelection)
     ) {
-      if (isSameModel && !oldMeta[2]) {
-        return old
-      }
+      if (isSameModel && !oldMeta[2]) return old
       const isFlat =
         isStockFlatRowModel(preGroupedRowModel) ||
         (preGroupedRowModel.rows.length === len &&
@@ -433,12 +406,23 @@ export function table_toggleAllRowsSelected<
     }
 
     const rowSelection = cloneMap(old)
-    const subtreeCache = isFunction(enableSubRowSelection)
-      ? new Map<string, boolean>()
+    const enableRowSelectionFn = isFunction(enableRowSelection)
+      ? enableRowSelection
       : undefined
+    const subtreeCache =
+      resolvedValue && isFunction(enableSubRowSelection)
+        ? new Map<string, boolean>()
+        : undefined
     for (let i = 0; i < len; i++) {
       const row = preGroupedFlatRows[i]!
-      if (isRowSelectableInSelectAll(row, subtreeCache)) {
+      if (!resolvedValue) {
+        if (
+          row.id in rowSelection &&
+          (!enableRowSelectionFn || enableRowSelectionFn(row))
+        ) {
+          delete rowSelection[row.id]
+        }
+      } else if (isRowSelectableInSelectAll(row, subtreeCache)) {
         rowSelection[row.id] = true
       }
     }

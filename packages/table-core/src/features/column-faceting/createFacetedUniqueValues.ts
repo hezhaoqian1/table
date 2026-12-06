@@ -6,8 +6,7 @@ import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowData } from '../../types/type-utils'
 
 function addMapCount(map: Map<unknown, number>, value: unknown): void {
-  const prev = map.get(value)
-  map.set(value, prev === undefined ? 1 : prev + 1)
+  map.set(value, (map.get(value) || 0) + 1)
 }
 
 /**

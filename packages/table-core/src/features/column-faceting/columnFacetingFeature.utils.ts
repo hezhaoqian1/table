@@ -5,13 +5,35 @@ import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Table_Internal } from '../../types/Table'
 import type { Column_Internal } from '../../types/Column'
 
-function resolveColumnFacet<TResult>(
-  map: Record<string, (() => TResult) | undefined>,
+function resolveColumnFacet<
+  TFeatures extends TableFeatures,
+  TData extends RowData,
+  TResult,
+>(
+  table: Table_Internal<TFeatures, TData>,
   columnId: string,
-  create: () => (() => TResult) | undefined,
+  modelKey: 'facetedMinMaxValues' | 'facetedRowModels' | 'facetedUniqueValues',
   fallback: () => () => TResult,
+  featKey:
+    | 'facetedMinMaxValues'
+    | 'facetedRowModel'
+    | 'facetedUniqueValues' = modelKey as
+    | 'facetedMinMaxValues'
+    | 'facetedUniqueValues',
 ): TResult {
-  return (map[columnId] ??= create() ?? fallback())()
+  const rowModels = table._rowModels as unknown as Record<
+    string,
+    Record<string, (() => TResult) | undefined> | undefined
+  >
+  const map = (rowModels[modelKey] ??= makeObjectMap())
+  const factory = (
+    table.options.features as unknown as Record<
+      string,
+      | ((t: Table_Internal<TFeatures, TData>, id: string) => () => TResult)
+      | undefined
+    >
+  )[featKey]
+  return (map[columnId] ??= factory?.(table, columnId) ?? fallback())()
 }
 
 const returnUndefined = () => undefined
@@ -38,12 +60,12 @@ export function column_getFacetedMinMaxValues<
   TValue extends CellData = CellData,
 >(
   column: Column_Internal<TFeatures, TData, TValue>,
-  table: Table_Internal<TFeatures, TData>,
+  table: Table_Internal<TFeatures, TData> = column.table,
 ): [number, number] | undefined {
   return resolveColumnFacet(
-    (table._rowModels.facetedMinMaxValues ??= makeObjectMap()),
+    table,
     column.id,
-    () => table.options.features.facetedMinMaxValues?.(table, column.id),
+    'facetedMinMaxValues',
     () => returnUndefined,
   )
 }
@@ -66,14 +88,14 @@ export function column_getFacetedRowModel<
   TValue extends CellData = CellData,
 >(
   column: Column_Internal<TFeatures, TData, TValue> | undefined,
-  table: Table_Internal<TFeatures, TData>,
+  table: Table_Internal<TFeatures, TData> = column!.table,
 ): RowModel<TFeatures, TData> {
-  const columnId = column?.id ?? ''
   return resolveColumnFacet(
-    (table._rowModels.facetedRowModels ??= makeObjectMap()),
-    columnId,
-    () => table.options.features.facetedRowModel?.(table, columnId),
+    table,
+    column?.id ?? '',
+    'facetedRowModels',
     () => () => table.getPreFilteredRowModel(),
+    'facetedRowModel',
   )
 }
 
@@ -94,19 +116,14 @@ export function column_getFacetedUniqueValues<
   TValue extends CellData = CellData,
 >(
   column: Column_Internal<TFeatures, TData, TValue>,
-  table: Table_Internal<TFeatures, TData>,
+  table: Table_Internal<TFeatures, TData> = column.table,
 ): Map<any, number> {
-  return resolveColumnFacet(
-    (table._rowModels.facetedUniqueValues ??= makeObjectMap()),
-    column.id,
-    () => table.options.features.facetedUniqueValues?.(table, column.id),
-    () => {
-      // The no-factory fallback must return the same Map instance on every read
-      // so consumers can rely on referential stability.
-      const emptyMap = new Map<any, number>()
-      return () => emptyMap
-    },
-  )
+  return resolveColumnFacet(table, column.id, 'facetedUniqueValues', () => {
+    // The no-factory fallback must return the same Map instance on every read
+    // so consumers can rely on referential stability.
+    const emptyMap = new Map<any, number>()
+    return () => emptyMap
+  })
 }
 
 /**
