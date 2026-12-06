@@ -1,5 +1,5 @@
 import { tableMemo } from '../../utils'
-import { getPlainAccessorKey } from '../../core/internalCache'
+import { getColAccessorKey } from '../../core/internalCache'
 import {
   filterRowsByFlags,
   sameArray,
@@ -70,10 +70,9 @@ export function createFacetedRowModel<
               }
               const col = flatById ? flatById[f.id] : table.getColumn(f.id)
               deps.push(
-                col ? (getPlainAccessorKey(col) ?? col.accessorFn) : undefined,
-                col
-                  ? (col.columnDef as { filterFn?: unknown }).filterFn
-                  : undefined,
+                getColAccessorKey(col),
+                (col?.columnDef as { filterFn?: unknown } | undefined)
+                  ?.filterFn,
               )
             }
           }
@@ -123,12 +122,7 @@ export function createFacetedRowModel<
             o.getColumnCanGlobalFilter,
           )
           forEachGlobalFacetCol(table, flatById, (id, resolved) => {
-            deps.push(
-              id,
-              resolved
-                ? (getPlainAccessorKey(resolved) ?? resolved.accessorFn)
-                : undefined,
-            )
+            deps.push(id, getColAccessorKey(resolved))
           })
         }
         return deps

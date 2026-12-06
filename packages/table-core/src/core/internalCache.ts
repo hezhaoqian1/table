@@ -299,19 +299,9 @@ export function createRevisionedRowModelMemo<
       const upstreamKey = getRowModelRevision(upstream) ?? upstream
       const causal = getCausalKeys(typedDeps)
 
-      let rowInputsChanged = false
-      if (prevCausal) {
-        if (upstreamKey !== prevUpstreamKey) {
-          rowInputsChanged = true
-        } else {
-          for (let i = 0; i < causal.length; i++) {
-            if (!Object.is(causal[i], prevCausal[i])) {
-              rowInputsChanged = true
-              break
-            }
-          }
-        }
-      }
+      let rowInputsChanged =
+        !!prevCausal &&
+        (upstreamKey !== prevUpstreamKey || !sameArray(causal, prevCausal))
 
       const rowModel = compute()
 
@@ -568,6 +558,26 @@ export function getPlainAccessorKey(
   return info[0]
 }
 
+export function sameArray(
+  a: ReadonlyArray<unknown>,
+  b: ReadonlyArray<unknown>,
+): boolean {
+  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+}
+
+export function getColAccessorKey(
+  column:
+    | {
+        id?: string
+        table?: { getColumn?: (id: string) => unknown }
+        accessorFn?: unknown
+        columnDef?: unknown
+      }
+    | undefined,
+): unknown {
+  return column && (getPlainAccessorKey(column) ?? column.accessorFn)
+}
+
 export function getRowProtoGetValue<
   TFeatures extends TableFeatures,
   TData extends RowData,
@@ -576,6 +586,8 @@ export function getRowProtoGetValue<
     ?.getValue
   return isStockFn(fn) ? fn : undefined
 }
+
+let lastPlainRead = false
 
 export function readRowPlainOrCachedValue<
   TFeatures extends TableFeatures,
@@ -587,6 +599,7 @@ export function readRowPlainOrCachedValue<
   columnsVersion: number,
   protoGetValue?: unknown,
 ): unknown {
+  lastPlainRead = false
   if (
     plainKey !== undefined &&
     protoGetValue !== undefined &&
@@ -596,9 +609,11 @@ export function readRowPlainOrCachedValue<
     if (vc && hasOwn(vc, colId)) {
       return vc[colId]
     }
-    return (row.original as Record<string, unknown> | null | undefined)?.[
+    const v = (row.original as Record<string, unknown> | null | undefined)?.[
       plainKey
     ]
+    lastPlainRead = true
+    return v
   }
   return row.getValue(colId)
 }
@@ -688,7 +703,7 @@ export function defineLazyRowColumnFilters<
 
 const firstColumnValueCache = /* @__PURE__ */ new WeakMap<
   object,
-  readonly [object, number, unknown, unknown]
+  readonly [ReadonlyArray<unknown>, number]
 >()
 
 export function getFirstColumnValue<
@@ -704,40 +719,63 @@ export function getFirstColumnValue<
   },
 ): unknown {
   const coreRowModel = table.getCoreRowModel()
-  const columnsVersion = getTableColumnsVersion(table)
-  const cached = firstColumnValueCache.get(column)
-  if (
-    cached &&
-    cached[0] === coreRowModel &&
-    cached[1] === columnsVersion &&
-    cached[2] === column.accessorFn
-  ) {
-    return cached[3]
-  }
   const rows = getModelFlatRows(coreRowModel)
+  const len = rows.length
+  if (!len) return undefined
+  const columnsVersion = getTableColumnsVersion(table)
   const plainKey = getPlainAccessorKey(column)
   const protoGetValue = getRowProtoGetValue(table)
-  let value: unknown
-  for (let i = 0; i < rows.length; i++) {
-    const v = readRowPlainOrCachedValue(
+  const colId = column.id
+  const read = (i: number) =>
+    readRowPlainOrCachedValue(
       rows[i]!,
-      column.id,
+      colId,
       plainKey,
       columnsVersion,
       protoGetValue,
     )
-    if (v != null) {
-      value = v
-      break
+
+  // Always read row 0 live (O(1)) so non-null leading columns never serve stale values
+  const v0 = read(0)
+  if (v0 != null) return v0
+
+  const cacheKey =
+    len >= 64 &&
+    plainKey !== undefined &&
+    protoGetValue !== undefined &&
+    column.table === table
+      ? [
+          table,
+          coreRowModel,
+          rows,
+          len,
+          columnsVersion,
+          colId,
+          column.accessorFn,
+          plainKey,
+          protoGetValue,
+        ]
+      : undefined
+  if (cacheKey) {
+    const cached = firstColumnValueCache.get(column)
+    if (cached && sameArray(cached[0], cacheKey)) {
+      if (cached[1] === len) return undefined
+      const vHit = read(cached[1])
+      if (vHit != null) return vHit
+      firstColumnValueCache.delete(column)
     }
   }
-  firstColumnValueCache.set(column, [
-    coreRowModel,
-    columnsVersion,
-    column.accessorFn,
-    value,
-  ])
-  return value
+
+  let plain = !!cacheKey
+  let i = 1
+  let value: unknown
+  for (; i < len && (value = read(i)) == null; i++) {
+    if (!lastPlainRead) plain = false
+  }
+  if (plain && lastPlainRead && i >= 64) {
+    firstColumnValueCache.set(column, [cacheKey!, i])
+  }
+  return i < len ? value : undefined
 }
 
 export function getCachedRowCells<

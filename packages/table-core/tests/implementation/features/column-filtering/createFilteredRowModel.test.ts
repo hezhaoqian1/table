@@ -1180,5 +1180,216 @@ describe('createFilteredRowModel', () => {
         'alpha',
       ])
     })
+
+    it('P0-3: invalidates narrowing and exact-hit cache on in-place accessorFn / accessorKey / row.getValue mutations', () => {
+      interface NameRow {
+        first: string
+        last: string
+      }
+      const data: Array<NameRow> = [
+        { first: 'alpha', last: 'zzz' },
+        { first: 'zzz', last: 'alphabet' },
+      ]
+      const table = constructTable<typeof features, NameRow>({
+        features,
+        columns: [
+          { accessorKey: 'first', id: 'name', filterFn: 'includesString' },
+        ],
+        data,
+      })
+
+      table.setColumnFilters([{ id: 'name', value: 'a' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([0])
+
+      // Mutate column.accessorFn in place and clear cached row values
+      const col = table.getColumn('name')! as unknown as {
+        accessorFn: (row: NameRow) => unknown
+        columnDef: { accessorKey?: string }
+      }
+      col.accessorFn = (r) => r.last
+      for (const r of table.getCoreRowModel().rows) {
+        delete (r as { _valuesCache?: unknown })._valuesCache
+      }
+
+      // Same query must NOT return stale exact-hit [0]
+      table.setColumnFilters([{ id: 'name', value: 'a' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([1])
+
+      // Narrowing query 'al' must NOT narrow stale [0] to []
+      table.setColumnFilters([{ id: 'name', value: 'al' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([1])
+
+      // Now test global filter with in-place columnDef.accessorKey + proto getValue override
+      const table2 = constructTable<typeof features, NameRow>({
+        features,
+        columns: [{ accessorKey: 'first', id: 'name' }],
+        data,
+      })
+      table2.setGlobalFilter('a')
+      expect(table2.getFilteredRowModel().rows.map((r) => r.index)).toEqual([0])
+
+      const proto = Object.getPrototypeOf(
+        table2.getCoreRowModel().rows[0]!,
+      ) as { getValue: (id: string) => unknown }
+      proto.getValue = function (this: { original: NameRow }) {
+        return this.original.last
+      }
+      ;(
+        table2.getColumn('name')!.columnDef as { accessorKey?: string }
+      ).accessorKey = 'last'
+      table2.setGlobalFilter('al')
+      expect(table2.getFilteredRowModel().rows.map((r) => r.index)).toEqual([1])
+    })
+
+    it('P0-4: keeps getAutoFilterFn and getCanGlobalFilter fresh on dynamic getters, row.getValue overrides, _valuesCache writes, accessorKey mutation, and getColumn override', () => {
+      // 1. Dynamic getter on row 0 original
+      let flip = false
+      const getterData = [
+        {
+          get val(): unknown {
+            return flip ? 42 : 'hello'
+          },
+        },
+      ]
+      const t1 = constructTable<typeof features, { val: unknown }>({
+        features,
+        columns: [{ accessorKey: 'val', id: 'val' }],
+        data: getterData,
+      })
+      expect(t1.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.includesString,
+      )
+      flip = true
+      expect(t1.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.inNumberRange,
+      )
+
+      // 2. Instance row.getValue override & _valuesCache write
+      const t2 = constructTable<typeof features, { val: unknown }>({
+        features,
+        columns: [{ accessorKey: 'val', id: 'val' }],
+        data: [{ val: 'hello' }],
+      })
+      expect(t2.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.includesString,
+      )
+      ;(
+        t2.getCoreRowModel().rows[0]! as unknown as {
+          _valuesCache: Record<string, unknown>
+        }
+      )._valuesCache = { val: 99 }
+      expect(t2.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.inNumberRange,
+      )
+      ;(
+        t2.getCoreRowModel().rows[0]! as unknown as {
+          getValue: () => unknown
+        }
+      ).getValue = () => ['tag']
+      expect(t2.getColumn('val')!.getAutoFilterFn()).toBe(filterFns.arrIncludes)
+      expect(t2.getColumn('val')!.getCanGlobalFilter()).toBe(false)
+
+      // 3. Leading-null large table (>64 nulls): caches firstIdx but stays live when row 0 or row[firstIdx] changes
+      const leadNulls: Array<{ val: unknown }> = Array.from(
+        { length: 80 },
+        (_, i) => ({ val: i === 70 ? 'hello' : null }),
+      )
+      const t3 = constructTable<typeof features, { val: unknown }>({
+        features,
+        columns: [{ accessorKey: 'val', id: 'val' }],
+        data: leadNulls,
+      })
+      expect(t3.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.includesString,
+      )
+      leadNulls[70]!.val = 123
+      expect(t3.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.inNumberRange,
+      )
+      leadNulls[70]!.val = null
+      leadNulls[75]!.val = 'world'
+      expect(t3.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.includesString,
+      )
+      leadNulls[75]!.val = 456
+      expect(t3.getColumn('val')!.getAutoFilterFn()).toBe(
+        filterFns.inNumberRange,
+      )
+      leadNulls[0]!.val = ['arr']
+      expect(t3.getColumn('val')!.getAutoFilterFn()).toBe(filterFns.arrIncludes)
+
+      // 3b. In-place accessorKey mutation on leading-null column bypasses cache
+      const leadMut: Array<{ a: unknown; b: unknown }> = Array.from(
+        { length: 80 },
+        (_, i) => ({ a: i === 70 ? 'str' : null, b: i === 70 ? 10 : null }),
+      )
+      const t3b = constructTable<typeof features, { a: unknown; b: unknown }>({
+        features,
+        columns: [{ accessorKey: 'a', id: 'a' }],
+        data: leadMut,
+      })
+      const colMut = t3b.getColumn('a')!
+      expect(colMut.getAutoFilterFn()).toBe(filterFns.includesString)
+      ;(colMut.columnDef as { accessorKey?: string }).accessorKey = 'b'
+      ;(colMut as unknown as { accessorFn: (r: { b: unknown }) => unknown }).accessorFn =
+        (r) => r.b
+      expect(colMut.getAutoFilterFn()).toBe(filterFns.inNumberRange)
+
+      // 4. Overridden table.getColumn returning a different column
+      const t4 = constructTable<typeof features, { a: string; b: number }>({
+        features,
+        columns: [
+          { accessorKey: 'a', id: 'a' },
+          { accessorKey: 'b', id: 'b' },
+        ],
+        data: [{ a: 'hi', b: 7 }],
+      })
+      const colA = t4.getColumn('a')!
+      const colB = t4.getColumn('b')!
+      expect(colA.getAutoFilterFn()).toBe(filterFns.includesString)
+      t4.getColumn = () => colB
+      expect(colA.getAutoFilterFn()).toBe(filterFns.inNumberRange)
+    })
+
+    it('P0-1: createFacetedRowModel works when table.getColumn is overridden', () => {
+      const table = constructTable<typeof facetedFeatures, TaggedRow>({
+        features: facetedFeatures,
+        columns: taggedColumns as any,
+        data: [
+          { name: 'alpha', tag: 'x' },
+          { name: 'beta', tag: 'y' },
+        ],
+      })
+      const origGetColumn = table.getColumn.bind(table)
+      table.getColumn = (id: string) => origGetColumn(id)
+      table.setColumnFilters([{ id: 'tag', value: 'x' }])
+      expect(
+        table
+          .getColumn('name')!
+          .getFacetedRowModel()
+          .rows.map((r) => r.original.name),
+      ).toEqual(['alpha'])
+    })
+
+    it('P2-1: does not materialize custom lazy flatRows on no-filter early return', () => {
+      let flatReads = 0
+      const baseTable = constructTable<typeof features, TestRow>({
+        features,
+        columns,
+        data: [{ name: 'alpha' }],
+      })
+      const stockRows = baseTable.getCoreRowModel().rows
+      const customModel = {
+        rows: stockRows,
+        get flatRows() {
+          flatReads++
+          return stockRows
+        },
+        rowsById: { '0': stockRows[0]! },
+      }
+      baseTable.getPreFilteredRowModel = () => customModel
+      expect(baseTable.getFilteredRowModel()).toBe(customModel)
+      expect(flatReads).toBe(0)
+    })
   })
 })

@@ -2,6 +2,7 @@ import { callMemoOrStaticFn } from '../../utils'
 import { getCanGlobalFilter } from '../../core/featureStubs'
 import {
   checkPlainRows,
+  getColAccessorKey,
   getPlainAccessorKey,
   getRowProtoGetValue,
   getTableColumnsVersion,
@@ -141,7 +142,7 @@ export function getFacetedMemoDeps<
     return [
       flatRows,
       column?.id,
-      column ? (getPlainAccessorKey(column) ?? column.accessorFn) : undefined,
+      getColAccessorKey(column),
       column?.columnDef.getUniqueValues,
     ]
   }
@@ -156,9 +157,7 @@ export function getFacetedMemoDeps<
   forEachGlobalFacetCol(table, getFlatColMap(table), (id, resolved) => {
     deps.push(
       id,
-      resolved
-        ? (getPlainAccessorKey(resolved) ?? resolved.accessorFn)
-        : undefined,
+      getColAccessorKey(resolved),
       resolved?.columnDef.getUniqueValues,
     )
   })

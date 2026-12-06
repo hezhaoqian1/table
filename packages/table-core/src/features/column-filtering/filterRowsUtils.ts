@@ -1,14 +1,12 @@
 import {
+  cloneRowObject,
   copyLazyRowFilters,
-  defineLazyProp,
+  createLazyRowModel,
   getTableFlatRowFilters,
+  indexRowsById,
+  sameArray,
 } from '../../core/internalCache'
-import {
-  copyInstancePropertiesWithoutMemos,
-  flattenBy,
-  hasOwn,
-  makeObjectMap,
-} from '../../utils'
+import { flattenBy, hasOwn } from '../../utils'
 import type { Row_ColumnFiltering } from './columnFilteringFeature.types'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
 import type { Row } from '../../types/Row'
@@ -16,12 +14,7 @@ import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowData } from '../../types/type-utils'
 
-export function sameArray(
-  a: ReadonlyArray<unknown>,
-  b: ReadonlyArray<unknown>,
-): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i])
-}
+export { sameArray }
 
 const flatFilteredRowModels = /* @__PURE__ */ new WeakSet<object>()
 
@@ -37,16 +30,14 @@ export function buildFilteredRowModel<
   isFlat: boolean,
   sourceRowModel?: RowModel<TFeatures, TData>,
 ): RowModel<TFeatures, TData> {
-  const out = { rows } as RowModel<TFeatures, TData>
-  defineLazyProp(out, 'flatRows', () =>
-    isFlat ? rows.slice() : flattenBy(rows, (r) => r.subRows),
+  const out = createLazyRowModel(
+    rows,
+    () => (isFlat ? rows.slice() : flattenBy(rows, (r) => r.subRows)),
+    (m) =>
+      sourceRowModel
+        ? sourceRowModel.rowsById
+        : indexRowsById(isFlat ? rows : m.flatRows),
   )
-  defineLazyProp(out, 'rowsById', () => {
-    if (sourceRowModel) return sourceRowModel.rowsById
-    const map = makeObjectMap<Row<TFeatures, TData>>()
-    for (const r of isFlat ? rows : out.flatRows) map[r.id] = r
-    return map
-  })
   if (isFlat) flatFilteredRowModels.add(out)
   return out
 }
@@ -121,11 +112,8 @@ export function filterRows<
           if (sameArray(row.subRows, subRows)) {
             out.push(row)
           } else {
-            const newRow = Object.create(
-              Object.getPrototypeOf(row),
-            ) as Row<TFeatures, TData> &
+            const newRow = cloneRowObject(row) as Row<TFeatures, TData> &
               Partial<Row_ColumnFiltering<TFeatures, TData>>
-            copyInstancePropertiesWithoutMemos(newRow, row)
             newRow._displayIndexCache = -1
             newRow.subRows = subRows
             for (const fn of table._rowInstanceInitFns) fn(newRow)
