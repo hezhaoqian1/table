@@ -573,7 +573,7 @@ describe('createTableHook runtime', () => {
     expect(outputText('Bound cell mode')).toBe('cell:Ada')
   })
 
-  test('shares cell/header extras on prototypes, guards _memo_*/table/init collisions, handles cross-hook ping-pong, and skips context cascades on unchanged renders', async () => {
+  test('caches lexical cell/header bindings without prototype pollution, preserves _memo_*/table/custom/Symbol keys, handles cross-hook ping-pong, and skips context cascades on unchanged renders', async () => {
     const cellBadge = (cell: Cell<typeof stockFeatures, Data>) =>
       `badgeA:${cell.id}`
     const headerBadge = (header: Header<typeof stockFeatures, Data>) =>
@@ -742,23 +742,29 @@ describe('createTableHook runtime', () => {
     expect(outputText('MemoComp')).toBe('MEMO_COMP')
     expect(outputText('TableKeyComp')).toBe('TABLE_COMP')
 
-    // Prototype sharing verified: cell1 has NO own FlexRender or cellBadge,
-    // and stock fast path kept cell1._context undefined!
-    expect(Object.hasOwn(tableAProto, 'FlexRender')).toBe(true)
-    expect(Object.hasOwn(tableAProto, 'cellBadge')).toBe(true)
-    expect(Object.hasOwn(cell1, 'FlexRender')).toBe(false)
-    expect(Object.hasOwn(cell1, 'cellBadge')).toBe(false)
+    // Cached lexical bindings verified: zero _cellPrototype/_headerPrototype
+    // pollution, stock fast path kept cell1._context undefined, and bound
+    // helper references stay stable across ticks (zero per-render rebinding)!
+    expect(Object.hasOwn(tableAProto, 'FlexRender')).toBe(false)
+    expect(Object.hasOwn(tableAProto, 'cellBadge')).toBe(false)
+    expect(Object.hasOwn(headerAProto, 'headerBadge')).toBe(false)
     expect(
       (cell1 as unknown as { _context?: unknown })._context,
     ).toBeUndefined()
-    expect(Object.hasOwn(headerAProto, 'headerBadge')).toBe(true)
+    const cell1FlexBefore = (cell1 as unknown as { FlexRender?: unknown })
+      .FlexRender
+    const cell1BadgeBefore = (cell1 as unknown as { cellBadge?: unknown })
+      .cellBadge
+    const header0BadgeBefore = (header0 as unknown as { headerBadge?: unknown })
+      .headerBadge
 
-    // Collision guards prevented polluting _cellPrototype for _memo_* and table keys
+    // Zero prototype pollution for _memo_* and table keys too
     expect(Object.hasOwn(memoProto, 'FlexRender')).toBe(false)
     expect(Object.hasOwn(memoProto, '_memo_custom')).toBe(false)
     expect(Object.hasOwn(tableKeyProto, 'FlexRender')).toBe(false)
 
-    // Unchanged host ticks must NOT cascade context consumer re-renders
+    // Unchanged host ticks must NOT cascade context consumer re-renders or
+    // re-allocate bound helper closures on cached cell/header instances
     const consumerCountBefore = contextConsumerRenders
     el.bumpTick()
     await el.updateComplete
@@ -766,6 +772,15 @@ describe('createTableHook runtime', () => {
     await el.updateComplete
     expect(outputText('Tick')).toBe('2')
     expect(contextConsumerRenders).toBe(consumerCountBefore)
+    expect((cell1 as unknown as { FlexRender?: unknown }).FlexRender).toBe(
+      cell1FlexBefore,
+    )
+    expect((cell1 as unknown as { cellBadge?: unknown }).cellBadge).toBe(
+      cell1BadgeBefore,
+    )
+    expect((header0 as unknown as { headerBadge?: unknown }).headerBadge).toBe(
+      header0BadgeBefore,
+    )
 
     // Cross-hook ping-pong: A -> B -> A must cleanly override and restore
     el.setPhase('B')
@@ -775,10 +790,12 @@ describe('createTableHook runtime', () => {
     await el.updateComplete
     expect(outputText('PingPong')).toBe('badgeA:1_name|Ada')
     // AppHeader still renders header (not FooterName) after AppFooter ran on the same Header instance,
-    // AND header0 still inherits `headerBadge` from `_headerPrototype` (never copied onto header0)!
+    // AND header0's headerBadge closure identity is preserved without rebinding!
     expect(outputText('Header0')).toBe('hdrA:name|name')
     expect(outputText('Footer0')).toBe('hdrA:name|FooterName')
-    expect(Object.hasOwn(header0, 'headerBadge')).toBe(false)
+    expect((header0 as unknown as { headerBadge?: unknown }).headerBadge).toBe(
+      header0BadgeBefore,
+    )
 
     // Custom `FlexRender` overrides on `cellComponents`/`headerComponents` and
     // Symbol-keyed `cellComponents` must bypass prototype sharing and preserve custom behavior.
@@ -858,5 +875,93 @@ describe('createTableHook runtime', () => {
     expect(Object.hasOwn(customCellProto, 'FlexRender')).toBe(false)
     expect(Object.hasOwn(customHeaderProto, 'FlexRender')).toBe(false)
     expect(Object.hasOwn(symCellProto, 'FlexRender')).toBe(false)
+  })
+
+  test('supports destructured FlexRender and component helpers inside async table.subscribe updates and AppFooter-only tables', async () => {
+    const asyncHook = createTableHook({
+      features: stockFeatures,
+      cellComponents: {
+        cellBadge: (cell: Cell<typeof stockFeatures, Data>) =>
+          `badge:${cell.id}`,
+      },
+      headerComponents: {
+        headerBadge: (header: Header<typeof stockFeatures, Data>) =>
+          `hdr:${header.id}`,
+      },
+    })
+    const plainCols: Array<ColumnDef<typeof stockFeatures, Data>> = [
+      { id: 'name', accessorKey: 'name', footer: 'FooterName' },
+    ]
+    const rowsData: Array<Data> = [{ id: '1', name: 'Ada' }]
+
+    class DestructuredSubscribeHost extends LitElement {
+      private app = asyncHook.useAppTable(
+        this,
+        {
+          data: rowsData,
+          columns: plainCols,
+          getRowId: (r) => r.id,
+        },
+        () => ({}),
+      )
+      table?: ReturnType<(typeof this.app)['table']>
+
+      createRenderRoot() {
+        return this
+      }
+
+      protected render() {
+        const table = this.app.table()
+        this.table = table
+        const cell = table.getRowModel().rows[0]!.getAllCells()[0]!
+        const header = table.getHeaderGroups()[0]!.headers[0]!
+        return html`
+          ${table.AppCell(cell, ({ FlexRender: CellFR, cellBadge }) =>
+            table.subscribe(
+              table.atoms.rowSelection,
+              (sel) => html`
+                <output aria-label="Async cell">
+                  ${sel['1'] ? 'SEL' : 'UNSEL'}|${cellBadge()}|${CellFR()}
+                </output>
+              `,
+            ),
+          )}
+          ${table.AppFooter(header, ({ FlexRender: FooterFR, headerBadge }) =>
+            table.subscribe(
+              table.atoms.rowSelection,
+              (sel) => html`
+                <output aria-label="Async footer">
+                  ${sel['1'] ? 'SEL' : 'UNSEL'}|${headerBadge()}|${FooterFR()}
+                </output>
+              `,
+            ),
+          )}
+          ${table.AppHeader(header, ({ FlexRender: HeaderFR, headerBadge }) =>
+            table.subscribe(
+              table.atoms.rowSelection,
+              (sel) => html`
+                <output aria-label="Async header">
+                  ${sel['1'] ? 'SEL' : 'UNSEL'}|${headerBadge()}|${HeaderFR()}
+                </output>
+              `,
+            ),
+          )}
+        `
+      }
+    }
+
+    const hostEl = mount<DestructuredSubscribeHost>(DestructuredSubscribeHost)
+    await hostEl.updateComplete
+
+    expect(outputText('Async cell')).toBe('UNSEL|badge:1_name|Ada')
+    expect(outputText('Async footer')).toBe('UNSEL|hdr:name|FooterName')
+    expect(outputText('Async header')).toBe('UNSEL|hdr:name|name')
+
+    hostEl.table!.getRow('1').toggleSelected(true)
+    await waitFor(() => {
+      expect(outputText('Async cell')).toBe('SEL|badge:1_name|Ada')
+      expect(outputText('Async footer')).toBe('SEL|hdr:name|FooterName')
+      expect(outputText('Async header')).toBe('SEL|hdr:name|name')
+    })
   })
 })

@@ -1,6 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { shallow } from '@tanstack/react-store'
-import { isSingleArgSource } from './reactivity'
+import { isSingleArgSource, shallowEqual } from './reactivity'
 
 export type SelectorSource<TValue> = {
   get: () => TValue
@@ -159,7 +158,7 @@ function attachSourceListener<TSourceValue, TSelected>(
     const prevSelected = state.committedSelection as TSelected
     if (
       Object.is(prevSelected, nextSelected) ||
-      shallow(prevSelected, nextSelected)
+      shallowEqual(prevSelected, nextSelected)
     ) {
       // Selected slice unchanged: advance committedSnapshot and skip waking
       // React's checkIfSnapshotChanged entirely.
@@ -246,7 +245,7 @@ function readBindingSnapshot<TSourceValue, TSelected>(
 
   if (
     binding.hasSnap &&
-    (Object.is(binding.lastSel, next) || shallow(binding.lastSel, next))
+    (Object.is(binding.lastSel, next) || shallowEqual(binding.lastSel, next))
   ) {
     binding.lastSnap = snap
     return binding.lastSel as TSelected
@@ -255,7 +254,7 @@ function readBindingSnapshot<TSourceValue, TSelected>(
   if (
     state.committedSelector !== undefined &&
     (Object.is(state.committedSelection, next) ||
-      shallow(state.committedSelection, next))
+      shallowEqual(state.committedSelection, next))
   ) {
     binding.hasSnap = true
     binding.lastSnap = snap
@@ -338,7 +337,7 @@ function commitSelectorState<TSourceValue, TSelected>(
   // to a newer snapshot whose selection differs from `selected`, never pair that
   // newer snapshot with the stale `selected`.
   const snapMatchesSelected =
-    hasSnap && (Object.is(lastSel, selected) || shallow(lastSel, selected))
+    hasSnap && (Object.is(lastSel, selected) || shallowEqual(lastSel, selected))
 
   state.committedSource = source
   state.committedSelector = selector
@@ -380,7 +379,7 @@ function commitSelectorState<TSourceValue, TSelected>(
       }
       if (
         Object.is(selected, nextSelected) ||
-        shallow(selected, nextSelected)
+        shallowEqual(selected, nextSelected)
       ) {
         state.committedSnapshot = latest
         clearPushed(state)

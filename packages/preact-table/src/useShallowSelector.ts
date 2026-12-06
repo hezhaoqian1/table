@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useReducer, useState } from 'preact/hooks'
-import { shallow } from '@tanstack/preact-store'
-import { isSingleArgSource } from './reactivity'
+import { isSingleArgSource, shallowEqual } from './reactivity'
 
 const useIsomorphicLayoutEffect =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
@@ -125,7 +124,7 @@ function selectSnapshot<TSourceValue, TSelected>(
   if (
     state.committedSelector !== undefined &&
     (Object.is(state.committedSelection, next) ||
-      shallow(state.committedSelection, next))
+      shallowEqual(state.committedSelection, next))
   ) {
     return state.committedSelection as TSelected
   }
@@ -196,7 +195,7 @@ function attachSourceListener<TSourceValue, TSelected>(
     const prevSelected = state.committedSelection as TSelected
     if (
       Object.is(prevSelected, nextSelected) ||
-      shallow(prevSelected, nextSelected)
+      shallowEqual(prevSelected, nextSelected)
     ) {
       // Selected slice unchanged: advance committedSnapshot and skip waking
       // Preact entirely.
@@ -278,7 +277,7 @@ function commitSelectorState<TSourceValue, TSelected>(
     }
     if (
       Object.is(selected, nextSelected) ||
-      shallow(selected, nextSelected)
+      shallowEqual(selected, nextSelected)
     ) {
       state.committedSnapshot = latest
     } else {

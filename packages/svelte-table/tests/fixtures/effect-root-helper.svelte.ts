@@ -150,3 +150,67 @@ export function runImperativeReconcileCheck(): {
     cleanup,
   }
 }
+
+export function runControlledStateReconcileCheck(): {
+  overwriteToEmptyStateAndSort: () => void
+  addExtraControlledSelection: () => void
+  bumpTick: () => void
+  hasOwnSortingState: () => boolean
+  readSorting: () => unknown
+  hasOwnSelectionState: () => boolean
+  cleanup: () => void
+} {
+  let tick = $state(0)
+  let tableRef!: ReturnType<
+    typeof createTable<typeof stockFeatures, { id: string }>
+  >
+
+  const cleanup = $effect.root(() => {
+    tableRef = createTable({
+      data: [{ id: '1' }],
+      columns: [{ id: 'id', accessorKey: 'id' }],
+      features: stockFeatures,
+      getRowId: (row) => row.id,
+      state: {
+        get sorting() {
+          void tick
+          return undefined
+        },
+      } as unknown as TableOptions<typeof stockFeatures, { id: string }>['state'],
+    })
+  })
+
+  flushSync()
+
+  return {
+    overwriteToEmptyStateAndSort: () => {
+      tableRef.setOptions((prev) => ({ ...prev, state: {} }))
+      tableRef.setSorting([{ id: 'id', desc: true }])
+    },
+    addExtraControlledSelection: () => {
+      tableRef.setOptions((prev) => ({
+        ...prev,
+        state: {
+          sorting: undefined,
+          rowSelection: { 1: true },
+        } as unknown as TableOptions<typeof stockFeatures, { id: string }>['state'],
+      }))
+    },
+    bumpTick: () => {
+      tick += 1
+      flushSync()
+    },
+    hasOwnSortingState: () =>
+      Object.prototype.hasOwnProperty.call(
+        tableRef.options.state ?? {},
+        'sorting',
+      ),
+    readSorting: () => tableRef.atoms.sorting.get(),
+    hasOwnSelectionState: () =>
+      Object.prototype.hasOwnProperty.call(
+        tableRef.options.state ?? {},
+        'rowSelection',
+      ),
+    cleanup,
+  }
+}

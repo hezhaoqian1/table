@@ -445,7 +445,9 @@ export function createTable<
             prevStateKeys[stateIdx] !== key ||
             !Object.is(prevStateValues[stateIdx], value) ||
             (coreOptionsChangedExternally &&
-              (!liveStateObj || !Object.is(liveStateObj[key], value))))
+              (!liveStateObj ||
+                !hasOwn(liveStateObj, key) ||
+                !Object.is(liveStateObj[key], value))))
         ) {
           stateChanged = true
           nextStateKeys = prevStateKeys.slice(0, stateIdx)
@@ -465,6 +467,24 @@ export function createTable<
       stateChanged = true
       nextStateKeys = prevStateKeys.slice(0, stateIdx)
       nextStateValues = prevStateValues.slice(0, stateIdx)
+    }
+    if (
+      !stateChanged &&
+      coreOptionsChangedExternally &&
+      liveStateObj &&
+      (stateObj !== undefined || prevHadState)
+    ) {
+      for (const key in liveStateObj) {
+        if (!hasOwn(liveStateObj, key) || isShadowedByAtom(initialAtoms, key)) {
+          continue
+        }
+        if (!stateObj || !hasOwn(stateObj, key)) {
+          stateChanged = true
+          nextStateKeys = prevStateKeys.slice(0, stateIdx)
+          nextStateValues = prevStateValues.slice(0, stateIdx)
+          break
+        }
+      }
     }
 
     if (!optionsChanged && !stateChanged) {

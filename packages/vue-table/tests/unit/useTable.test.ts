@@ -468,5 +468,74 @@ describe('useTable', () => {
       expect(table.options.data).toBe(d1)
       expect(table.options.debugTable).toBe(true)
     })
+
+    test('reconciles undefined controlled slices, extra imperative state slices, and direct optionsStore.value writes', async () => {
+      const tick = ref(0)
+      const d1: Array<Data> = [{ id: '1', title: 'One' }]
+      const d2: Array<Data> = [{ id: '2', title: 'Two' }]
+
+      const table = runInScope(() =>
+        useTable<typeof stockFeatures, Data>({
+          get data() {
+            void tick.value
+            return d1
+          },
+          features: { ...stockFeatures },
+          columns,
+          getRowId: (row) => row.id,
+          state: {
+            get sorting() {
+              void tick.value
+              return undefined
+            },
+          } as unknown as TableOptions<typeof stockFeatures, Data>['state'],
+        }),
+      )
+
+      // Repro A: controlled `{ sorting: undefined }` vs imperative `state: {}`
+      table.setOptions((prev) => ({ ...prev, state: {} }))
+      table.setSorting([{ id: 'id', desc: true }])
+      expect(table.atoms.sorting.get()).toEqual([{ id: 'id', desc: true }])
+
+      tick.value = 1
+      await nextTick()
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          table.options.state ?? {},
+          'sorting',
+        ),
+      ).toBe(true)
+      expect(table.atoms.sorting.get()).toEqual([])
+
+      // Repro B: extra imperative controlled slice (`rowSelection`) must be cleared on reconcile
+      table.setOptions((prev) => ({
+        ...prev,
+        state: {
+          sorting: undefined,
+          rowSelection: { 1: true },
+        } as unknown as TableOptions<typeof stockFeatures, Data>['state'],
+      }))
+      expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+
+      tick.value = 2
+      await nextTick()
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          table.options.state ?? {},
+          'rowSelection',
+        ),
+      ).toBe(false)
+
+      // Direct ShallowRef `.value` write on `optionsStore` must also be detected
+      const optionsStore = (
+        table as unknown as { optionsStore: { value: Record<string, unknown> } }
+      ).optionsStore
+      optionsStore.value = { ...table.options, data: d2 }
+      expect(table.options.data).toBe(d2)
+
+      tick.value = 3
+      await nextTick()
+      expect(table.options.data).toBe(d1)
+    })
   })
 })

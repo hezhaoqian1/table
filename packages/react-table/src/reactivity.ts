@@ -1,10 +1,50 @@
-import { batch, createAtom } from '@tanstack/react-store'
+import { batch, createAtom, shallow } from '@tanstack/react-store'
 import type {
   RenderPhaseReactivityBindings,
   TableAtomOptions,
 } from '@tanstack/table-core/reactivity'
 
 export type ReactTableReactivityBindings = RenderPhaseReactivityBindings
+
+function shallowKind(value: unknown): number {
+  if (typeof value !== 'object' || value === null) {
+    return 0
+  }
+  if (Array.isArray(value)) {
+    return 2
+  }
+  const proto = Object.getPrototypeOf(value) as unknown
+  if (proto === Object.prototype || proto === null) {
+    return 1
+  }
+  if (value instanceof Map) {
+    return 3
+  }
+  if (value instanceof Set) {
+    return 4
+  }
+  if (value instanceof Date) {
+    return 5
+  }
+  return 0
+}
+
+/**
+ * Internal shallow equality helper that only delegates same-kind plain objects,
+ * arrays, `Map`, `Set`, and `Date` to `@tanstack/react-store`'s `shallow`,
+ * preventing distinct `RegExp`/class instances or cross-kind containers
+ * (e.g. `new Map(...)` vs `{}`) from comparing equal.
+ */
+export function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true
+  }
+  const kindA = shallowKind(a)
+  if (kindA === 0 || kindA !== shallowKind(b)) {
+    return false
+  }
+  return shallow(a as never, b as never)
+}
 
 type ListenerEntry<T> = {
   next: (value: T) => void

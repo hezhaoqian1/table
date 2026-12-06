@@ -10,10 +10,10 @@ import {
   table_publishExternalState,
   table_setOptions,
 } from '@tanstack/table-core/static-functions'
-import { shallow } from '@tanstack/preact-store'
 import {
   preactReactivity,
   setPreactReactivityControlledMode,
+  shallowEqual,
 } from './reactivity'
 import { createTableFlexRender } from './FlexRender'
 import {
@@ -252,7 +252,7 @@ function areOptionsShallowEqual(
     prevCount++
     if (!hasOwn.call(next, key)) return false
     if (key === 'state') {
-      if (!shallow(prevStateSnapshot, next.state)) return false
+      if (!shallowEqual(prevStateSnapshot, next.state)) return false
     } else if (!Object.is(prev[key], next[key])) {
       return false
     }
@@ -409,7 +409,7 @@ function needsControlledPublish<
     const baseAtom = baseAtoms[key]
     if (baseAtom) {
       const currentBase = untrack(() => baseAtom.get())
-      if (!shallow(currentBase, effNext)) {
+      if (!shallowEqual(currentBase, effNext)) {
         return true
       }
     }
@@ -438,7 +438,7 @@ function commitExternalState<
     )
 
   if (shouldPublish) {
-    table_publishExternalState(coreTable, controlledState ?? null, shallow)
+    table_publishExternalState(coreTable, controlledState ?? null, shallowEqual)
     if (runtime) {
       runtime.lastCommittedControlled =
         shallowCopyState(controlledState) ?? null
@@ -686,7 +686,7 @@ export function useTable<
       // baseline. Reads from abandoned renders remain speculative.
       rootSource: createRenderPhaseSource<TableState<TFeatures>>(
         tableInstance.store,
-        shallow,
+        shallowEqual,
       ),
     }
   })

@@ -36,6 +36,13 @@ function refToReadonlyAtom<T>(
 const writableAtomPeeks = /* @__PURE__ */ new WeakMap<object, () => unknown>()
 
 /**
+ * Internal check identifying writable atoms created by `vueReactivity()`.
+ */
+export function hasWritableAtomPeek(atom: object): boolean {
+  return writableAtomPeeks.has(atom)
+}
+
+/**
  * Internal untracked snapshot reader for writable atoms created by
  * `vueReactivity()`, allowing `useTable` to inspect live `table.options`
  * inside a `watch` getter without subscribing to `optionsStore`.
@@ -49,6 +56,9 @@ function refToWritableAtom<T>(
   compare?: (prevVal: T, nextVal: T) => boolean,
 ): Atom<T> {
   let current = source.value
+  const valueDesc =
+    Object.getOwnPropertyDescriptor(source, 'value') ??
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(source), 'value')
   const atom = Object.assign(source, {
     set: (updater: T | ((prevVal: T) => T)) => {
       if (typeof updater === 'function') {
@@ -75,7 +85,22 @@ function refToWritableAtom<T>(
       return { unsubscribe: stop }
     }) as Atom<T>['subscribe'],
   })
-  writableAtomPeeks.set(atom, () => current)
+  if (valueDesc?.get && valueDesc.set) {
+    const rawGet = valueDesc.get
+    const rawSet = valueDesc.set
+    Object.defineProperty(atom, 'value', {
+      configurable: true,
+      enumerable: valueDesc.enumerable ?? true,
+      get() {
+        return rawGet.call(this) as T
+      },
+      set(nextValue: T) {
+        current = nextValue
+        rawSet.call(this, nextValue)
+      },
+    })
+    writableAtomPeeks.set(atom, () => current)
+  }
   return atom
 }
 

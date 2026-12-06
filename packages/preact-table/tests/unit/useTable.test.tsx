@@ -1076,4 +1076,98 @@ describe('useTable controlled state', () => {
     expect(text('Symbol opt')).toBe('v2')
     expect(latestOptVal).toBe('v2')
   })
+
+  it('re-renders selectors and syncs controlled baseAtoms for distinct RegExp and cross-kind container values', () => {
+    const shallowFeatures = tableFeatures({
+      rowPaginationFeature,
+      columnFilteringFeature,
+      globalFilteringFeature,
+    })
+    let latestBaseGlobalFilter: (() => unknown) | undefined
+
+    function ShallowKindHarness() {
+      const [useBeta, setUseBeta] = useState(false)
+      const [releaseControlled, setReleaseControlled] = useState(false)
+      const table = useTable(
+        {
+          features: shallowFeatures,
+          columns: [],
+          data,
+          state: releaseControlled
+            ? {}
+            : {
+                pagination: {
+                  pageIndex: useBeta ? 1 : 0,
+                  pageSize: 10,
+                },
+                globalFilter: useBeta ? /beta/ : /alpha/,
+              },
+        },
+        (s) =>
+          s.pagination.pageIndex > 0
+            ? { rx: /beta/, box: {} as unknown }
+            : { rx: /alpha/, box: new Map([['a', 1]]) as unknown },
+      )
+      latestBaseGlobalFilter = () => table.baseAtoms.globalFilter.get()
+
+      return (
+        <>
+          <output aria-label="Root rx">{table.state.rx.source}</output>
+          <output aria-label="Root box">
+            {table.state.box instanceof Map ? 'map' : 'plain'}
+          </output>
+          <table.Subscribe
+            selector={(s) => (s.pagination.pageIndex > 0 ? /beta/ : /alpha/)}
+          >
+            {(rx) => <output aria-label="Sub rx">{rx.source}</output>}
+          </table.Subscribe>
+          <table.Subscribe
+            selector={(s) =>
+              s.pagination.pageIndex > 0
+                ? ({} as unknown)
+                : (new Map([['a', 1]]) as unknown)
+            }
+          >
+            {(box) => (
+              <output aria-label="Sub box">
+                {box instanceof Map ? 'map' : 'plain'}
+              </output>
+            )}
+          </table.Subscribe>
+          <output aria-label="Base rx">
+            {(
+              table.baseAtoms.globalFilter.get() as RegExp | undefined
+            )?.source ?? 'none'}
+          </output>
+          <button onClick={() => setUseBeta(true)}>Switch beta</button>
+          <button onClick={() => setReleaseControlled(true)}>Release</button>
+        </>
+      )
+    }
+
+    render(<ShallowKindHarness />)
+    expect(text('Root rx')).toBe('alpha')
+    expect(text('Root box')).toBe('map')
+    expect(text('Sub rx')).toBe('alpha')
+    expect(text('Sub box')).toBe('map')
+    expect((latestBaseGlobalFilter?.() as RegExp | undefined)?.source).toBe(
+      'alpha',
+    )
+
+    act(() => {
+      clickButton('Switch beta')
+    })
+    expect(text('Root rx')).toBe('beta')
+    expect(text('Root box')).toBe('plain')
+    expect(text('Sub rx')).toBe('beta')
+    expect(text('Sub box')).toBe('plain')
+    expect((latestBaseGlobalFilter?.() as RegExp | undefined)?.source).toBe(
+      'beta',
+    )
+
+    act(() => {
+      clickButton('Release')
+    })
+    expect(text('Base rx')).toBe('beta')
+  })
 })

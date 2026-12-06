@@ -6,7 +6,11 @@ import {
 } from '@tanstack/table-core'
 import { table_getDefaultColumnDef } from '@tanstack/table-core/static-functions'
 import { flatMerge } from './merge-proxy'
-import { peekWritableAtom, vueReactivity } from './reactivity'
+import {
+  hasWritableAtomPeek,
+  peekWritableAtom,
+  vueReactivity,
+} from './reactivity'
 import {
   bindTableStockTracker,
   createTableStockTracker,
@@ -347,19 +351,27 @@ export function useTable<
   let isCollectingInitialDeps = true
   const optionsAtom = (coreTable as unknown as { optionsStore?: object })
     .optionsStore
-  let lastMergedCoreOptions: unknown = optionsAtom
-    ? peekWritableAtom(optionsAtom)
-    : undefined
+  const readLiveCoreOptions = (): Record<PropertyKey, unknown> | undefined => {
+    if (optionsAtom && hasWritableAtomPeek(optionsAtom)) {
+      return peekWritableAtom(optionsAtom) as
+        | Record<PropertyKey, unknown>
+        | undefined
+    }
+    const untrack = (
+      coreTable as unknown as {
+        _reactivity?: { untrack?: <T>(fn: () => T) => T }
+      }
+    )._reactivity?.untrack
+    return untrack ? untrack(() => coreTable.options) : coreTable.options
+  }
+  let lastMergedCoreOptions: unknown = readLiveCoreOptions()
 
   try {
     watch(
       () => {
-        const liveOptions =
-          !isCollectingInitialDeps && optionsAtom
-            ? (peekWritableAtom(optionsAtom) as
-                | Record<PropertyKey, unknown>
-                | undefined)
-            : undefined
+        const liveOptions = !isCollectingInitialDeps
+          ? readLiveCoreOptions()
+          : undefined
         const coreOptionsChangedExternally =
           liveOptions !== undefined && liveOptions !== lastMergedCoreOptions
 
@@ -468,7 +480,9 @@ export function useTable<
                   prevStateKeys[stateIdx] !== key ||
                   !Object.is(prevStateValues[stateIdx], value) ||
                   (coreOptionsChangedExternally &&
-                    (!liveStateObj || !Object.is(liveStateObj[key], value))))
+                    (!liveStateObj ||
+                      !hasOwn(liveStateObj, key) ||
+                      !Object.is(liveStateObj[key], value))))
               ) {
                 stateChanged = true
                 nextStateKeys = prevStateKeys.slice(0, stateIdx)
@@ -490,6 +504,28 @@ export function useTable<
           stateChanged = true
           nextStateKeys = prevStateKeys.slice(0, stateIdx)
           nextStateValues = prevStateValues.slice(0, stateIdx)
+        }
+        if (
+          !isCollectingInitialDeps &&
+          !stateChanged &&
+          coreOptionsChangedExternally &&
+          liveStateObj &&
+          (stateObj !== undefined || prevHadState)
+        ) {
+          for (const key in liveStateObj) {
+            if (
+              !hasOwn(liveStateObj, key) ||
+              isShadowedByAtom(initialAtoms, key)
+            ) {
+              continue
+            }
+            if (!stateObj || !hasOwn(stateObj, key)) {
+              stateChanged = true
+              nextStateKeys = prevStateKeys.slice(0, stateIdx)
+              nextStateValues = prevStateValues.slice(0, stateIdx)
+              break
+            }
+          }
         }
 
         if (isCollectingInitialDeps || (!optionsChanged && !stateChanged)) {
@@ -525,9 +561,7 @@ export function useTable<
         const nextOptions = pendingSyncOptions
         pendingSyncOptions = null
         coreTable.setOptions((prev) => flatMerge(prev, nextOptions))
-        lastMergedCoreOptions = optionsAtom
-          ? peekWritableAtom(optionsAtom)
-          : undefined
+        lastMergedCoreOptions = readLiveCoreOptions()
       },
     )
   } finally {

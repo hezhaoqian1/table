@@ -40,74 +40,16 @@ import type {
 const hasOwn = Object.prototype.hasOwnProperty
 const propIsEnumerable = Object.prototype.propertyIsEnumerable
 
-function hasCellProtoCollision(
-  proto: object,
-  keys: Array<string>,
-  extras: Record<PropertyKey, unknown>,
-  cellTable: { _cellInstanceInitFns?: Array<unknown> },
-): boolean {
-  if (
-    proto === Object.prototype ||
-    !Object.isExtensible(proto) ||
-    Object.getOwnPropertySymbols(extras).length > 0 ||
-    (cellTable._cellInstanceInitFns?.length ?? 0) > 0
-  ) {
-    return true
+const boundCellOwner = /* @__PURE__ */ new WeakMap<object, object>()
+const boundHeaderCompsOwner = /* @__PURE__ */ new WeakMap<object, object>()
+const boundHeaderFlexCache = /* @__PURE__ */ new WeakMap<
+  object,
+  {
+    token: object
+    headerFn: () => LitRenderable
+    footerFn: () => LitRenderable
   }
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!
-    if (
-      key in proto ||
-      key === 'column' ||
-      key === 'id' ||
-      key === 'row' ||
-      key === 'table' ||
-      key === '_context' ||
-      key.startsWith('_memo_')
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-function hasHeaderProtoCollision(
-  proto: object,
-  keys: Array<string>,
-  extras: Record<PropertyKey, unknown>,
-  headerTable: { _headerInstanceInitFns?: Array<unknown> },
-): boolean {
-  if (
-    proto === Object.prototype ||
-    !Object.isExtensible(proto) ||
-    Object.getOwnPropertySymbols(extras).length > 0 ||
-    (headerTable._headerInstanceInitFns?.length ?? 0) > 0
-  ) {
-    return true
-  }
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!
-    if (
-      key in proto ||
-      key === 'colSpan' ||
-      key === 'column' ||
-      key === 'depth' ||
-      key === 'headerGroup' ||
-      key === 'id' ||
-      key === 'index' ||
-      key === 'isPlaceholder' ||
-      key === 'placeholderId' ||
-      key === 'rowSpan' ||
-      key === 'subHeaders' ||
-      key === 'table' ||
-      key === '_context' ||
-      key.startsWith('_memo_')
-    ) {
-      return true
-    }
-  }
-  return false
-}
+>()
 
 export type ComponentType<T extends Record<string, any>> = (props: T) => any
 
@@ -792,15 +734,10 @@ export function createTableHook<
     const controller = new TableController<TFeatures, TData>(host)
     const provider = new ContextProvider(host, { context: tableContext })
 
-    let activeCell: Cell<TFeatures, TData, any> | undefined
-    let activeHeader: Header<TFeatures, TData, any> | undefined
+    const cellToken = {}
+    const headerToken = {}
     let cachedTrackerTable: unknown
     let cachedTracker: TableStockTracker | undefined
-    let ownTableStore: unknown
-    let sharedCellProto: object | null = null
-    let checkedCellProto: object | null = null
-    let sharedHeaderProto: object | null = null
-    let checkedHeaderProto: object | null = null
     let lastBaseTable: unknown
     let lastAppTable:
       | AppLitTable<
@@ -822,62 +759,19 @@ export function createTableHook<
       return cachedTracker
     }
 
-    function CellFlexRender(
-      this: Cell<TFeatures, TData, any> | undefined,
-    ): LitRenderable {
-      const c =
-        this && typeof this === 'object' && 'column' in this ? this : activeCell
-      if (!c) {
-        return null
-      }
-      return renderCellDirect(c, resolveTracker(c.table))
-    }
-
-    function HeaderFlexRender(
-      this: Header<TFeatures, TData, any> | undefined,
-    ): LitRenderable {
-      const h =
-        this && typeof this === 'object' && 'column' in this
-          ? this
-          : activeHeader
-      if (!h) {
-        return null
-      }
-      return renderHeaderDirect(h, resolveTracker(h.column.table))
-    }
-
-    function FooterFlexRender(
-      this: Header<TFeatures, TData, any> | undefined,
-    ): LitRenderable {
-      const h =
-        this && typeof this === 'object' && 'column' in this
-          ? this
-          : activeHeader
-      if (!h) {
-        return null
-      }
-      return renderFooterDirect(h)
-    }
-
-    const cellExtras: Record<PropertyKey, unknown> = {
-      FlexRender: CellFlexRender,
-    }
+    const cellCompKeys: Array<PropertyKey> = []
+    const cellCompFns: Array<(arg: unknown) => unknown> = []
+    let hasCustomCellFlexRender = false
     if (cellComponents) {
-      const bindCellComponent = (fn: (arg: unknown) => unknown) =>
-        function boundCellComponent(
-          this: Cell<TFeatures, TData, any> | undefined,
-        ) {
-          const c =
-            this && typeof this === 'object' && 'column' in this
-              ? this
-              : activeCell
-          return fn(c)
-        }
       for (const key in cellComponents) {
         if (!hasOwn.call(cellComponents, key)) {
           continue
         }
-        cellExtras[key] = bindCellComponent(
+        if (key === 'FlexRender') {
+          hasCustomCellFlexRender = true
+        }
+        cellCompKeys.push(key)
+        cellCompFns.push(
           cellComponents[key] as unknown as (arg: unknown) => unknown,
         )
       }
@@ -887,42 +781,30 @@ export function createTableHook<
         if (!propIsEnumerable.call(cellComponents, sym)) {
           continue
         }
-        cellExtras[sym] = bindCellComponent(
+        cellCompKeys.push(sym)
+        cellCompFns.push(
           (cellComponents as Record<PropertyKey, unknown>)[sym] as (
             arg: unknown,
           ) => unknown,
         )
       }
     }
-    const cellExtraKeys = Object.keys(cellExtras)
-    const hasUniqueCellFlexRender = cellExtras['FlexRender'] === CellFlexRender
 
-    const headerExtras: Record<PropertyKey, unknown> = {
-      FlexRender: HeaderFlexRender,
-    }
-    const footerExtras: Record<PropertyKey, unknown> = {
-      FlexRender: FooterFlexRender,
-    }
+    const headerCompKeys: Array<PropertyKey> = []
+    const headerCompFns: Array<(arg: unknown) => unknown> = []
+    let hasCustomHeaderFlexRender = false
     if (headerComponents) {
-      const bindHeaderComponent = (fn: (arg: unknown) => unknown) =>
-        function boundHeaderComponent(
-          this: Header<TFeatures, TData, any> | undefined,
-        ) {
-          const h =
-            this && typeof this === 'object' && 'column' in this
-              ? this
-              : activeHeader
-          return fn(h)
-        }
       for (const key in headerComponents) {
         if (!hasOwn.call(headerComponents, key)) {
           continue
         }
-        const bound = bindHeaderComponent(
+        if (key === 'FlexRender') {
+          hasCustomHeaderFlexRender = true
+        }
+        headerCompKeys.push(key)
+        headerCompFns.push(
           headerComponents[key] as unknown as (arg: unknown) => unknown,
         )
-        headerExtras[key] = bound
-        footerExtras[key] = bound
       }
       const headerSymbols = Object.getOwnPropertySymbols(headerComponents)
       for (let i = 0; i < headerSymbols.length; i++) {
@@ -930,22 +812,16 @@ export function createTableHook<
         if (!propIsEnumerable.call(headerComponents, sym)) {
           continue
         }
-        const bound = bindHeaderComponent(
+        headerCompKeys.push(sym)
+        headerCompFns.push(
           (headerComponents as Record<PropertyKey, unknown>)[sym] as (
             arg: unknown,
           ) => unknown,
         )
-        headerExtras[sym] = bound
-        footerExtras[sym] = bound
       }
     }
-    const headerExtraKeys = Object.keys(headerExtras)
-    const hasUniqueHeaderFlexRender =
-      headerExtras['FlexRender'] === HeaderFlexRender
-    const hasUniqueFooterFlexRender =
-      footerExtras['FlexRender'] === FooterFlexRender
 
-    // AppCell - Wraps cell with pre-bound cellComponents (shared on _cellPrototype when safe)
+    // AppCell - Binds lexically-closed FlexRender and cellComponents once per cell instance
     function AppCell<TValue extends CellData = CellData>(
       cell: Cell<TFeatures, TData, TValue>,
       renderFn: (
@@ -955,82 +831,63 @@ export function createTableHook<
           },
       ) => LitRenderable,
     ): LitRenderable {
-      const proto = Object.getPrototypeOf(cell) as object | null
-      if (
-        hasUniqueCellFlexRender &&
-        sharedCellProto !== null &&
-        proto === sharedCellProto &&
-        !hasOwn.call(cell, 'FlexRender') &&
-        (cell as { FlexRender?: unknown }).FlexRender === CellFlexRender
-      ) {
-        const prev = activeCell
-        activeCell = cell
-        try {
-          return renderFn(
-            cell as Cell<TFeatures, TData, TValue> &
-              BoundComponents<TCellComponents> & {
-                FlexRender: () => LitRenderable
-              },
-          )
-        } finally {
-          activeCell = prev
+      if (boundCellOwner.get(cell) !== cellToken) {
+        if (!hasCustomCellFlexRender) {
+          const cellTable = cell.table
+          ;(cell as { FlexRender?: () => LitRenderable }).FlexRender = () =>
+            renderCellDirect(cell, resolveTracker(cellTable))
         }
+        for (let i = 0; i < cellCompKeys.length; i++) {
+          const fn = cellCompFns[i]!
+          ;(cell as unknown as Record<PropertyKey, unknown>)[cellCompKeys[i]!] =
+            () => fn(cell)
+        }
+        boundCellOwner.set(cell, cellToken)
       }
+      return renderFn(
+        cell as Cell<TFeatures, TData, TValue> &
+          BoundComponents<TCellComponents> & {
+            FlexRender: () => LitRenderable
+          },
+      )
+    }
 
-      if (hasUniqueCellFlexRender) {
-        const cellTable = cell.table as unknown as {
-          store?: unknown
-          _cellPrototype?: object
-          _cellInstanceInitFns?: Array<unknown>
+    function ensureHeaderComponents<TValue extends CellData = CellData>(
+      header: Header<TFeatures, TData, TValue>,
+    ): void {
+      if (boundHeaderCompsOwner.get(header) !== headerToken) {
+        for (let i = 0; i < headerCompKeys.length; i++) {
+          const fn = headerCompFns[i]!
+          ;(header as unknown as Record<PropertyKey, unknown>)[
+            headerCompKeys[i]!
+          ] = () => fn(header)
         }
-        if (
-          proto !== null &&
-          proto !== checkedCellProto &&
-          cellTable.store === ownTableStore &&
-          proto === cellTable._cellPrototype
-        ) {
-          checkedCellProto = proto
-          if (
-            !hasCellProtoCollision(proto, cellExtraKeys, cellExtras, cellTable)
-          ) {
-            Object.assign(proto, cellExtras)
-            sharedCellProto = proto
-            if (!hasOwn.call(cell, 'FlexRender')) {
-              const prev = activeCell
-              activeCell = cell
-              try {
-                return renderFn(
-                  cell as Cell<TFeatures, TData, TValue> &
-                    BoundComponents<TCellComponents> & {
-                      FlexRender: () => LitRenderable
-                    },
-                )
-              } finally {
-                activeCell = prev
-              }
-            }
-          }
-        }
-      }
-
-      const extendedCell = Object.assign(cell, cellExtras) as Cell<
-        TFeatures,
-        TData,
-        TValue
-      > &
-        BoundComponents<TCellComponents> & {
-          FlexRender: () => LitRenderable
-        }
-      const prev = activeCell
-      activeCell = cell
-      try {
-        return renderFn(extendedCell)
-      } finally {
-        activeCell = prev
+        boundHeaderCompsOwner.set(header, headerToken)
       }
     }
 
-    // AppHeader - Wraps header with pre-bound headerComponents (shared on _headerPrototype when safe)
+    function ensureHeaderFlexEntry<TValue extends CellData = CellData>(
+      header: Header<TFeatures, TData, TValue>,
+    ): {
+      token: object
+      headerFn: () => LitRenderable
+      footerFn: () => LitRenderable
+    } {
+      let entry = boundHeaderFlexCache.get(header)
+      if (entry === undefined || entry.token !== headerToken) {
+        const headerTable = header.column.table
+        entry = {
+          token: headerToken,
+          headerFn: () =>
+            renderHeaderDirect(header, resolveTracker(headerTable)),
+          footerFn: () => renderFooterDirect(header),
+        }
+        boundHeaderFlexCache.set(header, entry)
+      }
+      return entry
+    }
+
+    // AppHeader - Binds lexically-closed FlexRender (header) and headerComponents once per header
     function AppHeader<TValue extends CellData = CellData>(
       header: Header<TFeatures, TData, TValue>,
       renderFn: (
@@ -1040,97 +897,26 @@ export function createTableHook<
           },
       ) => LitRenderable,
     ): LitRenderable {
-      const proto = Object.getPrototypeOf(header) as object | null
+      const flexEntry = !hasCustomHeaderFlexRender
+        ? ensureHeaderFlexEntry(header)
+        : undefined
+      ensureHeaderComponents(header)
       if (
-        hasUniqueHeaderFlexRender &&
-        sharedHeaderProto !== null &&
-        proto === sharedHeaderProto
+        flexEntry !== undefined &&
+        (header as { FlexRender?: unknown }).FlexRender !== flexEntry.headerFn
       ) {
-        const hasOwnFlex = hasOwn.call(header, 'FlexRender')
-        const currentFlex = (header as { FlexRender?: unknown }).FlexRender
-        if (
-          (!hasOwnFlex && currentFlex === HeaderFlexRender) ||
-          (hasOwnFlex &&
-            (currentFlex === HeaderFlexRender ||
-              currentFlex === FooterFlexRender))
-        ) {
-          if (hasOwnFlex) {
-            delete (header as { FlexRender?: unknown }).FlexRender
-          }
-          const prev = activeHeader
-          activeHeader = header
-          try {
-            return renderFn(
-              header as Header<TFeatures, TData, TValue> &
-                BoundComponents<THeaderComponents> & {
-                  FlexRender: () => LitRenderable
-                },
-            )
-          } finally {
-            activeHeader = prev
-          }
-        }
+        ;(header as { FlexRender?: () => LitRenderable }).FlexRender =
+          flexEntry.headerFn
       }
-
-      if (hasUniqueHeaderFlexRender) {
-        const headerTable = header.column.table as unknown as {
-          store?: unknown
-          _headerPrototype?: object
-          _headerInstanceInitFns?: Array<unknown>
-        }
-        if (
-          proto !== null &&
-          proto !== checkedHeaderProto &&
-          headerTable.store === ownTableStore &&
-          proto === headerTable._headerPrototype
-        ) {
-          checkedHeaderProto = proto
-          if (
-            !hasHeaderProtoCollision(
-              proto,
-              headerExtraKeys,
-              headerExtras,
-              headerTable,
-            )
-          ) {
-            Object.assign(proto, headerExtras)
-            sharedHeaderProto = proto
-            if (!hasOwn.call(header, 'FlexRender')) {
-              const prev = activeHeader
-              activeHeader = header
-              try {
-                return renderFn(
-                  header as Header<TFeatures, TData, TValue> &
-                    BoundComponents<THeaderComponents> & {
-                      FlexRender: () => LitRenderable
-                    },
-                )
-              } finally {
-                activeHeader = prev
-              }
-            }
-          }
-        }
-      }
-
-      const extendedHeader = Object.assign(header, headerExtras) as Header<
-        TFeatures,
-        TData,
-        TValue
-      > &
-        BoundComponents<THeaderComponents> & {
-          FlexRender: () => LitRenderable
-        }
-      const prev = activeHeader
-      activeHeader = header
-      try {
-        return renderFn(extendedHeader)
-      } finally {
-        activeHeader = prev
-      }
+      return renderFn(
+        header as Header<TFeatures, TData, TValue> &
+          BoundComponents<THeaderComponents> & {
+            FlexRender: () => LitRenderable
+          },
+      )
     }
 
-    // AppFooter - Same as AppHeader but binds FooterFlexRender for columnDef.footer
+    // AppFooter - Binds lexically-closed FlexRender (footer) and headerComponents once per header
     function AppFooter<TValue extends CellData = CellData>(
       header: Header<TFeatures, TData, TValue>,
       renderFn: (
@@ -1140,52 +926,23 @@ export function createTableHook<
           },
       ) => LitRenderable,
     ): LitRenderable {
-      const proto = Object.getPrototypeOf(header) as object | null
+      const flexEntry = !hasCustomHeaderFlexRender
+        ? ensureHeaderFlexEntry(header)
+        : undefined
+      ensureHeaderComponents(header)
       if (
-        hasUniqueFooterFlexRender &&
-        sharedHeaderProto !== null &&
-        proto === sharedHeaderProto
+        flexEntry !== undefined &&
+        (header as { FlexRender?: unknown }).FlexRender !== flexEntry.footerFn
       ) {
-        const hasOwnFlex = hasOwn.call(header, 'FlexRender')
-        const currentFlex = (header as { FlexRender?: unknown }).FlexRender
-        if (
-          !hasOwnFlex ||
-          currentFlex === HeaderFlexRender ||
-          currentFlex === FooterFlexRender
-        ) {
-          if (currentFlex !== FooterFlexRender) {
-            ;(header as { FlexRender?: unknown }).FlexRender = FooterFlexRender
-          }
-          const prev = activeHeader
-          activeHeader = header
-          try {
-            return renderFn(
-              header as Header<TFeatures, TData, TValue> &
-                BoundComponents<THeaderComponents> & {
-                  FlexRender: () => LitRenderable
-                },
-            )
-          } finally {
-            activeHeader = prev
-          }
-        }
+        ;(header as { FlexRender?: () => LitRenderable }).FlexRender =
+          flexEntry.footerFn
       }
-
-      const extendedHeader = Object.assign(header, footerExtras) as Header<
-        TFeatures,
-        TData,
-        TValue
-      > &
-        BoundComponents<THeaderComponents> & {
-          FlexRender: () => LitRenderable
-        }
-      const prev = activeHeader
-      activeHeader = header
-      try {
-        return renderFn(extendedHeader)
-      } finally {
-        activeHeader = prev
-      }
+      return renderFn(
+        header as Header<TFeatures, TData, TValue> &
+          BoundComponents<THeaderComponents> & {
+            FlexRender: () => LitRenderable
+          },
+      )
     }
 
     const tableExtras = {
@@ -1212,7 +969,6 @@ export function createTableHook<
         } as TableOptions<TFeatures, TData>
 
         const baseTable = controller.table(mergedOptions, selector)
-        ownTableStore = baseTable.store
 
         if (baseTable !== lastBaseTable || !lastAppTable) {
           lastBaseTable = baseTable

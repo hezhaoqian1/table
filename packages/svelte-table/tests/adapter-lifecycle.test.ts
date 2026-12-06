@@ -12,6 +12,7 @@ import ReactivityHarness from './fixtures/ReactivityHarness.svelte'
 import RuneStateHarness from './fixtures/RuneStateHarness.svelte'
 import UncontrolledSizingAndTicksHarness from './fixtures/UncontrolledSizingAndTicksHarness.svelte'
 import {
+  runControlledStateReconcileCheck,
   runImperativeReconcileCheck,
   runInEffectRoot,
   runSymbolOptionCheck,
@@ -414,6 +415,26 @@ describe('Svelte adapter lifecycle and reactive options', () => {
       check.bumpTick()
       expect(check.readData()).toBe(check.d1)
       expect(check.readDebugTable()).toBe(true)
+    } finally {
+      check.cleanup()
+    }
+  })
+
+  test('reconciles undefined controlled slices and drops extra imperative state slices on next tick', () => {
+    const check = runControlledStateReconcileCheck()
+    try {
+      check.overwriteToEmptyStateAndSort()
+      expect(check.readSorting()).toEqual([{ id: 'id', desc: true }])
+
+      check.bumpTick()
+      expect(check.hasOwnSortingState()).toBe(true)
+      expect(check.readSorting()).toEqual([])
+
+      check.addExtraControlledSelection()
+      expect(check.hasOwnSelectionState()).toBe(true)
+
+      check.bumpTick()
+      expect(check.hasOwnSelectionState()).toBe(false)
     } finally {
       check.cleanup()
     }
