@@ -3,6 +3,7 @@ import {
   constructTable,
   createSortedRowModel,
   rowSortingFeature,
+  sortFns,
 } from '../../../../src'
 import { testFeatures } from '../../../fixtures/features'
 import type { ColumnDef, Row } from '../../../../src'
@@ -584,6 +585,178 @@ describe('createSortedRowModel', () => {
       table.setOptions((prev) => ({ ...prev, manualSorting: true }))
 
       expect(table.getSortedRowModel()).toBe(table.getPreSortedRowModel())
+    })
+  })
+
+  describe('float64 DataView radix fast path and bailouts (>=256 rows)', () => {
+    const sortFeatures = testFeatures({
+      rowSortingFeature,
+      sortedRowModel: createSortedRowModel(),
+      sortFns,
+    })
+
+    function assertParity<TRow extends Record<string, unknown>>(
+      rows: Array<TRow>,
+      sortFnName: keyof typeof sortFns,
+      sortUndefined?: false | -1 | 1 | 'first' | 'last',
+    ) {
+      const refFn = sortFns[sortFnName]
+      for (const desc of [false, true]) {
+        const fastTable = constructTable<typeof sortFeatures, TRow>({
+          features: sortFeatures,
+          data: rows,
+          columns: [
+            {
+              accessorKey: 'v',
+              id: 'v',
+              sortFn: sortFnName,
+              sortUndefined,
+            },
+          ],
+          initialState: { sorting: [{ id: 'v', desc }] },
+        })
+        const slowTable = constructTable<typeof sortFeatures, TRow>({
+          features: sortFeatures,
+          data: rows,
+          columns: [
+            {
+              accessorKey: 'v',
+              id: 'v',
+              // Wrapped fn bypasses tryFastFlatSort to act as exact reference oracle
+              sortFn: (a, b, id) => refFn(a, b, id),
+              sortUndefined,
+            },
+          ],
+          initialState: { sorting: [{ id: 'v', desc }] },
+        })
+        expect(fastTable.getSortedRowModel().rows.map((r) => r.index)).toEqual(
+          slowTable.getSortedRowModel().rows.map((r) => r.index),
+        )
+      }
+    }
+
+    it('matches compareBasic across IEEE-754 specials, -0/+0 ties, subnormals, null/undefined, and all sortUndefined modes', () => {
+      const specials: Array<number | null | undefined> = [
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        Number.MAX_VALUE,
+        -Number.MAX_VALUE,
+        Number.MAX_SAFE_INTEGER,
+        -Number.MAX_SAFE_INTEGER,
+        2 ** 32,
+        -(2 ** 32),
+        Number.MIN_VALUE,
+        -Number.MIN_VALUE,
+        -0,
+        +0,
+        0.001,
+        -0.001,
+        42,
+        -42,
+        null,
+        undefined,
+      ]
+      const rows = Array.from({ length: 320 }, (_, i) => ({
+        v: specials[(i * 7) % specials.length],
+      }))
+      for (const su of [false, -1, 1, 'first', 'last'] as const) {
+        assertParity(rows, 'basic', su)
+      }
+    })
+
+    it('restarts cleanly when leading int32 or null/undefined rows are followed by float64 values', () => {
+      const intLead = Array.from({ length: 300 }, (_, i) => ({
+        v: i < 20 ? 100 - i : ((i * 37) % 200) / 3.5 - 25.25,
+      }))
+      assertParity(intLead, 'basic')
+
+      const nullLead = Array.from({ length: 300 }, (_, i) => ({
+        v:
+          i === 0
+            ? null
+            : i === 1
+              ? undefined
+              : (i % 2 ? 1 : -1) * (i + 0.125),
+      }))
+      for (const su of [false, -1, 1, 'first', 'last'] as const) {
+        assertParity(nullLead, 'basic', su)
+      }
+    })
+
+    it('bails out safely on NaN, bigint, boolean, Date-under-basic, invalid Date, and stateful getter during int->float restart', () => {
+      const nanMid = Array.from({ length: 280 }, (_, i) => ({
+        v: i === 200 ? Number.NaN : (280 - i) * 0.5,
+      }))
+      assertParity(nanMid, 'basic')
+
+      const bigints = Array.from({ length: 280 }, (_, i) => ({
+        v: BigInt(280 - i) * 1000000000000n,
+      }))
+      assertParity(bigints, 'basic')
+
+      const bools = Array.from({ length: 280 }, (_, i) => ({
+        v: i % 3 === 0,
+      }))
+      assertParity(bools, 'basic')
+
+      const datesAsBasic = Array.from({ length: 280 }, (_, i) => ({
+        v: new Date(1_700_000_000_000 + ((i * 97) % 280) * 1000),
+      }))
+      assertParity(datesAsBasic, 'basic')
+
+      const invalidDates = Array.from({ length: 280 }, (_, i) => ({
+        v:
+          i === 150
+            ? new Date(Number.NaN)
+            : new Date(1_700_000_000_000 - i * 1000),
+      }))
+      assertParity(invalidDates, 'datetime')
+
+      // Stateful getter: returns int on first reads, then string after int->float restart
+      let reads = 0
+      const rows: Array<{ v: unknown }> = Array.from({ length: 260 }, (_, i) =>
+        i === 0
+          ? {
+              get v() {
+                return ++reads <= 2 ? 1 : 'surprise'
+              },
+            }
+          : { v: i === 5 ? 1.5 : i },
+      )
+      const t = constructTable<typeof sortFeatures, { v: unknown }>({
+        features: sortFeatures,
+        data: rows,
+        columns: [{ accessorKey: 'v', id: 'v', sortFn: 'basic' }],
+        initialState: { sorting: [{ id: 'v', desc: false }] },
+      })
+      const sorted = t.getSortedRowModel().rows
+      expect(sorted).toHaveLength(260)
+      expect(sorted[sorted.length - 1]!.index).toBe(0)
+    })
+
+    it('preserves dict fast path parity for CJK text, ISO dates, alphanumeric ties, and basic strings', () => {
+      const cjk = ['活跃', '待审', '归档', '积压', '复核', '阻塞']
+      assertParity(
+        Array.from({ length: 300 }, (_, i) => ({
+          v: cjk[(i * 5) % cjk.length],
+        })),
+        'text',
+      )
+      assertParity(
+        Array.from({ length: 300 }, (_, i) => ({
+          v: `2024-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`,
+        })),
+        'alphanumeric',
+      )
+      const ties = ['a01', 'a1', 'a001', 'a2', 'a10', 'A1']
+      assertParity(
+        Array.from({ length: 300 }, (_, i) => ({ v: ties[i % ties.length] })),
+        'alphanumeric',
+      )
+      assertParity(
+        Array.from({ length: 300 }, (_, i) => ({ v: ties[i % ties.length] })),
+        'basic',
+      )
     })
   })
 })

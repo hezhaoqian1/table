@@ -1,17 +1,19 @@
-import {
-  copyInstancePropertiesWithoutMemos,
-  flattenBy,
-  makeObjectMap,
-} from '../../utils'
+import { flattenBy, makeObjectMap } from '../../utils'
 import { autoResetPageIndex } from '../../core/featureStubs'
 import {
   checkPlainRows,
+  cloneRowObject,
+  copyObjectMap,
+  createLazyRowModel,
   createRevisionedRowModelMemo,
   defineLazyProp,
+  getColAccessorKey,
   getGroupedRowRawRows,
   getPlainAccessorKey,
+  getRawOrSubRows,
   getRowProtoGetValue,
   getTableColumnsVersion,
+  indexRowsById,
   isGroupedGetValue,
   readRowPlainOrCachedValue,
   setGroupedRowRawRows,
@@ -102,9 +104,9 @@ function tryFastFlatSort<
       if (
         bk < 3
           ? typeof v0 !== 'string'
-          : v0 !== undefined &&
+          : v0 != null &&
             (bk === 3
-              ? typeof v0 === 'number' && (v0 | 0) !== v0
+              ? typeof v0 !== 'string' && !(typeof v0 === 'number' && v0 === v0)
               : !(v0 instanceof Date))
       ) {
         return undefined
@@ -128,6 +130,7 @@ function tryFastFlatSort<
   let src: Uint32Array<ArrayBuffer> | undefined
   let dst: Uint32Array<ArrayBuffer> | undefined
   let nKeys: Uint32Array<ArrayBuffer> | undefined
+  let dv: DataView | undefined
 
   // LSD radix from least-significant sort column to primary so ties stay stable
   for (let s = sortCount - 1; s >= 0; s--) {
@@ -143,7 +146,7 @@ function tryFastFlatSort<
     let dict: Record<string, number> | undefined
     const unique: Array<string> = []
     let hasNullish = false
-    if (isDate) nKeys ??= new Uint32Array(len)
+    let twoWords = false
 
     for (let i = 0; i < len; i++) {
       const row = rows[i]!
@@ -157,7 +160,7 @@ function tryFastFlatSort<
               columnsVersion,
               protoGetValue,
             )
-      if (i === 0 && !dict && !isDate && typeof raw === 'string') {
+      if (i === 0 && !dict && !isDate && !twoWords && typeof raw === 'string') {
         dict = makeObjectMap()
       }
       if (dict) {
@@ -178,17 +181,36 @@ function tryFastFlatSort<
           if (isDate && asNull) return undefined
           hasNullish = true
           u = asNull ? 1 : uo * dir < 0 ? 0 : 0xffffffff
-          if (isDate) nKeys![i] = 0
+          if (twoWords) nKeys![i] = 0
         } else {
-          if (isDate) {
-            const t = raw instanceof Date ? raw.getTime() : NaN
-            if (Number.isNaN(t)) return undefined
-            nKeys![i] = t >>> 0
-            u = (Math.floor(t / 4294967296) ^ 0x80000000) >>> 0
-          } else if (typeof raw === 'number' && (raw | 0) === raw) {
-            u = (raw ^ 0x80000000) >>> 0
+          const num = isDate
+            ? raw instanceof Date
+              ? raw.getTime()
+              : NaN
+            : typeof raw === 'number'
+              ? raw
+              : NaN
+          if (num !== num) return undefined
+          if (!twoWords && !isDate && (num | 0) === num) {
+            u = (num ^ 0x80000000) >>> 0
           } else {
-            return undefined
+            if (!twoWords) {
+              twoWords = true
+              nKeys ??= new Uint32Array(len)
+              dv ??= new DataView(new ArrayBuffer(8))
+              if (i > 0) {
+                i = -1
+                minU = 0xffffffff
+                maxU = 0
+                hasNullish = false
+                continue
+              }
+            }
+            dv!.setFloat64(0, num || 0)
+            const hi = dv!.getUint32(0)
+            const mask = hi >> 31
+            nKeys![i] = (dv!.getUint32(4) ^ mask) >>> 0
+            u = (hi ^ (mask | 0x80000000)) >>> 0
           }
           if (u < minU) minU = u
           if (u > maxU) maxU = u
@@ -223,7 +245,7 @@ function tryFastFlatSort<
       maxU = 0xffffffff
     }
 
-    for (let p = isDate ? 0 : 1; p < 2; p++) {
+    for (let p = twoWords ? 0 : 1; p < 2; p++) {
       const arr = p ? keys : nKeys!
       const loB = p ? minU : 0
       const hiB = p ? maxU : 0xffffffff
@@ -300,7 +322,7 @@ export function createSortedRowModel<
             }
             deps.push(
               col.id,
-              getPlainAccessorKey(col) ?? col.accessorFn,
+              getColAccessorKey(col),
               def.invertSorting,
               def.sortUndefined,
               def.sortFn,
@@ -401,15 +423,6 @@ export function createSortedRowModel<
           lazySrc?.delete(self)
         }
 
-        const cloneRow = (
-          row: Row<TFeatures, TData>,
-          proto = Object.getPrototypeOf(row) as object,
-        ) => {
-          const cloned = Object.create(proto) as Row<TFeatures, TData>
-          copyInstancePropertiesWithoutMemos(cloned, row)
-          return cloned
-        }
-
         const cloneDeferred = (
           row: Row<TFeatures, TData>,
           raw: ReadonlyArray<unknown>,
@@ -437,7 +450,7 @@ export function createSortedRowModel<
             )
             protos.set(base, proto)
           }
-          const cloned = cloneRow(row, proto)
+          const cloned = cloneRowObject(row, proto)
           ;(lazySrc ??= new WeakMap()).set(cloned, row)
           setGroupedRowRawRows(cloned, raw)
           return cloned
@@ -483,7 +496,7 @@ export function createSortedRowModel<
                   collectFlat,
                 )
                 if (subChanged) {
-                  const cloned = cloneRow(row)
+                  const cloned = cloneRowObject(row)
                   cloned.subRows = subRows
                   if (!hasLazy) {
                     ;(clonedOverrides ??= makeObjectMap())[cloned.id] = cloned
@@ -510,7 +523,7 @@ export function createSortedRowModel<
               rows,
               rows.slice(),
               isRoot,
-              (getGroupedRowRawRows(rows[0]!) ?? rows[0]!.subRows).length > 0,
+              getRawOrSubRows(rows[0]!).length > 0,
               collectFlat,
             )
           }
@@ -540,8 +553,7 @@ export function createSortedRowModel<
             const idx = row.index
             if (!(idx > prevIndex)) strictlyIncreasingIndex = false
             prevIndex = idx
-            if ((getGroupedRowRawRows(row) ?? row.subRows).length)
-              hasSubRows = true
+            if (getRawOrSubRows(row).length) hasSubRows = true
 
             if (keys0) {
               const val = resolveKeyValue(
@@ -627,37 +639,22 @@ export function createSortedRowModel<
         }
 
         const [rootRows, , flatMode] = sortLevel(preSortedRowModel.rows, true)
-        const out = {
-          rows: rootRows,
-        } as RowModel<TFeatures, TData>
-
-        if (flatMode) {
-          defineLazyProp(out, 'flatRows', () =>
-            flatMode === 1
-              ? rootRows.slice()
-              : flattenBy(out.rows, (r) => r.subRows),
-          )
-        } else {
-          out.flatRows = sortedFlatRows
-        }
-
-        defineLazyProp(out, 'rowsById', () => {
-          if (flatMode === 2) {
-            const map = makeObjectMap<Row<TFeatures, TData>>()
-            for (const r of out.flatRows) map[r.id] = r
-            return map
-          }
-          const base = preSortedRowModel.rowsById
-          return clonedOverrides
-            ? Object.assign(
-                makeObjectMap<Row<TFeatures, TData>>(),
-                base,
-                clonedOverrides,
-              )
-            : base
-        })
-
-        return out
+        return createLazyRowModel(
+          rootRows,
+          flatMode
+            ? (m) =>
+                flatMode === 1
+                  ? rootRows.slice()
+                  : flattenBy(m.rows, (r) => r.subRows)
+            : sortedFlatRows,
+          (m) => {
+            if (flatMode === 2) return indexRowsById(m.flatRows)
+            const base = preSortedRowModel.rowsById
+            return clonedOverrides
+              ? Object.assign(copyObjectMap(base), clonedOverrides)
+              : base
+          },
+        )
       },
       () => autoResetPageIndex(table),
     )
