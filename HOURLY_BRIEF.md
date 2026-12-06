@@ -1,4 +1,45 @@
-# Milestone Brief — `@tanstack/svelte-table` 60fps 赛道收官总成绩单 + 五框架跨适配器横向对比（`base @ b60548d6` → `HEAD @ 206333f1`，4 笔单主题提交全绿 + 全 3/3 测试 `22/22` PASS，`svelte-check` 0/0，`reviewer-agent` 3/3 放行，CDP 证实已打满至 Svelte 5 运行时噪声底）（`2026-12-06 05:46 +08:00`）
+# Milestone Brief — `@tanstack/angular-table` 60fps 赛道收官总成绩单 + 跨适配器四轴严审修复（`dc513f2e`）+ 六框架横向对比（`base @ 1c08e599` → `HEAD @ dc513f2e`，全 6/6 Angular 测试 `69/69` PASS，五适配器审计修复 `122/122` PASS，`reviewer-agent` 连续放行，CDP 证实已打满至 Angular 框架噪声底）（`2026-12-06 16:50 +08:00`）
+
+> **赛道收官与质量抽查双闭环结论（零回退、全量 100% DOM parity、`@tanstack/table-core` `size-limit` 实测 `29,970 / 30,000 B` & `5,990 / 6,000 B` 全绿）**：
+> - 完成将 60fps 交互优化深度适配 Angular 21 Signals + Ivy 模板指令模型并全量落盘至 `@tanstack/angular-table`（3 笔单主题提交：`bba1e852` A1 6 场景真 Chromium 基准套件 + `9d13b2ea` A2 `injectTable` 挂载/受控选项门控同步与 `injectLazyInit` Proxy 硬化 + `e1af0e08` A3 `FlexRenderCell` stock plain-accessor 快路径与 `FlexViewRenderer` 单 effect/纯对象上下文重构；Angular `createTableHook` 已天然在 `_cellPrototype`/`_headerPrototype` 原型共享组件且 CDP 已饱和，无需冗余 A4）。
+> - 完成跨分支四轴只读严审（`research` `6dac120e`：缓存失效、排序稳定性/非 ASCII、30 kB 体积硬线、比原版慢）并一举修复捕获的 **4 项跨适配器真缺陷**（`dc513f2e`，覆盖 `solid-table` / `react-table` / `preact-table` / `vue-table` / `svelte-table`，经 `reviewer-agent` `483c3086` Round 2 `APPROVE` 放行）。
+> - **Angular 21 专属关键发现与工程闭环**：
+>   1. **A2 `injectTable` 零分配单趟门控 + `on*Change` 蹦床稳定化（`9d13b2ea`）**：消除挂载期多余同步与高频受控 tick 期间的 `table.setOptions` 风暴，支持 omitted `on*Change` 恢复 feature 默认回调与自定义 `mergeOptions` 兼容；修复 `run-react60fps-chrome-ab.mjs` 单边预热偏置为 A+B 对称预热。6 轮对称预热 A/B 实测 `live_ticks_sub_controlled` Commit **`1.70 → 0.40 ms` (`4.25×`, 6/6)**、`subSelectorCalls` **`11,200 → 400` (`-96.4% / 28.0×`)**、Mount **`100.7 → 72.8 ms`**。
+>   2. **A3 `FlexRenderCell` 零 `FlexViewRenderer` 快路径 + `FlexViewRenderer` 单 `effect()` 重构（`e1af0e08`）**：新增零 `@tanstack/table-core` 运行时依赖的 `stockDefaultsProbe.ts` & `stockFastPath.ts`，stock/静态/占位单元格直出纯 `{ $implicit }` `EmbeddedViewRef`（零 `FlexViewRenderer`、零 `computed()`、零 `cell.getContext()`、零 `runInInjectionContext`）；回退路径与 `*flexRender` 将 `FlexViewRenderer` 从 2 `computed` + 2 `effect` 压平为单 `effect()`，以普通可变 `{ $implicit }` + `OnPush` `markForCheck()` 消除每格信号化 getter 开销，并懒创建 `FlexRenderComponentFactory`、`TanStackTableToken`/`CellToken`/`HeaderToken` 真 `computed()` 信号与 `#outputRegistry`。
+>   3. **Post-A3 全链路 CDP V8 CPU Profile 饱和度证明**（`dist-ng60-prof-a3` vs `dist-ng60-prof-base`）：
+>      - `scroll_flex`（60 帧）：Total JS+GC **`1,554.9 → 1,230.3 ms` (`-20.9%`)**，TanStack 自耗时 **`234.0 → 126.4 ms` (`-46.0%`)**，`tryResolveFastCell` 仅 `0.13 ms/帧`、`FlexRenderCell` 仅 `0.11 ms/帧`、`get $implicit`/`FlexViewRenderer` 归零 (`0.00 ms`)；
+>      - `resize_100c_std`（45 帧）：Total JS+GC **`459.1 → 335.7 ms` (`-26.9%`)**，原 `get $implicit` (`52.1 ms`) + `untracked$1` (`51.0 ms`) + `FlexRenderCell` 全部归零 (`0.00 ms`)；
+>      - `resize_100c_sub`（45 帧）：Angular 运行时占 `84.3%`，适配器自耗时在 top 18 归零 (`0.00 ms`)；
+>      - `composable_scroll`（60 帧）：Total JS+GC **`975.4 → 734.7 ms` (`-24.7%`)**，GC **`100.5 → 26.8 ms` (`-73.3%`)**，TanStack 自耗时仅 `0.63 ms/帧` (`5.2%`)。
+>      - 结论：**`@tanstack/angular-table` 彻底饱和收官！立即切入下一赛道 `@tanstack/lit-table`。**
+
+### `@tanstack/angular-table` 全赛道累计 6 轮对称预热真 Chromium A/B（`dist-ng60-base` vs `dist-ng60-a3flex`，**6/6 `parity = OK`**）
+
+| 场景（6 轮 `AB/BA`×3 对称预热中位数） | Angular Commit p50（提速） | Paint p50 / p95（提速） | 关键计数 / 单步与换槽对照 | DOM Parity |
+|---|---:|---:|---|---|
+| **`scroll_flex`**（100k×35 列虚拟滚动+跳滚） | **`13.95 → 10.60 ms` (`1.32×`)** | **`24.05 → 21.25 ms` (`1.13×`)** / **`29.95 → 25.90 ms` (`1.16×`)** | A3 单步 `a2→a3`: Paint **`26.30→21.45 ms (1.23×, 4/4)`**, Commit **`15.00→10.85 ms (1.38×, 4/4)`**；CDP Total JS `-20.9%` | `OK` |
+| **`resize_100c_std`**（100 列全表实时拖拽） | **`7.10 → 4.90 ms` (`1.45×`, 6/6)** | **`28.75 → 26.75 ms` (`1.07×`, 6/6)** / **`32.75 → 29.60 ms` (`1.11×`)** | A3 单步 Commit **`7.00→5.25 ms (1.33×, 4/4)`**；CDP Total JS **`-26.9%`**，`get $implicit` 归零 | `OK` |
+| **`composable_scroll`**（100k×25 列 `createAppTable`） | **`8.70 → 7.00 ms` (`1.24×`)** | **`17.30 → 16.90 ms` (`1.02×`)** / **`20.50 → 19.35 ms` (`1.06×`)** | `>16.7ms` 掉帧 `52 → 45.5`；A3 单步 Commit **`9.15→7.05 ms (1.30×, 4/4)`**；CDP GC **`-73.3%`** | `OK` |
+| **`live_ticks_sub_controlled`**（400 订阅岛 + 受控排序） | **`1.40 → 0.40 ms` (`3.50×`, 6/6)** | vsync 对齐 | **`subSelectorCalls 11,200 → 400 (-96.4% / 28.0×)`**；A2 单步 Commit **`1.70→0.40 ms (4.25×, 6/6)`**、Mount `100.7→72.8 ms` | `OK` |
+| **`resize_100c_sub`**（100 列细粒度响应式拖拽） | 换槽对照 **`8.90 → 7.75 ms` (`1.15×`, 4/4)** | 换槽对照 **`35.45 → 33.80 ms` (`1.05×`, 3/4)** | 6 轮正序遇 33.3 ms VSync 悬崖噪声（`a3` 仍赢 p95 5/6 & Mount `395→350 ms`），换槽 4 轮 + A3 单步 Commit **`9.65→8.40 ms (1.15×, 4/4)`** 双重证实净胜 | `OK` |
+| **`live_ticks_sub_uncontrolled`**（400 订阅岛 60 ticks） | `0.30 → 0.30 ms`（噪声底） | vsync 对齐 | `subSelectorCalls 400 → 400`；`0` 掉帧 | `OK` |
+
+### 六框架跨适配器 60fps 终态横向对比（同源 6 场景、真 Chromium 平衡多轮中位数，全部 100% DOM Parity & CDP 饱和收官）
+
+| 适配器（终态提交 / 单元测试） | `scroll_flex` Commit / Paint p50 | `composable_scroll` Commit / Paint p50 | `resize_100c_std` Commit / Paint p50 | `resize_100c_sub` Commit / Paint p50 | `live_ticks_ctrl` Commit / `subSel` | 适配器 CDP 自耗时/帧 |
+|---|---:|---:|---:|---:|---:|---:|
+| **`@tanstack/solid-table`** (`dc513f2e`, `34/34`) | **`1.80` / `6.60 ms`** (`2.00×` / `1.29×`) | **`1.50` / `5.40 ms`** (`1.67×` / `1.15×`) | **`1.50` / `11.25 ms`** (`2.20×` / `1.35×`) | **`1.60` / `12.85 ms`** (`1.69×` / `1.02×`) | **`0.15 ms`** / `11,286→400` | `0.05–0.06 ms` |
+| **`@tanstack/react-table`** (`dc513f2e`, `76/76`) | **`4.20` / `11.20 ms`** (`1.19×` / `1.09×`) | **`2.75` / `6.75 ms`** (`1.47×` / `1.28×`) | **`4.15` / `16.15 ms`** (`1.22×` / `1.01×`) | **`1.90` / `11.80 ms`** (`1.95×` / `1.33×`) | **`0.35 ms`** / `24,400→400` | `0.14–0.31 ms` |
+| **`@tanstack/preact-table`** (`dc513f2e`, `68/68`) | **`5.00` / `11.70 ms`** (`1.11×` / p95 `1.06×`) | **`4.35` / R3 `6.3 ms`** (`tableCtx 122→2`) | **`4.05` / `13.75 ms`** (`1.15×` / 掉帧 `-55%`) | **`0.50` / `9.75 ms`** (`2.70×` / `1.13×`) | **`0.20 ms`** / `24,400→400` | 已饱和 |
+| **`@tanstack/vue-table`** (`dc513f2e`, `36/36`) | **`4.45` / `9.95 ms`** (`1.17×` / `1.06×`) | **`5.20` / `8.95 ms`** (`1.25×` / `1.16×`) | **`8.00` / `18.05 ms`** (掉帧 `-17%`) | **`2.35` / `12.10 ms`** (`1.19×` / `1.05×`) | **`0.20 ms`** / `11,200→400` | `0.01–0.32 ms` |
+| **`@tanstack/svelte-table`** (`dc513f2e`, `23/23`) | **`10.30` / `22.60 ms`** (`1.23×` / `1.15×`, Mount `-367 ms`) | **`12.15` / `21.10 ms`** (`1.10×` / SV4 `19.6 ms`, Mount `-158 ms`) | **`4.50` / `28.20 ms`** (修断链 + SV3 `1.10×`) | **`6.15` / `30.50 ms`** (修断链 + SV3 `1.19×`) | **`0.20 ms`** / `11,202→400` | `0.01–0.43 ms` |
+| **`@tanstack/angular-table`** (`e1af0e08`, `69/69`) | **`10.60` / `21.25 ms`** (`1.32×` / `1.13×`, JS `-20.9%`) | **`7.00` / `16.90 ms`** (`1.24×` / p95 `1.06×`, GC `-73.3%`) | **`4.90` / `26.75 ms`** (`1.45×` / `1.07×`, JS `-26.9%`) | **`7.75` / `33.80 ms`** (`1.15×` / `1.05×` 换槽对照) | **`0.40 ms`** / `11,200→400` | `0.00–0.63 ms` |
+
+> 注：六大主流框架均已实现 `live_ticks_sub_controlled` 精确收敛至 **`400` 次**选择器调用（`-96.4%` 至 `-98.4%`），全部核心交互场景适配器层均压至框架噪声底（`0.00–0.63 ms/帧`）。下一赛道立即推进 **`@tanstack/lit-table`**，全收官后在本地整理干净上游 PR 提交序列（不推送）。
+
+---
+
+## Previous Milestone — `@tanstack/svelte-table` 60fps 赛道收官总成绩单 + 五框架跨适配器横向对比（`base @ b60548d6` → `HEAD @ 206333f1`，4 笔单主题提交全绿 + 全 3/3 测试 `22/22` PASS，`svelte-check` 0/0，`reviewer-agent` 3/3 放行，CDP 证实已打满至 Svelte 5 运行时噪声底）（`2026-12-06 05:46 +08:00`）
 
 > **赛道收官结论（零回退、全量 100% DOM parity、`@tanstack/table-core` 零触碰）**：
 > - 完成将 60fps 交互优化深度适配 Svelte 5 Runes 响应式与模板编译模型并全量落盘至 `@tanstack/svelte-table`（4 笔单主题提交：`7fe5c7f3` SV1 基准套件 + `deebf259` SV2 原生 `$state.raw`/`$derived.by` 原子与零分配门控 `$effect.pre` 同步 + `41ee7bff` SV3 解构 `$props()` 零分支文本渲染 `FlexRender` 与 `untrack` stock plain-accessor 快路径 + `206333f1` SV4 `createTableHook` 惰性上下文盒与 `_cellPrototype`/`_headerPrototype` 双原型共享）。
