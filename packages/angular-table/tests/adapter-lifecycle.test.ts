@@ -656,4 +656,67 @@ describe('Angular adapter lifecycle and option ownership', () => {
     TestBed.tick()
     expect(table.atoms.rowSelection.get()).toEqual({ 2: true })
   })
+
+  test('reconciles owned options, state, and callbacks after imperative table.setOptions on the next reactive tick', () => {
+    const tick = signal(0)
+    const d1: Array<Data> = [{ id: '1', title: 'One' }]
+    const d2: Array<Data> = [{ id: '2', title: 'Two' }]
+    const getRowId = (row: Data) => row.id
+    const s1: RowSelectionState = { 1: true }
+    const stableCb = vi.fn<
+      (
+        updater:
+          | RowSelectionState
+          | ((prev: RowSelectionState) => RowSelectionState),
+      ) => void
+    >()
+    const manualCb = vi.fn<
+      (
+        updater:
+          | RowSelectionState
+          | ((prev: RowSelectionState) => RowSelectionState),
+      ) => void
+    >()
+
+    const table = TestBed.runInInjectionContext(() =>
+      injectTable<typeof stockFeatures, Data>(() => {
+        void tick()
+        return {
+          data: d1,
+          columns,
+          features: stockFeatures,
+          getRowId,
+          state: { rowSelection: s1 },
+          onRowSelectionChange: stableCb,
+        }
+      }),
+    )
+    TestBed.tick()
+
+    // Overwriting an unrelated key (`debugTable`) must NOT cause redundant sync
+    table.setOptions((prev) => ({ ...prev, debugTable: true }))
+    const afterUnrelated = table.options
+    tick.set(1)
+    TestBed.tick()
+    expect(table.options).toBe(afterUnrelated)
+    expect(table.options.debugTable).toBe(true)
+
+    // Overwriting owned keys (`data`, `state`, `onRowSelectionChange`) MUST reconcile on the next tick
+    table.setOptions((prev) => ({
+      ...prev,
+      data: d2,
+      state: { rowSelection: { 2: true } },
+      onRowSelectionChange: manualCb,
+    }))
+    expect(table.options.data).toBe(d2)
+    expect(table.atoms.rowSelection.get()).toEqual({ 2: true })
+
+    tick.set(2)
+    TestBed.tick()
+    expect(table.options.data).toBe(d1)
+    expect(table.atoms.rowSelection.get()).toEqual({ 1: true })
+    table.setRowSelection({ 3: true })
+    expect(stableCb).toHaveBeenCalledTimes(1)
+    expect(manualCb).toHaveBeenCalledTimes(0)
+  })
 })

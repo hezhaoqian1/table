@@ -432,5 +432,41 @@ describe('useTable', () => {
         (table.options.state as unknown as Record<string, unknown>)['toString'],
       ).toBe('updated-slice')
     })
+
+    test('reconciles owned reactive options after imperative table.setOptions on next reactive tick', async () => {
+      const tick = ref(0)
+      const d1: Array<Data> = [{ id: '1', title: 'One' }]
+      const d2: Array<Data> = [{ id: '2', title: 'Two' }]
+
+      const table = runInScope(() =>
+        useTable<typeof stockFeatures, Data>({
+          get data() {
+            void tick.value
+            return d1
+          },
+          features: { ...stockFeatures },
+          columns,
+          getRowId: (row) => row.id,
+        }),
+      )
+
+      expect(table.options.data).toBe(d1)
+
+      // Unrelated imperative override stays intact across ticks
+      table.setOptions((prev) => ({ ...prev, debugTable: true }))
+      const afterUnrelated = table.options
+      tick.value = 1
+      await nextTick()
+      expect(table.options).toBe(afterUnrelated)
+      expect(table.options.debugTable).toBe(true)
+
+      // Owned reactive option (`data`) overwritten imperatively reconciles on next tick
+      table.setOptions((prev) => ({ ...prev, data: d2 }))
+      expect(table.options.data).toBe(d2)
+      tick.value = 2
+      await nextTick()
+      expect(table.options.data).toBe(d1)
+      expect(table.options.debugTable).toBe(true)
+    })
   })
 })

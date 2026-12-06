@@ -346,7 +346,15 @@ export function createTable<
   // Reactive getters and controlled state slices are read outside `untrack` to
   // register dependencies, while `table.setOptions` is skipped whenever every
   // non-static option and controlled slice reference is unchanged.
+  let lastMergedCoreOptions: unknown = untrack(() => table.options)
+
   $effect.pre(() => {
+    const liveOptions = untrack(() => table.options) as Record<
+      PropertyKey,
+      unknown
+    >
+    const coreOptionsChangedExternally = liveOptions !== lastMergedCoreOptions
+
     let optIdx = 0
     let optionsChanged = false
     let nextOptKeys: Array<PropertyKey> | undefined
@@ -361,7 +369,10 @@ export function createTable<
         !optionsChanged &&
         (optIdx >= prevOptKeys.length ||
           prevOptKeys[optIdx] !== key ||
-          !Object.is(prevOptValues[optIdx], value))
+          !Object.is(prevOptValues[optIdx], value) ||
+          (coreOptionsChangedExternally &&
+            value !== undefined &&
+            !Object.is(liveOptions[key], value)))
       ) {
         optionsChanged = true
         nextOptKeys = prevOptKeys.slice(0, optIdx)
@@ -384,7 +395,10 @@ export function createTable<
         !optionsChanged &&
         (optIdx >= prevOptKeys.length ||
           prevOptKeys[optIdx] !== sym ||
-          !Object.is(prevOptValues[optIdx], value))
+          !Object.is(prevOptValues[optIdx], value) ||
+          (coreOptionsChangedExternally &&
+            value !== undefined &&
+            !Object.is(liveOptions[sym], value)))
       ) {
         optionsChanged = true
         nextOptKeys = prevOptKeys.slice(0, optIdx)
@@ -409,6 +423,11 @@ export function createTable<
       controlledState && typeof controlledState === 'object'
         ? controlledState
         : undefined
+    const liveState = coreOptionsChangedExternally
+      ? (liveOptions['state'] as Record<string, unknown> | undefined)
+      : undefined
+    const liveStateObj =
+      liveState && typeof liveState === 'object' ? liveState : undefined
     let stateIdx = 0
     let stateChanged = false
     let nextStateKeys: Array<string> | undefined
@@ -424,7 +443,9 @@ export function createTable<
           !stateChanged &&
           (stateIdx >= prevStateKeys.length ||
             prevStateKeys[stateIdx] !== key ||
-            !Object.is(prevStateValues[stateIdx], value))
+            !Object.is(prevStateValues[stateIdx], value) ||
+            (coreOptionsChangedExternally &&
+              (!liveStateObj || !Object.is(liveStateObj[key], value))))
         ) {
           stateChanged = true
           nextStateKeys = prevStateKeys.slice(0, stateIdx)
@@ -471,6 +492,7 @@ export function createTable<
 
     untrack(() => {
       table.setOptions((prev) => flatMerge(prev, nextOptions))
+      lastMergedCoreOptions = table.options
     })
   })
 

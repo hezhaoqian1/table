@@ -12,6 +12,7 @@ import ReactivityHarness from './fixtures/ReactivityHarness.svelte'
 import RuneStateHarness from './fixtures/RuneStateHarness.svelte'
 import UncontrolledSizingAndTicksHarness from './fixtures/UncontrolledSizingAndTicksHarness.svelte'
 import {
+  runImperativeReconcileCheck,
   runInEffectRoot,
   runSymbolOptionCheck,
   runUntrackedListenerCheck,
@@ -394,6 +395,27 @@ describe('Svelte adapter lifecycle and reactive options', () => {
       expect(symCheck.hasHiddenOption()).toBe(false)
     } finally {
       symCheck.cleanup()
+    }
+  })
+
+  test('reconciles owned reactive options after imperative table.setOptions while preserving unrelated overrides', () => {
+    const check = runImperativeReconcileCheck()
+    try {
+      expect(check.readData()).toBe(check.d1)
+
+      check.setDebugTable()
+      const afterUnrelated = check.readOptionsRef()
+      check.bumpTick()
+      expect(check.readOptionsRef()).toBe(afterUnrelated)
+      expect(check.readDebugTable()).toBe(true)
+
+      check.overwriteData()
+      expect(check.readData()).toBe(check.d2)
+      check.bumpTick()
+      expect(check.readData()).toBe(check.d1)
+      expect(check.readDebugTable()).toBe(true)
+    } finally {
+      check.cleanup()
     }
   })
 })

@@ -99,3 +99,54 @@ export function runUntrackedListenerCheck(
     },
   }
 }
+
+export function runImperativeReconcileCheck(): {
+  readData: () => unknown
+  readOptionsRef: () => unknown
+  readDebugTable: () => unknown
+  setDebugTable: () => void
+  overwriteData: () => void
+  bumpTick: () => void
+  d1: Array<{ id: string }>
+  d2: Array<{ id: string }>
+  cleanup: () => void
+} {
+  const d1 = [{ id: '1' }]
+  const d2 = [{ id: '2' }]
+  let tick = $state(0)
+  let tableRef!: ReturnType<
+    typeof createTable<typeof stockFeatures, { id: string }>
+  >
+
+  const cleanup = $effect.root(() => {
+    tableRef = createTable({
+      get data() {
+        void tick
+        return d1
+      },
+      columns: [{ id: 'id', accessorKey: 'id' }],
+      features: stockFeatures,
+    })
+  })
+
+  flushSync()
+
+  return {
+    readData: () => tableRef.options.data,
+    readOptionsRef: () => tableRef.options,
+    readDebugTable: () => tableRef.options.debugTable,
+    setDebugTable: () => {
+      tableRef.setOptions((prev) => ({ ...prev, debugTable: true }))
+    },
+    overwriteData: () => {
+      tableRef.setOptions((prev) => ({ ...prev, data: d2 }))
+    },
+    bumpTick: () => {
+      tick += 1
+      flushSync()
+    },
+    d1,
+    d2,
+    cleanup,
+  }
+}

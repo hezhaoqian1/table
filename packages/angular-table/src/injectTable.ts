@@ -379,6 +379,7 @@ export function injectTable<
 
   let initializedTable: AngularTable<TFeatures, TData> | null = null
   let lastSyncedOptions: TableOptions<TFeatures, TData> | null = null
+  let lastMergedCoreOptions: TableOptions<TFeatures, TData> | null = null
   let lastSyncedState: unknown
   let initialAtoms: Record<string, unknown> | undefined
   let cleanupHooks: (() => void) | undefined
@@ -463,6 +464,7 @@ export function injectTable<
           tracker.tableGetColumn = capturedGetColumn
         }
         bindTableStockTracker(table, tracker)
+        lastMergedCoreOptions = untracked(() => table.options)
         initializedTable = table
         return table
       },
@@ -478,10 +480,14 @@ export function injectTable<
     nextOptions: TableOptions<TFeatures, TData>,
   ): void {
     const prevOptions = lastSyncedOptions
-    if (prevOptions === nextOptions) {
+    const liveOptionsObj = table.options
+    const coreOptionsChangedExternally =
+      lastMergedCoreOptions !== null &&
+      liveOptionsObj !== lastMergedCoreOptions
+    if (prevOptions === nextOptions && !coreOptionsChangedExternally) {
       return
     }
-    const liveOptions = table.options as Record<string, unknown>
+    const liveOptions = liveOptionsObj as Record<string, unknown>
     const hasLiveMergeOptions = liveOptions['mergeOptions'] !== undefined
     if (prevOptions === null) {
       lastSyncedOptions = nextOptions
@@ -495,6 +501,7 @@ export function injectTable<
         ...wrappedOptions,
         features: previous.features,
       }))
+      lastMergedCoreOptions = table.options
       return
     }
 
@@ -506,7 +513,14 @@ export function injectTable<
 
     const stateChanged =
       hadStateProp !== hasStateProp ||
-      hasControlledStateChanged(lastSyncedState, nextState, initialAtoms)
+      hasControlledStateChanged(lastSyncedState, nextState, initialAtoms) ||
+      (coreOptionsChangedExternally &&
+        hasStateProp &&
+        hasControlledStateChanged(
+          liveOptions['state'],
+          nextState,
+          initialAtoms,
+        ))
 
     let reactiveOptionChanged =
       hasLiveMergeOptions ||
@@ -527,7 +541,22 @@ export function injectTable<
         const prevVal = hadPrev ? prevRecord[key] : undefined
         const nextVal = nextRecord[key]
         if (hadPrev && Object.is(prevVal, nextVal)) {
-          continue
+          if (!coreOptionsChangedExternally) {
+            continue
+          }
+          if (
+            isImperativeChangeCallbackKey(key) &&
+            typeof nextVal === 'function' &&
+            trampolines[key] !== undefined
+          ) {
+            if (liveOptions[key] === trampolines[key]) {
+              continue
+            }
+          } else if (Object.is(liveOptions[key], nextVal)) {
+            continue
+          }
+          reactiveOptionChanged = true
+          break
         }
         if (
           hadPrev &&
@@ -613,6 +642,7 @@ export function injectTable<
       }
       return merged as TableOptions<TFeatures, TData>
     })
+    lastMergedCoreOptions = table.options
   }
 
   effect(
