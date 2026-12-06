@@ -72,16 +72,18 @@ function makeDictStrChecker(
   colCount: number,
   useDict: boolean,
 ): (raw: unknown, c: number) => boolean {
+  const skipNum = (eq || query.length > 0) && !NUM_QUERY_RE.test(query)
   if (cs && eq) {
     return (raw: unknown): boolean =>
-      raw != null && (typeof raw === 'string' ? raw : String(raw)) === query
+      raw != null &&
+      !(skipNum && typeof raw === 'number') &&
+      (typeof raw === 'string' ? raw : String(raw)) === query
   }
   const dicts = useDict
     ? new Array<Record<string, boolean> | null | undefined>(colCount)
     : undefined
   const sizes = useDict ? new Uint32Array(colCount) : undefined
   const hits = useDict ? new Uint32Array(colCount) : undefined
-  const skipNum = (eq || query.length > 0) && !NUM_QUERY_RE.test(query)
   let re: RegExp | undefined
   let fn: ((s: string) => boolean) | undefined
   if (cs) fn = (s) => s.includes(query)

@@ -226,7 +226,7 @@ export function getRowModelRevision(rowModel: object): number | undefined {
   return rowModelRevisions.get(rowModel)
 }
 
-export function setRowModelRevision(
+function setRowModelRevision(
   rowModel: object,
   revision: number,
 ): number {
@@ -615,7 +615,9 @@ export function readRowPlainOrCachedValue<
     lastPlainRead = true
     return v
   }
-  return row.getValue(colId)
+  const value = row.getValue(colId)
+  lastPlainRead = false
+  return value
 }
 
 export interface FlatRowFilterState {
@@ -723,7 +725,8 @@ export function getFirstColumnValue<
   const len = rows.length
   if (!len) return undefined
   const columnsVersion = getTableColumnsVersion(table)
-  const plainKey = getPlainAccessorKey(column)
+  const plainKey =
+    column.table === table ? getPlainAccessorKey(column) : undefined
   const protoGetValue = getRowProtoGetValue(table)
   const colId = column.id
   const read = (i: number) =>
@@ -737,13 +740,8 @@ export function getFirstColumnValue<
 
   // Always read row 0 live (O(1)) so non-null leading columns never serve stale values
   const v0 = read(0)
-  if (v0 != null) return v0
-
   const cacheKey =
-    len >= 64 &&
-    plainKey !== undefined &&
-    protoGetValue !== undefined &&
-    column.table === table
+    v0 == null && len >= 64 && plainKey !== undefined && protoGetValue !== undefined
       ? [
           table,
           coreRowModel,
@@ -762,9 +760,10 @@ export function getFirstColumnValue<
       if (cached[1] === len) return undefined
       const vHit = read(cached[1])
       if (vHit != null) return vHit
-      firstColumnValueCache.delete(column)
     }
   }
+  firstColumnValueCache.delete(column)
+  if (v0 != null) return v0
 
   let plain = !!cacheKey
   let i = 1

@@ -21,7 +21,7 @@ import type { Table_Internal } from '../../types/Table'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowData } from '../../types/type-utils'
 
-export type FacetedColumnSpec = readonly [string, string | undefined, boolean]
+type FacetedColumnSpec = readonly [string, string | undefined, boolean]
 
 export function getFlatColMap<
   TFeatures extends TableFeatures,

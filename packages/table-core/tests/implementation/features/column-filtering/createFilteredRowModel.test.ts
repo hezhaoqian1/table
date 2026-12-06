@@ -1430,5 +1430,58 @@ describe('createFilteredRowModel', () => {
         0, 1,
       ])
     })
+
+    it('P0-audit: re-entrant custom row.getValue must not pollute lastPlainRead and cache stale autoFilterFn', () => {
+      type ReentrantRow = { a: string | number | null; b: string }
+      const data: Array<ReentrantRow> = Array.from({ length: 80 }, (_, i) => ({
+        a: i === 70 ? 'hello' : null,
+        b: 'plain',
+      }))
+      const table = constructTable<typeof features, ReentrantRow>({
+        features,
+        columns: [
+          { accessorKey: 'a', id: 'a' },
+          { accessorKey: 'b', id: 'b' },
+        ],
+        data,
+      })
+      const colA = table.getColumn('a')!
+      const colB = table.getColumn('b')!
+      const rows = table.getCoreRowModel().rows
+      let row5Val: string | number | null = null
+      const origGetValue = rows[5]!.getValue.bind(rows[5]!)
+      rows[5]!.getValue = <TValue,>(id: string): TValue => {
+        if (id === 'a') {
+          colB.getAutoFilterFn()
+          return row5Val as TValue
+        }
+        return origGetValue<TValue>(id)
+      }
+
+      expect(colA.getAutoFilterFn()).toBe(filterFns.includesString)
+      row5Val = 42
+      expect(colA.getAutoFilterFn()).toBe(filterFns.inNumberRange)
+    })
+
+    it('P1-audit: equalsStringSensitive skips non-numeric queries on numeric columns while matching numeric strings', () => {
+      type NumRow = { n: number }
+      const data: Array<NumRow> = Array.from({ length: 300 }, (_, i) => ({
+        n: i,
+      }))
+      const table = constructTable<typeof features, NumRow>({
+        features,
+        columns: [
+          { accessorKey: 'n', id: 'n', filterFn: 'equalsStringSensitive' },
+        ],
+        data,
+        initialState: { columnFilters: [{ id: 'n', value: 'abc' }] },
+      })
+      expect(table.getFilteredRowModel().rows).toHaveLength(0)
+
+      table.setColumnFilters([{ id: 'n', value: '42' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.original.n)).toEqual(
+        [42],
+      )
+    })
   })
 })
