@@ -42,8 +42,14 @@ export function mapToFlexRenderTypedContent(
   }
 }
 
+export interface FlexRenderTemplateContext {
+  $implicit: unknown
+}
+
 export type FlexRenderViewAllowedType =
-  FlexRenderComponentRef<any> | EmbeddedViewRef<unknown> | null
+  | FlexRenderComponentRef<any>
+  | EmbeddedViewRef<unknown>
+  | null
 
 export abstract class FlexRenderView<
   TView extends FlexRenderViewAllowedType,
@@ -80,39 +86,47 @@ export abstract class FlexRenderView<
 /**
  * Tracks an Angular embedded template view rendered by `FlexRenderDirective`.
  *
- * Template views receive updated props through their proxied context and can be
- * reused while the rendered content kind stays compatible.
+ * Template views hold a plain mutable `{ $implicit }` context object so Angular
+ * change detection reads `$implicit` as a direct property access instead of
+ * invoking a signal-polling getter on every check.
  */
 export class FlexRenderTemplateView extends FlexRenderView<
   EmbeddedViewRef<unknown>,
   Extract<FlexRenderTypedContent, { kind: 'primitive' | 'templateRef' }>
 > {
+  readonly #context: FlexRenderTemplateContext
+
   constructor(
     initialContent: Extract<
       FlexRenderTypedContent,
       { kind: 'primitive' | 'templateRef' }
     >,
     view: EmbeddedViewRef<unknown>,
+    context: FlexRenderTemplateContext,
   ) {
     super(initialContent, view)
+    this.#context = context
   }
 
-  override updateProps(_props: Record<string, any>) {
+  override updateProps(props: Record<string, any>) {
     if (this.content.kind === 'templateRef') {
-      // Template contexts are getter-backed. Mark the embedded view so Angular
-      // reads the latest props; the context object itself does not need to be
-      // replaced.
+      this.#context.$implicit = props
       this.view.markForCheck()
     }
   }
 
   override dirtyCheck() {
     if (this.content.kind === 'primitive') {
-      // Primitive contexts are getter-backed too. The renderer has already
-      // memoized the new value, so checking the view is enough to refresh
-      // `$implicit` without mutating the context.
-      this.view.markForCheck()
+      const next = this.content.content
+      if (
+        typeof next !== 'object' &&
+        Object.is(this.#context.$implicit, next)
+      ) {
+        return
+      }
+      this.#context.$implicit = next
     }
+    this.view.markForCheck()
   }
 
   override unmount() {

@@ -320,7 +320,10 @@ interface ResolvedComponentMetadata<TComponent = unknown> {
   readonly outputNames: ReadonlySet<string>
 }
 
-const typeCache = new WeakMap<Type<unknown>, ResolvedComponentMetadata>()
+const typeCache = /* @__PURE__ */ new WeakMap<
+  Type<unknown>,
+  ResolvedComponentMetadata
+>()
 
 function resolveComponentTypeMetadata<T>(
   type: Type<T>,

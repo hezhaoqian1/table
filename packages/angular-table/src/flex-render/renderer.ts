@@ -9,7 +9,6 @@ import { TanStackTableCellToken } from '../helpers/cell'
 import { TanStackTableHeaderToken } from '../helpers/header'
 import { TanStackTableToken } from '../helpers/table'
 import { FlexRenderComponentProps } from './context'
-import { FlexRenderFlags } from './flags'
 import { flexRenderComponent } from './flexRenderComponent'
 import { FlexRenderComponentFactory } from './flexRenderComponentFactory'
 import {
@@ -18,6 +17,7 @@ import {
   mapToFlexRenderTypedContent,
 } from './view'
 import type {
+  FlexRenderTemplateContext,
   FlexRenderTypedContent,
   FlexRenderView,
   FlexRenderViewAllowedType,
@@ -109,33 +109,20 @@ export class FlexViewRenderer<
     | CellContext<TFeatures, TRowData, TValue>
     | HeaderContext<TFeatures, TRowData, TValue>,
 > {
-  #renderFlags = FlexRenderFlags.ViewFirstRender
+  #isFirstRender = true
+  #previousContent: FlexRenderInputContent<TProps> | undefined
+  #previousProps: TProps | undefined
   #renderView: FlexRenderView<
     FlexRenderViewAllowedType,
     FlexRenderTypedContent
   > | null = null
-  #outerRenderEffectRef: EffectRef | null = null
-  #currentRenderEffectRef: EffectRef | null = null
+  #renderEffectRef: EffectRef | null = null
   #content: () => FlexRenderInputContent<TProps>
   #props: () => TProps
   #injector: () => Injector
   #viewContainerRef: ViewContainerRef
   #templateRef: TemplateRef<unknown>
-  #flexRenderComponentFactory: FlexRenderComponentFactory
-
-  readonly #getLatestContentValue = () => {
-    const content = this.#content()
-    const props = this.#props()
-    return typeof content !== 'function'
-      ? content
-      : runInInjectionContext(this.#injector(), () => content(props))
-  }
-
-  readonly #latestContent = computed(() => this.#getLatestContentValue())
-
-  readonly #getContentValue = computed(() => {
-    return mapToFlexRenderTypedContent(this.#latestContent())
-  })
+  #flexRenderComponentFactory: FlexRenderComponentFactory | null = null
 
   constructor(options: RendererViewOptions<TProps>) {
     this.#content = options.content
@@ -143,139 +130,98 @@ export class FlexViewRenderer<
     this.#injector = options.injector
     this.#templateRef = options.templateRef
     this.#viewContainerRef = options.viewContainerRef
-    this.#flexRenderComponentFactory = new FlexRenderComponentFactory(
-      this.#viewContainerRef,
-    )
   }
 
   mount(): EffectRef {
-    if (this.#outerRenderEffectRef) {
-      return this.#outerRenderEffectRef
+    if (this.#renderEffectRef) {
+      return this.#renderEffectRef
     }
 
-    let previousContent: FlexRenderInputContent<TProps> | undefined
-    let previousProps: TProps | undefined
-
-    this.#outerRenderEffectRef = effect(
+    this.#renderEffectRef = effect(
       () => {
         const props = this.#props()
         const content = this.#content()
-
-        if (!(this.#renderFlags & FlexRenderFlags.ViewFirstRender)) {
-          if (previousContent !== content) {
-            // A new content input may install a different render function (or
-            // stop rendering a function), so its dependency effect must be
-            // replaced. Incompatible values returned by the same function only
-            // recreate the view and keep the existing effect.
-            this.#destroyContentEffect()
-            this.#renderFlags |= FlexRenderFlags.ContentChanged
-          }
-          if (previousProps !== props) {
-            this.#renderFlags |= FlexRenderFlags.PropsReferenceChanged
-          }
-        }
-
-        untracked(() => this.#update())
-
-        if (this.#renderFlags & FlexRenderFlags.ViewFirstRender) {
-          this.#renderFlags &= ~FlexRenderFlags.ViewFirstRender
-        }
-
-        previousContent = content
-        previousProps = props
+        const injector =
+          typeof content === 'function' ? this.#injector() : undefined
+        this.sync(content, props, injector)
       },
       { injector: this.#viewContainerRef.injector },
     )
 
-    return this.#outerRenderEffectRef
+    return this.#renderEffectRef
+  }
+
+  /**
+   * Synchronizes the view for a single reactive pass. Must be invoked inside
+   * the active reactive consumer (`effect`) so signals read by `content(props)`
+   * are tracked by that single effect.
+   */
+  sync(
+    content: FlexRenderInputContent<TProps>,
+    props: TProps,
+    injector?: Injector,
+  ): void {
+    const wasFirstRender = this.#isFirstRender
+    const contentChanged = !wasFirstRender && this.#previousContent !== content
+    const propsChanged = !wasFirstRender && this.#previousProps !== props
+
+    this.#isFirstRender = false
+    this.#previousContent = content
+    this.#previousProps = props
+
+    const resolved =
+      typeof content !== 'function'
+        ? content
+        : runInInjectionContext(injector ?? this.#injector(), () =>
+            content(props),
+          )
+
+    untracked(() => {
+      if (wasFirstRender || contentChanged) {
+        this.#destroyView()
+        const typed = mapToFlexRenderTypedContent(resolved)
+        this.#renderView = this.#renderViewByContent(typed, props)
+        return
+      }
+
+      if (typeof content === 'function') {
+        const typed = mapToFlexRenderTypedContent(resolved)
+        if (
+          typed.kind === 'null' ||
+          !this.#renderView ||
+          !this.#renderView.canReuse(typed)
+        ) {
+          this.#destroyView()
+          this.#renderView = this.#renderViewByContent(typed, props)
+          return
+        }
+        this.#renderView.content = typed
+        if (propsChanged) {
+          this.#renderView.updateProps(props)
+        }
+        this.#renderView.dirtyCheck()
+        return
+      }
+
+      if (propsChanged) {
+        this.#renderView?.updateProps(props)
+      }
+    })
+  }
+
+  resetView(): void {
+    this.#destroyView()
+    this.#isFirstRender = true
+    this.#previousContent = undefined
+    this.#previousProps = undefined
   }
 
   destroy(): void {
-    if (this.#outerRenderEffectRef) {
-      this.#outerRenderEffectRef.destroy()
-      this.#outerRenderEffectRef = null
+    if (this.#renderEffectRef) {
+      this.#renderEffectRef.destroy()
+      this.#renderEffectRef = null
     }
-    this.#destroyContentEffect()
-    this.#destroyView()
-    this.#renderFlags = FlexRenderFlags.ViewFirstRender
-  }
-
-  #destroyContentEffect(): void {
-    if (this.#currentRenderEffectRef) {
-      this.#currentRenderEffectRef.destroy()
-      this.#currentRenderEffectRef = null
-    }
-    this.#renderFlags &= ~FlexRenderFlags.RenderEffectChecked
-  }
-
-  #update(): void {
-    if (
-      this.#renderFlags &
-      (FlexRenderFlags.ContentChanged | FlexRenderFlags.ViewFirstRender)
-    ) {
-      this.#render()
-      return
-    }
-
-    if (this.#renderFlags & FlexRenderFlags.PropsReferenceChanged) {
-      this.#renderView?.updateProps(this.#props())
-      this.#renderFlags &= ~FlexRenderFlags.PropsReferenceChanged
-    }
-
-    if (this.#renderFlags & FlexRenderFlags.Dirty) {
-      this.#renderView?.dirtyCheck()
-      this.#renderFlags &= ~FlexRenderFlags.Dirty
-    }
-  }
-
-  #render(): void {
-    // Resolved content can require a new view without changing the render
-    // function. Preserve its effect and checked state across that replacement.
-    this.#destroyView()
-
-    this.#renderFlags &=
-      FlexRenderFlags.ViewFirstRender | FlexRenderFlags.RenderEffectChecked
-
-    const content = this.#getContentValue()
-    this.#renderView = this.#renderViewByContent(content)
-
-    // Render functions can read signals. Keep their dependency tracking in a
-    // dedicated effect so the outer effect remains responsible only for
-    // content and props input-reference changes.
-    if (
-      !this.#currentRenderEffectRef &&
-      typeof untracked(this.#content) === 'function'
-    ) {
-      this.#currentRenderEffectRef = effect(
-        () => {
-          const latestContent = this.#getContentValue()
-          if (!(this.#renderFlags & FlexRenderFlags.RenderEffectChecked)) {
-            this.#renderFlags |= FlexRenderFlags.RenderEffectChecked
-            return
-          }
-
-          untracked(() => {
-            this.#renderFlags |= FlexRenderFlags.Dirty
-            this.#doCheck(latestContent)
-          })
-        },
-        { injector: this.#viewContainerRef.injector },
-      )
-    }
-  }
-
-  #doCheck(latestContent: FlexRenderTypedContent): void {
-    if (
-      latestContent.kind === 'null' ||
-      !this.#renderView ||
-      !this.#renderView.canReuse(latestContent)
-    ) {
-      this.#renderFlags |= FlexRenderFlags.ContentChanged
-    } else {
-      this.#renderView.content = latestContent
-    }
-
-    this.#update()
+    this.resetView()
   }
 
   #destroyView(): void {
@@ -285,17 +231,27 @@ export class FlexViewRenderer<
     }
   }
 
+  #getComponentFactory(): FlexRenderComponentFactory {
+    if (!this.#flexRenderComponentFactory) {
+      this.#flexRenderComponentFactory = new FlexRenderComponentFactory(
+        this.#viewContainerRef,
+      )
+    }
+    return this.#flexRenderComponentFactory
+  }
+
   #renderViewByContent(
     content: FlexRenderTypedContent,
+    props: TProps,
   ): FlexRenderView<FlexRenderViewAllowedType, FlexRenderTypedContent> | null {
     if (content.kind === 'primitive') {
       return this.#renderStringContent(content)
     } else if (content.kind === 'templateRef') {
-      return this.#renderTemplateRefContent(content)
+      return this.#renderTemplateRefContent(content, props)
     } else if (content.kind === 'flexRenderComponent') {
       return this.#renderComponent(content)
     } else if (content.kind === 'component') {
-      return this.#renderCustomComponent(content)
+      return this.#renderCustomComponent(content, props)
     }
     return null
   }
@@ -303,32 +259,29 @@ export class FlexViewRenderer<
   #renderStringContent(
     template: Extract<FlexRenderTypedContent, { kind: 'primitive' }>,
   ): FlexRenderTemplateView {
-    const latestContent = () => untracked(this.#getContentValue)
-    const ref = this.#viewContainerRef.createEmbeddedView(this.#templateRef, {
-      get $implicit() {
-        // The view can be checked while an incompatible replacement is being
-        // scheduled. Only expose content that still belongs to this context.
-        const content = latestContent()
-        return content.kind === 'primitive' ? content.content : undefined
-      },
-    })
-    return new FlexRenderTemplateView(template, ref)
+    const context: FlexRenderTemplateContext = {
+      $implicit: template.content,
+    }
+    const ref = this.#viewContainerRef.createEmbeddedView(
+      this.#templateRef,
+      context,
+    )
+    return new FlexRenderTemplateView(template, ref, context)
   }
 
   #renderTemplateRefContent(
     template: Extract<FlexRenderTypedContent, { kind: 'templateRef' }>,
+    props: TProps,
   ): FlexRenderTemplateView {
-    const latestProps = () => untracked(this.#props)
+    const context: FlexRenderTemplateContext = {
+      $implicit: props,
+    }
     const view = this.#viewContainerRef.createEmbeddedView(
       template.content,
-      {
-        get $implicit() {
-          return latestProps()
-        },
-      },
+      context,
       { injector: this.#getInjector() },
     )
-    return new FlexRenderTemplateView(template, view)
+    return new FlexRenderTemplateView(template, view, context)
   }
 
   #renderComponent(
@@ -340,7 +293,7 @@ export class FlexViewRenderer<
     const componentInjector = this.#getInjector(
       flexRenderComponent.content.injector,
     )
-    const view = this.#flexRenderComponentFactory.createComponent(
+    const view = this.#getComponentFactory().createComponent(
       flexRenderComponent.content,
       componentInjector,
     )
@@ -349,46 +302,76 @@ export class FlexViewRenderer<
 
   #renderCustomComponent(
     component: Extract<FlexRenderTypedContent, { kind: 'component' }>,
+    props: TProps,
   ): FlexRenderComponentView {
     const instance = flexRenderComponent(component.content, {
-      inputs: this.#props(),
+      inputs: props,
     })
     const injector = this.#getInjector(instance.injector)
-    const view = this.#flexRenderComponentFactory.createComponent(
-      instance,
-      injector,
-    )
+    const view = this.#getComponentFactory().createComponent(instance, injector)
     return new FlexRenderComponentView(component, view)
   }
 
   #getInjector(parentInjector?: Injector) {
-    const getContext = () => this.#props()
-    const proxy = new Proxy(this.#props(), {
-      get: (_, key) => getContext()[key as keyof typeof _],
+    const getContext = (): Record<PropertyKey, unknown> | null => {
+      const value = this.#props() as unknown
+      return value !== null && typeof value === 'object'
+        ? (value as Record<PropertyKey, unknown>)
+        : null
+    }
+    const initialProps = untracked(getContext)
+    const proxy = new Proxy({} as TProps, {
+      get: (_, key) => {
+        const ctx = getContext()
+        return ctx ? Reflect.get(ctx, key, ctx) : undefined
+      },
+      has: (_, key) => {
+        const ctx = getContext()
+        return ctx ? Reflect.has(ctx, key) : false
+      },
+      ownKeys: () => {
+        const ctx = getContext()
+        return ctx ? Reflect.ownKeys(ctx) : []
+      },
+      getOwnPropertyDescriptor: (_, key) => {
+        const ctx = getContext()
+        if (!ctx) {
+          return undefined
+        }
+        const desc = Reflect.getOwnPropertyDescriptor(ctx, key)
+        return desc ? { ...desc, configurable: true } : undefined
+      },
+      getPrototypeOf: () => {
+        const ctx = getContext()
+        return ctx ? Reflect.getPrototypeOf(ctx) : Object.prototype
+      },
     })
 
     const staticProviders = []
-    if ('table' in proxy) {
+    if (initialProps && 'table' in initialProps) {
       staticProviders.push({
         provide: TanStackTableToken,
-        useValue: () => proxy.table,
+        useFactory: () => computed(() => getContext()?.['table']),
+        deps: [],
       })
     }
-    if ('cell' in proxy) {
+    if (initialProps && 'cell' in initialProps) {
       staticProviders.push({
         provide: TanStackTableCellToken,
-        useValue: () => proxy.cell,
+        useFactory: () => computed(() => getContext()?.['cell']),
+        deps: [],
       })
     }
-    if ('header' in proxy) {
+    if (initialProps && 'header' in initialProps) {
       staticProviders.push({
         provide: TanStackTableHeaderToken,
-        useValue: () => proxy.header,
+        useFactory: () => computed(() => getContext()?.['header']),
+        deps: [],
       })
     }
 
     return Injector.create({
-      parent: parentInjector ?? this.#injector(),
+      parent: parentInjector ?? untracked(this.#injector),
       providers: [
         ...staticProviders,
         { provide: FlexRenderComponentProps, useValue: proxy },

@@ -557,6 +557,51 @@ describe('FlexRenderDirective', () => {
       consoleError.mockRestore()
     }
   })
+
+  test('should support lazily attaching and detaching outputs on a reused component', () => {
+    @Component({
+      template: `<button (click)="changed.emit('ok')">Emit</button>`,
+      standalone: true,
+    })
+    class LazyOutputComponent {
+      readonly changed = output<string>()
+    }
+
+    const withOutput = signal(false)
+    const listener = vi.fn()
+    const fixture = TestBed.createComponent(TestRenderComponent)
+
+    // Mount with NO outputs so #outputRegistry stays lazily unallocated
+    setFixtureSignalInputs(fixture, {
+      content: () =>
+        flexRenderComponent(
+          LazyOutputComponent,
+          withOutput() ? { outputs: { changed: listener } } : undefined,
+        ),
+      context: {},
+    })
+
+    const button = fixture.nativeElement.querySelector(
+      'button',
+    ) as HTMLButtonElement
+    button.click()
+    expect(listener).toHaveBeenCalledTimes(0)
+
+    // Attach output later on the reused instance
+    withOutput.set(true)
+    fixture.detectChanges()
+    expect(fixture.nativeElement.querySelector('button')).toBe(button)
+    button.click()
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenLastCalledWith('ok')
+
+    // Omit outputs again to detach subscription
+    withOutput.set(false)
+    fixture.detectChanges()
+    expect(fixture.nativeElement.querySelector('button')).toBe(button)
+    button.click()
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
 })
 
 @Component({

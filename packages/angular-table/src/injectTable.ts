@@ -7,9 +7,23 @@ import {
   inject,
   untracked,
 } from '@angular/core'
-import { constructTable } from '@tanstack/table-core'
+import {
+  constructColumn,
+  constructTable,
+  coreFeatures,
+} from '@tanstack/table-core'
+import { table_getDefaultColumnDef } from '@tanstack/table-core/static-functions'
 import { injectLazyInit } from './injectLazyInit'
 import { angularReactivity } from './reactivity'
+import {
+  bindTableStockTracker,
+  createTableStockTracker,
+  registerStockDefaultsProbe,
+} from './stockDefaultsProbe'
+import type {
+  StockDefaultsProbeResult,
+  TableStockTracker,
+} from './stockDefaultsProbe'
 import type {
   RowData,
   Table,
@@ -32,6 +46,146 @@ export type AngularTable<
 > = Table<TFeatures, TData>
 
 const hasOwn = Object.prototype.hasOwnProperty
+
+function probeStockDefaults(): StockDefaultsProbeResult {
+  const probeTable = {
+    _features: {},
+    _columnInstanceInitFns: [],
+    options: {},
+    getDefaultColumnDef: () => ({}),
+  } as never
+  const defaultDef = table_getDefaultColumnDef(probeTable)
+  const probeColumn = constructColumn(
+    probeTable,
+    { accessorKey: '__probe__' } as never,
+    0,
+  )
+  return {
+    cell: defaultDef.cell,
+    header: defaultDef.header,
+    plainAccessor: probeColumn.accessorFn,
+  }
+}
+
+function hasAllStockCoreFeatures(
+  features: Record<string, unknown> | undefined,
+): boolean {
+  return Boolean(
+    features &&
+    features['coreCellsFeature'] === coreFeatures.coreCellsFeature &&
+    features['coreColumnsFeature'] === coreFeatures.coreColumnsFeature &&
+    features['coreHeadersFeature'] === coreFeatures.coreHeadersFeature &&
+    features['coreRowModelsFeature'] === coreFeatures.coreRowModelsFeature &&
+    features['coreRowsFeature'] === coreFeatures.coreRowsFeature &&
+    features['coreTablesFeature'] === coreFeatures.coreTablesFeature,
+  )
+}
+
+function attachStockCaptureHooks(
+  reactivity: object,
+  tracker: TableStockTracker,
+): {
+  cleanupTableHook: () => void
+  cleanupAllHooks: () => void
+  getCapturedColumnFn: () => unknown
+} {
+  let capturedGetColumn: unknown
+
+  // Capture stock methods right after `coreFeatures` run and before any
+  // optional/custom feature runs WITHOUT installing accessor descriptors on
+  // `_cellPrototype`/`_headerPrototype`/`_rowPrototype`, keeping all entity
+  // prototypes in V8 fast-properties mode.
+  Object.defineProperty(reactivity, 'constructTableAPIs', {
+    configurable: true,
+    enumerable: false,
+    value(t: { _features?: Record<string, unknown>; getColumn?: unknown }) {
+      if (
+        hasAllStockCoreFeatures(t._features) &&
+        typeof t.getColumn === 'function'
+      ) {
+        capturedGetColumn = t.getColumn
+      }
+    },
+  })
+
+  Object.defineProperty(reactivity, 'assignCellPrototype', {
+    configurable: true,
+    enumerable: false,
+    value(
+      proto: {
+        getContext?: unknown
+        renderValue?: unknown
+        getValue?: unknown
+      },
+      t: { _features?: Record<string, unknown> },
+    ) {
+      delete (reactivity as { assignCellPrototype?: unknown })
+        .assignCellPrototype
+      if (!hasAllStockCoreFeatures(t._features)) {
+        return
+      }
+      if (typeof proto.getContext === 'function') {
+        tracker.cellGetContext = proto.getContext
+      }
+      if (typeof proto.renderValue === 'function') {
+        tracker.cellRenderValue = proto.renderValue
+      }
+      if (typeof proto.getValue === 'function') {
+        tracker.cellGetValue = proto.getValue
+      }
+    },
+  })
+
+  Object.defineProperty(reactivity, 'assignHeaderPrototype', {
+    configurable: true,
+    enumerable: false,
+    value(
+      proto: { getContext?: unknown },
+      t: { _features?: Record<string, unknown> },
+    ) {
+      delete (reactivity as { assignHeaderPrototype?: unknown })
+        .assignHeaderPrototype
+      if (
+        hasAllStockCoreFeatures(t._features) &&
+        typeof proto.getContext === 'function'
+      ) {
+        tracker.headerGetContext = proto.getContext
+      }
+    },
+  })
+
+  Object.defineProperty(reactivity, 'assignRowPrototype', {
+    configurable: true,
+    enumerable: false,
+    value(
+      proto: { getValue?: unknown },
+      t: { _features?: Record<string, unknown> },
+    ) {
+      delete (reactivity as { assignRowPrototype?: unknown }).assignRowPrototype
+      if (
+        hasAllStockCoreFeatures(t._features) &&
+        typeof proto.getValue === 'function'
+      ) {
+        tracker.rowGetValue = proto.getValue
+      }
+    },
+  })
+
+  return {
+    cleanupTableHook: () => {
+      delete (reactivity as { constructTableAPIs?: unknown }).constructTableAPIs
+    },
+    cleanupAllHooks: () => {
+      delete (reactivity as { constructTableAPIs?: unknown }).constructTableAPIs
+      delete (reactivity as { assignCellPrototype?: unknown })
+        .assignCellPrototype
+      delete (reactivity as { assignHeaderPrototype?: unknown })
+        .assignHeaderPrototype
+      delete (reactivity as { assignRowPrototype?: unknown }).assignRowPrototype
+    },
+    getCapturedColumnFn: () => capturedGetColumn,
+  }
+}
 
 function isStaticTableOptionKey(key: string): boolean {
   return (
@@ -227,6 +381,7 @@ export function injectTable<
   let lastSyncedOptions: TableOptions<TFeatures, TData> | null = null
   let lastSyncedState: unknown
   let initialAtoms: Record<string, unknown> | undefined
+  let cleanupHooks: (() => void) | undefined
   const latestCallbacks = Object.create(null) as Record<
     string,
     ((...args: Array<unknown>) => unknown) | undefined
@@ -274,6 +429,7 @@ export function injectTable<
   const lazyTable = ngZone.runOutsideAngular(() =>
     injectLazyInit(
       () => {
+        registerStockDefaultsProbe(probeStockDefaults)
         const currentOptions = options()
         lastSyncedOptions = currentOptions
         lastSyncedState = snapshotState(currentOptions.state)
@@ -283,13 +439,37 @@ export function injectTable<
           coreReactivityFeature,
           ...currentOptions.features,
         } satisfies TableFeatures
-        initializedTable = constructTable<TFeatures, TData>({
-          ...wrappedOptions,
-          features,
-        })
-        return initializedTable
+        const tracker = createTableStockTracker()
+        const hooks = attachStockCaptureHooks(coreReactivityFeature, tracker)
+        cleanupHooks = hooks.cleanupAllHooks
+        let table: AngularTable<TFeatures, TData>
+        try {
+          table = constructTable<TFeatures, TData>({
+            ...wrappedOptions,
+            features,
+          })
+        } catch (err) {
+          hooks.cleanupAllHooks()
+          coreReactivityFeature.unmount?.()
+          throw err
+        } finally {
+          hooks.cleanupTableHook()
+        }
+        const capturedGetColumn = hooks.getCapturedColumnFn()
+        if (
+          capturedGetColumn !== undefined &&
+          table.getColumn === capturedGetColumn
+        ) {
+          tracker.tableGetColumn = capturedGetColumn
+        }
+        bindTableStockTracker(table, tracker)
+        initializedTable = table
+        return table
       },
-      (table) => table._reactivity.unmount?.(),
+      (table) => {
+        cleanupHooks?.()
+        table._reactivity.unmount?.()
+      },
     ),
   )
 

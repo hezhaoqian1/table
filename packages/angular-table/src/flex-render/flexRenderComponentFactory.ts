@@ -1,5 +1,4 @@
 import {
-  ChangeDetectorRef,
   ComponentRef,
   Injectable,
   Injector,
@@ -8,6 +7,8 @@ import {
   ViewContainerRef,
 } from '@angular/core'
 import type { FlexRenderComponent } from './flexRenderComponent'
+
+const hasOwn = Object.prototype.hasOwnProperty
 
 /**
  * Creates and manages Angular component instances used by flex-rendered table
@@ -57,7 +58,7 @@ export class FlexRenderComponentFactory {
 export class FlexRenderComponentRef<T> {
   #componentData: FlexRenderComponent<T>
   readonly #creationKey: FlexRenderComponent<T>['key']
-  readonly #outputRegistry: FlexRenderComponentOutputManager
+  #outputRegistry: FlexRenderComponentOutputManager | null = null
 
   constructor(
     readonly componentRef: ComponentRef<T>,
@@ -66,8 +67,15 @@ export class FlexRenderComponentRef<T> {
   ) {
     this.#componentData = componentData
     this.#creationKey = componentData.key
-    this.#outputRegistry = new FlexRenderComponentOutputManager()
-    this.componentRef.onDestroy(() => this.#outputRegistry.unsubscribeAll())
+  }
+
+  #ensureOutputRegistry(): FlexRenderComponentOutputManager {
+    if (!this.#outputRegistry) {
+      const registry = new FlexRenderComponentOutputManager()
+      this.#outputRegistry = registry
+      this.componentRef.onDestroy(() => registry.unsubscribeAll())
+    }
+    return this.#outputRegistry
   }
 
   get component() {
@@ -100,14 +108,18 @@ export class FlexRenderComponentRef<T> {
   update(content: FlexRenderComponent<T>): void {
     if (!this.canReuse(content)) return
 
-    this.#syncInputs(content.inputs ?? {})
-    this.#syncOutputs(content.outputs ?? {})
+    if (content.inputs !== undefined) {
+      this.#syncInputs(content.inputs)
+    }
+    if (content.outputs !== undefined || this.#outputRegistry !== null) {
+      this.#syncOutputs(content.outputs)
+    }
 
     this.#componentData = content
   }
 
   markAsDirty(): void {
-    this.componentRef.injector.get(ChangeDetectorRef).markForCheck()
+    this.componentRef.changeDetectorRef.markForCheck()
   }
 
   setInputs(inputs: Record<string, unknown>) {
@@ -128,8 +140,10 @@ export class FlexRenderComponentRef<T> {
       OutputEmitterRef<unknown>['emit'] | null | undefined
     >,
   ) {
-    this.#outputRegistry.unsubscribeAll()
-    for (const prop of Object.keys(outputs)) {
+    this.#outputRegistry?.unsubscribeAll()
+    const keys = Object.keys(outputs)
+    for (let i = 0; i < keys.length; i++) {
+      const prop = keys[i]!
       this.setOutput(prop, outputs[prop])
     }
   }
@@ -141,13 +155,14 @@ export class FlexRenderComponentRef<T> {
     if (!this.#componentData.metadata.outputNames.has(key)) return
     const outputName = key
     if (!emit) {
-      this.#outputRegistry.unsubscribe(outputName)
+      this.#outputRegistry?.unsubscribe(outputName)
       return
     }
 
+    const registry = this.#ensureOutputRegistry()
     // If the output was already subscribed, just swap the listener callback.
-    const hasSubscription = this.#outputRegistry.hasSubscription(outputName)
-    this.#outputRegistry.setListener(outputName, emit)
+    const hasSubscription = registry.hasSubscription(outputName)
+    registry.setListener(outputName, emit)
 
     if (hasSubscription) {
       return
@@ -156,10 +171,10 @@ export class FlexRenderComponentRef<T> {
     const instance = this.componentRef.instance
     const output = instance[outputName as keyof typeof instance]
     if (output && output instanceof OutputEmitterRef) {
-      this.#outputRegistry.setSubscription(
+      registry.setSubscription(
         outputName,
         output.subscribe((value) => {
-          this.#outputRegistry.getListener(outputName)?.(value)
+          registry.getListener(outputName)?.(value)
         }),
       )
     }
@@ -168,26 +183,34 @@ export class FlexRenderComponentRef<T> {
   #syncInputs(newInputs: Record<string, unknown>): void {
     // Inputs use patch semantics: omitted keys keep their current value, while
     // an explicitly provided `undefined` is forwarded to Angular.
-    for (const prop of Object.keys(newInputs)) {
+    const keys = Object.keys(newInputs)
+    for (let i = 0; i < keys.length; i++) {
+      const prop = keys[i]!
       this.setInput(prop, newInputs[prop])
     }
   }
 
   #syncOutputs(
-    outputs: Record<
-      string,
-      OutputEmitterRef<unknown>['emit'] | null | undefined
-    >,
+    outputs:
+      | Record<string, OutputEmitterRef<unknown>['emit'] | null | undefined>
+      | undefined,
   ): void {
+    if (!outputs) {
+      this.#outputRegistry?.unsubscribeAll()
+      return
+    }
     const outputKeys = Object.keys(outputs)
-    const currentSubscribedKeys = this.#outputRegistry.getSubscribedKeys()
-    // When outputs updates, unsubscribe missing keys
-    for (const key of currentSubscribedKeys) {
-      if (!outputKeys.includes(key)) {
-        this.#outputRegistry.unsubscribe(key)
+    const registry = this.#outputRegistry
+    if (registry) {
+      // When outputs update, unsubscribe missing keys
+      for (const key of registry.getSubscribedKeys()) {
+        if (!hasOwn.call(outputs, key)) {
+          registry.unsubscribe(key)
+        }
       }
     }
-    for (const prop of outputKeys) {
+    for (let i = 0; i < outputKeys.length; i++) {
+      const prop = outputKeys[i]!
       this.setOutput(prop, outputs[prop])
     }
   }

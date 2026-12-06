@@ -4,6 +4,7 @@ import {
   ViewChild,
   input,
   inputBinding,
+  isSignal,
   output,
   outputBinding,
   signal,
@@ -21,6 +22,9 @@ import {
   flexRenderComponent,
   injectFlexRenderContext,
   injectTable,
+  injectTableCellContext,
+  injectTableContext,
+  injectTableHeaderContext,
 } from '../../src'
 import type { FlexRenderContent } from '../../src'
 import type {
@@ -440,6 +444,504 @@ describe('FlexRenderDirective', () => {
 
     expect(callExpandRender).toHaveBeenCalledTimes(1)
     expect(buttonEl.nativeElement.innerHTML).toEqual(' Expanded ')
+  })
+
+  test('FlexRenderCell stock plain-accessor fast path handles primitives, reactive renderFallbackValue, null-proto, custom toString, and _valuesCache', async () => {
+    const fallback = signal<string | null>('N/A')
+    const dynamicSuffix = signal('v1')
+    const nullProtoVal = Object.create(null) as object
+    const customToStringVal = {
+      toString: () => `custom-${dynamicSuffix()}`,
+    }
+
+    type RowShape = {
+      id: string
+      name: string
+      count: number
+      missing?: string | null
+      nullProto: unknown
+      customStr: unknown
+      cached: string
+    }
+
+    const rows = signal<Array<RowShape>>([
+      {
+        id: '1',
+        name: 'Alice',
+        count: 0,
+        missing: null,
+        nullProto: nullProtoVal,
+        customStr: customToStringVal,
+        cached: 'from-original',
+      },
+    ])
+
+    const cols = signal<Array<ColumnDef<typeof stockFeatures, RowShape, any>>>([
+      { id: 'name', accessorKey: 'name' },
+      { id: 'count', accessorKey: 'count', header: 'Count', footer: 'Total' },
+      { id: 'missing', accessorKey: 'missing', header: 'Missing' },
+      { id: 'nullProto', accessorKey: 'nullProto', header: 'NullProto' },
+      { id: 'customStr', accessorKey: 'customStr', header: 'CustomStr' },
+      { id: 'cached', accessorKey: 'cached', header: 'Cached' },
+      {
+        id: 'fnHeader',
+        accessorFn: (r) => r.name.toUpperCase(),
+      },
+      { id: 'displayEmpty' },
+    ])
+
+    @Component({
+      standalone: true,
+      imports: [FlexRender],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        <table>
+          <thead>
+            @for (hg of table.getHeaderGroups(); track hg.id) {
+              <tr>
+                @for (h of hg.headers; track h.id) {
+                  <th [attr.data-col]="h.column.id">
+                    <ng-container *flexRenderHeader="h; let v">{{ v }}</ng-container>
+                  </th>
+                }
+              </tr>
+            }
+          </thead>
+          <tbody>
+            @for (row of table.getRowModel().rows; track row.id) {
+              <tr>
+                @for (cell of row.getVisibleCells(); track cell.id) {
+                  <td [attr.data-col]="cell.column.id">
+                    <ng-container *flexRenderCell="cell; let v">{{ v }}</ng-container>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+          <tfoot>
+            @for (fg of table.getFooterGroups(); track fg.id) {
+              <tr>
+                @for (f of fg.headers; track f.id) {
+                  <td [attr.data-footer]="f.column.id">
+                    <ng-container *flexRenderFooter="f; let v">{{ v }}</ng-container>
+                  </td>
+                }
+              </tr>
+            }
+          </tfoot>
+        </table>
+      `,
+    })
+    class StockFastPathHost {
+      readonly table = injectTable(() => ({
+        features: { ...stockFeatures, coreRowModel: createCoreRowModel() },
+        data: rows(),
+        columns: cols(),
+        renderFallbackValue: fallback(),
+      }))
+    }
+
+    const fixture = TestBed.createComponent(StockFastPathHost)
+    fixture.detectChanges()
+    const el = fixture.nativeElement as HTMLElement
+
+    // Stock default headers: accessorKey -> 'name', accessorFn -> 'fnHeader', display -> empty
+    expect(el.querySelector('th[data-col="name"]')?.textContent).toBe('name')
+    expect(el.querySelector('th[data-col="count"]')?.textContent).toBe('Count')
+    expect(el.querySelector('th[data-col="fnHeader"]')?.textContent).toBe(
+      'fnHeader',
+    )
+    expect(el.querySelector('th[data-col="displayEmpty"]')?.textContent).toBe(
+      '',
+    )
+    expect(el.querySelector('td[data-footer="count"]')?.textContent).toBe(
+      'Total',
+    )
+
+    // Stock plain-accessor cells
+    expect(el.querySelector('td[data-col="name"]')?.textContent).toBe('Alice')
+    expect(el.querySelector('td[data-col="count"]')?.textContent).toBe('0')
+    expect(el.querySelector('td[data-col="missing"]')?.textContent).toBe('N/A')
+    expect(el.querySelector('td[data-col="nullProto"]')?.textContent).toBe('')
+    expect(el.querySelector('td[data-col="customStr"]')?.textContent).toBe(
+      'custom-v1',
+    )
+    expect(el.querySelector('td[data-col="fnHeader"]')?.textContent).toBe(
+      'ALICE',
+    )
+
+    // Reactive renderFallbackValue update propagates to nullish fast-path cell
+    fallback.set('EMPTY')
+    fixture.detectChanges()
+    expect(el.querySelector('td[data-col="missing"]')?.textContent).toBe(
+      'EMPTY',
+    )
+
+    // Signal read inside custom toString() stays tracked
+    dynamicSuffix.set('v2')
+    fixture.detectChanges()
+    expect(el.querySelector('td[data-col="customStr"]')?.textContent).toBe(
+      'custom-v2',
+    )
+
+    // Swap column accessorKey on same column id 'name' -> 'cached'
+    cols.set([
+      { id: 'name', accessorKey: 'cached' },
+      { id: 'count', accessorKey: 'count', header: 'Count', footer: 'Total' },
+      { id: 'missing', accessorKey: 'missing', header: 'Missing' },
+      { id: 'nullProto', accessorKey: 'nullProto', header: 'NullProto' },
+      { id: 'customStr', accessorKey: 'customStr', header: 'CustomStr' },
+      { id: 'cached', accessorKey: 'cached', header: 'Cached' },
+      {
+        id: 'fnHeader',
+        accessorFn: (r) => r.name.toUpperCase(),
+      },
+      { id: 'displayEmpty' },
+    ])
+    fixture.detectChanges()
+    expect(el.querySelector('td[data-col="name"]')?.textContent).toBe(
+      'from-original',
+    )
+
+    // Pre-populated row._valuesCache on a fresh cell mount bypasses
+    // row.original[plainKey] shortcut and reads the cached value instead.
+    const showCached = signal(false)
+    @Component({
+      standalone: true,
+      imports: [FlexRender],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        @if (show()) {
+          <span class="cached-cell">
+            <ng-container *flexRenderCell="cachedCell(); let v">{{ v }}</ng-container>
+          </span>
+        }
+      `,
+    })
+    class ValuesCacheHost {
+      readonly show = showCached
+      readonly table = injectTable(() => ({
+        features: { ...stockFeatures, coreRowModel: createCoreRowModel() },
+        data: [{ id: '1', cached: 'from-original' }],
+        columns: [{ id: 'cached', accessorKey: 'cached' }],
+      }))
+
+      cachedCell() {
+        return this.table.getRowModel().rows[0]!.getVisibleCells()[0]!
+      }
+    }
+
+    const cacheFixture = TestBed.createComponent(ValuesCacheHost)
+    cacheFixture.detectChanges()
+    const cacheRow0 = cacheFixture.componentInstance.table.getRowModel()
+      .rows[0]! as unknown as { _valuesCache: Record<string, unknown> }
+    cacheRow0._valuesCache = { cached: 'override-cache' }
+    showCached.set(true)
+    cacheFixture.detectChanges()
+    expect(
+      (cacheFixture.nativeElement as HTMLElement).querySelector('.cached-cell')
+        ?.textContent,
+    ).toBe('override-cache')
+  })
+
+  test('FlexRenderCell transitions cleanly between direct fast path and fallback component renderer and provides Signal DI tokens', async () => {
+    let seenTableSignal: unknown
+    let seenCellSignal: unknown
+    let seenHeaderSignal: unknown
+    let seenProxyKeys: Array<string> = []
+    let seenHasCell = false
+
+    @Component({
+      selector: 'app-di-cell',
+      standalone: true,
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `<span class="di-cell">{{ cell().id }}:{{ ctx.row.original.title }}</span>`,
+    })
+    class DiCellComponent {
+      readonly table = injectTableContext<typeof stockFeatures, TestData>()
+      readonly cell = injectTableCellContext<
+        typeof stockFeatures,
+        TestData,
+        unknown
+      >()
+      readonly ctx =
+        injectFlexRenderContext<
+          CellContext<typeof stockFeatures, TestData, unknown>
+        >()
+
+      constructor() {
+        seenTableSignal = this.table
+        seenCellSignal = this.cell
+        seenProxyKeys = Object.keys(this.ctx)
+        seenHasCell = 'cell' in this.ctx
+      }
+    }
+
+    @Component({
+      selector: 'app-di-header',
+      standalone: true,
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `<span class="di-header">{{ header().id }}</span>`,
+    })
+    class DiHeaderComponent {
+      readonly header = injectTableHeaderContext<
+        typeof stockFeatures,
+        TestData,
+        unknown
+      >()
+
+      constructor() {
+        seenHeaderSignal = this.header
+      }
+    }
+
+    const useComponent = signal(false)
+
+    @Component({
+      standalone: true,
+      imports: [FlexRender],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        <table>
+          <thead>
+            @for (hg of table.getHeaderGroups(); track hg.id) {
+              <tr>
+                @for (h of hg.headers; track h.id) {
+                  <th>
+                    <ng-container *flexRenderHeader="h; let v">{{ v }}</ng-container>
+                  </th>
+                }
+              </tr>
+            }
+          </thead>
+          <tbody>
+            @for (row of table.getRowModel().rows; track row.id) {
+              <tr>
+                @for (cell of row.getVisibleCells(); track cell.id) {
+                  <td>
+                    <ng-container *flexRenderCell="cell; let v">{{ v }}</ng-container>
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      `,
+    })
+    class TransitionHost {
+      readonly table = injectTable(() => ({
+        features: { ...stockFeatures, coreRowModel: createCoreRowModel() },
+        data: defaultData,
+        columns: useComponent()
+          ? [
+              {
+                id: 'title',
+                accessorKey: 'title',
+                header: () => flexRenderComponent(DiHeaderComponent),
+                cell: () => flexRenderComponent(DiCellComponent),
+              },
+            ]
+          : [
+              {
+                id: 'title',
+                accessorKey: 'title',
+                header: 'Plain Header',
+              },
+            ],
+      }))
+    }
+
+    const fixture = TestBed.createComponent(TransitionHost)
+    fixture.detectChanges()
+    const el = fixture.nativeElement as HTMLElement
+
+    // Start on direct fast path
+    expect(el.querySelector('th')?.textContent).toBe('Plain Header')
+    expect(el.querySelector('td')?.textContent).toBe('My title')
+    expect(el.querySelector('.di-cell')).toBeNull()
+
+    // Direct -> Fallback (component)
+    useComponent.set(true)
+    fixture.detectChanges()
+    expect(el.querySelector('.di-header')?.textContent).toBe('title')
+    expect(el.querySelector('.di-cell')?.textContent).toBe('0_title:My title')
+    expect(isSignal(seenTableSignal)).toBe(true)
+    expect(isSignal(seenCellSignal)).toBe(true)
+    expect(isSignal(seenHeaderSignal)).toBe(true)
+    expect(seenHasCell).toBe(true)
+    expect(seenProxyKeys).toContain('cell')
+    expect(seenProxyKeys).toContain('table')
+
+    // Fallback -> Direct
+    useComponent.set(false)
+    fixture.detectChanges()
+    expect(el.querySelector('.di-cell')).toBeNull()
+    expect(el.querySelector('th')?.textContent).toBe('Plain Header')
+    expect(el.querySelector('td')?.textContent).toBe('My title')
+
+    // Direct -> Fallback again (verifies resetView cleared first-render state)
+    useComponent.set(true)
+    fixture.detectChanges()
+    expect(el.querySelector('.di-cell')?.textContent).toBe('0_title:My title')
+  })
+
+  test('marks reused OnPush TemplateRef views for check when a render-function signal updates with unchanged props', () => {
+    const label = signal('initial-label')
+    let latestLabel = ''
+
+    @Component({
+      standalone: true,
+      imports: [FlexRender],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        <ng-template #tpl let-ctx>{{ readLabel() }}:{{ ctx.cell.id }}</ng-template>
+        <div class="tpl-host">
+          @for (row of table.getRowModel().rows; track row.id) {
+            @for (cell of row.getVisibleCells(); track cell.id) {
+              <ng-container *flexRenderCell="cell; let v">{{ v }}</ng-container>
+            }
+          }
+        </div>
+      `,
+    })
+    class OnPushTemplateHost {
+      @ViewChild('tpl', { static: true })
+      tpl!: TemplateRef<unknown>
+
+      readonly readLabel = () => latestLabel
+
+      readonly table = injectTable(() => ({
+        features: { ...stockFeatures, coreRowModel: createCoreRowModel() },
+        data: defaultData,
+        columns: [
+          {
+            id: 'title',
+            accessorKey: 'title',
+            cell: () => {
+              latestLabel = label()
+              return this.tpl
+            },
+          },
+        ],
+      }))
+    }
+
+    const fixture = TestBed.createComponent(OnPushTemplateHost)
+    fixture.detectChanges()
+    const host = (fixture.nativeElement as HTMLElement).querySelector(
+      '.tpl-host',
+    )!
+    expect(host.textContent).toBe('initial-label:0_title')
+
+    // Props (cell.getContext()) stays identical; only the signal read inside
+    // the TemplateRef-returning render function updates.
+    label.set('updated-label')
+    fixture.detectChanges()
+    expect(host.textContent).toBe('updated-label:0_title')
+  })
+
+  test('falls back to FlexViewRenderer when custom toString() returns a FlexRenderComponent and avoids double getContext()', () => {
+    @Component({
+      selector: 'app-tostring-badge',
+      standalone: true,
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `<em class="ts-badge">{{ label() }}</em>`,
+    })
+    class ToStringBadgeComponent {
+      readonly label = input.required<string>()
+    }
+
+    const renderableViaToString = {
+      toString: () =>
+        flexRenderComponent(ToStringBadgeComponent, {
+          inputs: { label: 'from-toString' },
+        }),
+    }
+
+    let getContextCalls = 0
+    let injectedContextRef: unknown
+    let seenRenderPropsRef: unknown
+
+    @Component({
+      selector: 'app-single-ctx-cell',
+      standalone: true,
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `<span class="ctx-ok">ok</span>`,
+    })
+    class SingleCtxCellComponent {
+      readonly ctx = injectFlexRenderContext<{ marker?: symbol }>()
+      constructor() {
+        injectedContextRef = this.ctx.marker
+      }
+    }
+
+    const customContextFeature = {
+      assignCellPrototype(proto: Record<string, unknown>) {
+        const orig = proto['getContext'] as (this: unknown) => Record<string, unknown>
+        proto['getContext'] = function (this: unknown) {
+          getContextCalls++
+          return { ...orig.call(this), marker: Symbol('ctx') }
+        }
+      },
+    }
+
+    @Component({
+      standalone: true,
+      imports: [FlexRender],
+      changeDetection: ChangeDetectionStrategy.OnPush,
+      template: `
+        <div class="ts-host">
+          @for (row of toStringTable.getRowModel().rows; track row.id) {
+            @for (cell of row.getVisibleCells(); track cell.id) {
+              <ng-container *flexRenderCell="cell; let v">{{ v }}</ng-container>
+            }
+          }
+        </div>
+        <div class="ctx-host">
+          @for (row of ctxTable.getRowModel().rows; track row.id) {
+            @for (cell of row.getVisibleCells(); track cell.id) {
+              <ng-container *flexRenderCell="cell; let v">{{ v }}</ng-container>
+            }
+          }
+        </div>
+      `,
+    })
+    class EdgeFallbackHost {
+      readonly toStringTable = injectTable(() => ({
+        features: { ...stockFeatures, coreRowModel: createCoreRowModel() },
+        data: [{ id: '1', payload: renderableViaToString }],
+        columns: [{ id: 'payload', accessorKey: 'payload' }],
+      }))
+
+      readonly ctxTable = injectTable(() => ({
+        features: {
+          ...stockFeatures,
+          coreRowModel: createCoreRowModel(),
+          customContextFeature,
+        },
+        data: defaultData,
+        columns: [
+          {
+            id: 'title',
+            accessorKey: 'title',
+            cell: (ctx) => {
+              seenRenderPropsRef = (ctx as unknown as { marker?: symbol })
+                .marker
+              return flexRenderComponent(SingleCtxCellComponent)
+            },
+          },
+        ],
+      }))
+    }
+
+    const fixture = TestBed.createComponent(EdgeFallbackHost)
+    fixture.detectChanges()
+    const el = fixture.nativeElement as HTMLElement
+
+    expect(el.querySelector('.ts-badge')?.textContent).toBe('from-toString')
+    expect(el.querySelector('.ctx-ok')?.textContent).toBe('ok')
+    expect(getContextCalls).toBe(1)
+    expect(injectedContextRef).toBe(seenRenderPropsRef)
   })
 })
 
