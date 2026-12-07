@@ -5,7 +5,10 @@ import {
   isGroupedGetValue,
   readRowPlainOrCachedValue,
 } from '../../core/internalCache'
-import { createSortedRowModelWith } from './createSortedRowModelWith'
+import {
+  createSortedRowModelWith,
+  encodeFloat64Key,
+} from './createSortedRowModelWith'
 import type { ResolvedSortEntry } from './createSortedRowModelWith'
 import type { TableFeatures } from '../../types/TableFeatures'
 import type { RowModel } from '../../core/row-models/coreRowModelsFeature.types'
@@ -33,26 +36,10 @@ function tryFastFlatSort<
   }
 
   const plainIds: Array<string> = []
-  const orig0 = row0.original as Record<string, unknown> | null | undefined
   for (let s = 0; s < sortCount; s++) {
     const col = resolvedSorting[s]!
-    const bk = col[5]
-    if (!bk) return undefined
-    if (col[1] !== undefined) {
-      plainIds.push(col[0])
-      // Conservative O(1) first-row bailout before any O(N) scan or typed-array allocation
-      const v0 = orig0?.[col[1]]
-      if (
-        bk < 3
-          ? typeof v0 !== 'string'
-          : (bk === 4 ? v0 !== undefined : v0 != null) &&
-            (bk === 3
-              ? typeof v0 !== 'string' && !(typeof v0 === 'number' && v0 === v0)
-              : !(v0 instanceof Date))
-      ) {
-        return undefined
-      }
-    }
+    if (!col[5]) return undefined
+    if (col[1] !== undefined) plainIds.push(col[0])
   }
 
   const len = rows.length
@@ -140,18 +127,29 @@ function tryFastFlatSort<
               nKeys ??= new Uint32Array(len)
               dv ??= new DataView(new ArrayBuffer(8))
               if (i > 0) {
-                i = -1
-                minU = 0xffffffff
-                maxU = 0
-                hasNullish = false
-                continue
+                if (
+                  hasNullish &&
+                  minU <= maxU &&
+                  (minU < 2 || maxU > 0xfffffffd)
+                ) {
+                  return undefined
+                }
+                for (let j = 0; j < i; j++) {
+                  const kj = keys[j]!
+                  if (hasNullish && (kj < 2 || kj === 0xffffffff)) nKeys[j] = 0
+                  else
+                    keys[j] = encodeFloat64Key(
+                      dv,
+                      (kj ^ 0x80000000) | 0,
+                      nKeys,
+                      j,
+                    )
+                }
+                minU = 2
+                maxU = 0xfffffffd
               }
             }
-            dv!.setFloat64(0, num || 0)
-            const hi = dv!.getUint32(0)
-            const mask = hi >> 31
-            nKeys![i] = (dv!.getUint32(4) ^ mask) >>> 0
-            u = (hi ^ (mask | 0x80000000)) >>> 0
+            u = encodeFloat64Key(dv!, num, nKeys!, i)
           }
           if (u < minU) minU = u
           if (u > maxU) maxU = u

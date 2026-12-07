@@ -1483,5 +1483,95 @@ describe('createFilteredRowModel', () => {
         [42],
       )
     })
+
+    it('P1-audit: caches sparse/empty accessorFn and dotted accessorKey first-value scans across keystrokes', () => {
+      type SparseRow = { name: string; meta: { note: string | null } }
+      let fnCalls = 0
+      const data: Array<SparseRow> = Array.from({ length: 120 }, (_, i) => ({
+        name: `user_${i}`,
+        meta: { note: null },
+      }))
+      const table = constructTable<typeof features, SparseRow>({
+        features,
+        columns: [
+          { accessorKey: 'name', id: 'name' },
+          {
+            id: 'fnNote',
+            accessorFn: (row) => {
+              fnCalls++
+              return row.meta.note
+            },
+          },
+          { accessorKey: 'meta.note', id: 'dotNote' },
+        ],
+        data,
+      })
+
+      for (const q of ['u', 'us', 'use', 'us', 'u']) {
+        table.setGlobalFilter(q)
+        expect(table.getFilteredRowModel().rows).toHaveLength(120)
+      }
+      // Every row's accessorFn is called once and memoized in _valuesCache;
+      // firstColumnValueCache avoids O(N) re-scans on subsequent keystrokes.
+      expect(fnCalls).toBe(120)
+      expect(table.getColumn('fnNote')!.getCanGlobalFilter()).toBe(false)
+      expect(table.getColumn('dotNote')!.getCanGlobalFilter()).toBe(false)
+    })
+
+    it('P1-audit: narrowCache does not skip per-row custom row.getValue overrides', () => {
+      const table = constructTable<typeof features, TestRow>({
+        features,
+        columns: [
+          { accessorKey: 'name', id: 'name', filterFn: 'includesString' },
+        ],
+        data: [{ name: 'alpha' }, { name: 'beta' }, { name: 'apricot' }],
+      })
+      let dyn = 'xyz'
+      table.getCoreRowModel().rows[1]!.getValue = () => dyn as never
+
+      table.setColumnFilters([{ id: 'name', value: 'a' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        0, 2,
+      ])
+
+      dyn = 'apple'
+      table.setColumnFilters([{ id: 'name', value: 'ap' }])
+      expect(table.getFilteredRowModel().rows.map((r) => r.index)).toEqual([
+        1, 2,
+      ])
+    })
+
+    it('P2-audit: skips finite numbers on common English letters while preserving NaN, Infinity, and scientific notation parity', () => {
+      type EdgeNumRow = { s: string; n: number }
+      const data: Array<EdgeNumRow> = [
+        { s: 'zzz', n: 42 },
+        { s: 'zzz', n: Number.NaN },
+        { s: 'zzz', n: Number.POSITIVE_INFINITY },
+        { s: 'zzz', n: Number.NEGATIVE_INFINITY },
+        { s: 'zzz', n: 1e25 },
+        { s: 'zzz', n: 1e-8 },
+      ]
+      const table = constructTable<typeof features, EdgeNumRow>({
+        features,
+        columns: [
+          { accessorKey: 's', id: 's' },
+          { accessorKey: 'n', id: 'n' },
+        ],
+        data,
+      })
+
+      const matchIds = (q: string) => {
+        table.setGlobalFilter(q)
+        return table.getFilteredRowModel().rows.map((r) => r.index)
+      }
+      expect(matchIds('a')).toEqual([1])
+      expect(matchIds('nan')).toEqual([1])
+      expect(matchIds('inf')).toEqual([2, 3])
+      expect(matchIds('-inf')).toEqual([3])
+      expect(matchIds('e+')).toEqual([4])
+      expect(matchIds('e-')).toEqual([5])
+      expect(matchIds('42')).toEqual([0])
+      expect(matchIds('et')).toEqual([])
+    })
   })
 })

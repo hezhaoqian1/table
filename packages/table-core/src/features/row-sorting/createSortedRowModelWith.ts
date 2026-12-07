@@ -60,6 +60,19 @@ type FastFlatSortFn = <
   protoGetValue: unknown,
 ) => Array<Row<TFeatures, TData>> | undefined
 
+export function encodeFloat64Key(
+  dv: DataView,
+  num: number,
+  nKeys: Uint32Array<ArrayBuffer>,
+  idx: number,
+): number {
+  dv.setFloat64(0, num || 0)
+  const hi = dv.getUint32(0)
+  const mask = hi >> 31
+  nKeys[idx] = (dv.getUint32(4) ^ mask) >>> 0
+  return (hi ^ (mask | 0x80000000)) >>> 0
+}
+
 function resolveKeyValue<
   TFeatures extends TableFeatures,
   TData extends RowData,

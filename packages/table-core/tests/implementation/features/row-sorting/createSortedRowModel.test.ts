@@ -712,16 +712,26 @@ describe('createSortedRowModel', () => {
       }))
       assertParity(invalidDates, 'datetime')
 
-      // Stateful getter: returns int on first reads, then string after int->float restart
-      let reads = 0
+      // Stateful getter: int->float64 upgrade must re-encode keys[0..i-1] in place
+      // without re-reading rows, matching len < 256 single-read semantics.
+      let r0Reads = 0
+      let r1Reads = 0
       const rows: Array<{ v: unknown }> = Array.from({ length: 260 }, (_, i) =>
         i === 0
           ? {
               get v() {
-                return ++reads <= 2 ? 1 : 'surprise'
+                r0Reads++
+                return r0Reads === 1 ? 9999 : 0
               },
             }
-          : { v: i === 5 ? 1.5 : i },
+          : i === 1
+            ? {
+                get v() {
+                  r1Reads++
+                  return r1Reads === 1 ? 8888 : 1
+                },
+              }
+            : { v: i === 2 ? null : i === 5 ? 1.5 : i },
       )
       const t = constructTable<typeof sortFeatures, { v: unknown }>({
         features: sortFeatures,
@@ -731,7 +741,35 @@ describe('createSortedRowModel', () => {
       })
       const sorted = t.getSortedRowModel().rows
       expect(sorted).toHaveLength(260)
+      expect(r0Reads).toBe(1)
+      expect(r1Reads).toBe(1)
       expect(sorted[sorted.length - 1]!.index).toBe(0)
+      expect(sorted[sorted.length - 2]!.index).toBe(1)
+
+      // Custom row0.getValue overriding a throwing getter on row0.original must not crash at len >= 256
+      const guardedData: Array<{ v: number }> = Array.from(
+        { length: 256 },
+        (_, i) =>
+          i === 0
+            ? {
+                get v(): number {
+                  throw new Error('orig0 getter should not be read')
+                },
+              }
+            : { v: i },
+      )
+      const tGuarded = constructTable<typeof sortFeatures, { v: number }>({
+        features: sortFeatures,
+        data: guardedData,
+        columns: [{ accessorKey: 'v', id: 'v', sortFn: 'basic' }],
+        initialState: { sorting: [{ id: 'v', desc: false }] },
+      })
+      tGuarded.getCoreRowModel().rows[0]!.getValue = () => 50.5 as never
+      expect(
+        tGuarded
+          .getSortedRowModel()
+          .rows.findIndex((r) => r.index === 0),
+      ).toBe(50)
     })
 
     it('preserves dict fast path parity for CJK text, ISO dates, alphanumeric ties, and basic strings', () => {

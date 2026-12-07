@@ -600,11 +600,9 @@ export function readRowPlainOrCachedValue<
   protoGetValue?: unknown,
 ): unknown {
   lastPlainRead = false
-  if (
-    plainKey !== undefined &&
-    protoGetValue !== undefined &&
-    row.getValue === protoGetValue
-  ) {
+  const isStockGetValue =
+    protoGetValue !== undefined && row.getValue === protoGetValue
+  if (plainKey !== undefined && isStockGetValue) {
     const vc = getValidValuesCache(row, columnsVersion)
     if (vc && hasOwn(vc, colId)) {
       return vc[colId]
@@ -616,7 +614,10 @@ export function readRowPlainOrCachedValue<
     return v
   }
   const value = row.getValue(colId)
-  lastPlainRead = false
+  lastPlainRead =
+    isStockGetValue &&
+    plainKey === undefined &&
+    row.getValue === protoGetValue
   return value
 }
 
@@ -725,10 +726,15 @@ export function getFirstColumnValue<
   const len = rows.length
   if (!len) return undefined
   const columnsVersion = getTableColumnsVersion(table)
-  const plainKey =
-    column.table === table ? getPlainAccessorKey(column) : undefined
-  const protoGetValue = getRowProtoGetValue(table)
   const colId = column.id
+  const stockCol =
+    column.table === table &&
+    isStockFn(table.getColumn) &&
+    table.getColumn(colId) === column
+  const plainKey = stockCol
+    ? getPlainAccessorKey(column, columnsVersion)
+    : undefined
+  const protoGetValue = getRowProtoGetValue(table)
   const read = (i: number) =>
     readRowPlainOrCachedValue(
       rows[i]!,
@@ -740,10 +746,10 @@ export function getFirstColumnValue<
 
   // Always read row 0 live (O(1)) so non-null leading columns never serve stale values
   const v0 = read(0)
+  const row0Plain = lastPlainRead
   const cacheKey =
-    v0 == null && len >= 64 && plainKey !== undefined && protoGetValue !== undefined
+    v0 == null && len >= 64 && stockCol && protoGetValue !== undefined
       ? [
-          table,
           coreRowModel,
           rows,
           len,
@@ -765,13 +771,13 @@ export function getFirstColumnValue<
   firstColumnValueCache.delete(column)
   if (v0 != null) return v0
 
-  let plain = !!cacheKey
+  let plain = !!cacheKey && row0Plain
   let i = 1
   let value: unknown
   for (; i < len && (value = read(i)) == null; i++) {
     if (!lastPlainRead) plain = false
   }
-  if (plain && lastPlainRead && i >= 64) {
+  if (plain && (i === len || lastPlainRead) && i >= 64) {
     firstColumnValueCache.set(column, [cacheKey!, i])
   }
   return i < len ? value : undefined

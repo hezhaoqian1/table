@@ -393,4 +393,61 @@ describe('createFastSortedRowModel (@tanstack/table-core/fast-sort)', () => {
       stdDateTable.getSortedRowModel().rows.map((r) => r.id),
     )
   })
+
+  it('guards row0.getValue overrides and avoids double reads during int32-to-float64 upgrade', () => {
+    const guardedData: Array<{ n: number }> = Array.from(
+      { length: 256 },
+      (_, i) =>
+        i === 0
+          ? {
+              get n(): number {
+                throw new Error('orig0 getter should not be read')
+              },
+            }
+          : { n: i },
+    )
+    const guardedTable = constructTable({
+      data: guardedData,
+      columns: [{ id: 'n', accessorKey: 'n', sortFn: 'basic' }],
+      features: fastFeatures,
+      initialState: { sorting: [{ id: 'n', desc: false }] },
+    })
+    guardedTable.getCoreRowModel().rows[0]!.getValue = () => 50.5 as never
+    expect(
+      guardedTable.getSortedRowModel().rows.findIndex((r) => r.index === 0),
+    ).toBe(50)
+
+    let r0Reads = 0
+    let r1Reads = 0
+    const floatData: Array<{ n: number | null }> = Array.from(
+      { length: 256 },
+      (_, i) =>
+        i === 0
+          ? {
+              get n() {
+                r0Reads++
+                return r0Reads === 1 ? 9999 : 0
+              },
+            }
+          : i === 1
+            ? {
+                get n() {
+                  r1Reads++
+                  return r1Reads === 1 ? 8888 : 1
+                },
+              }
+            : { n: i === 2 ? null : i === 255 ? 50.5 : i },
+    )
+    const floatTable = constructTable({
+      data: floatData,
+      columns: [{ id: 'n', accessorKey: 'n', sortFn: 'basic' }],
+      features: fastFeatures,
+      initialState: { sorting: [{ id: 'n', desc: false }] },
+    })
+    const ids = floatTable.getSortedRowModel().rows.map((r) => r.index)
+    expect(r0Reads).toBe(1)
+    expect(r1Reads).toBe(1)
+    expect(ids.indexOf(0)).toBe(255)
+    expect(ids.indexOf(1)).toBe(254)
+  })
 })

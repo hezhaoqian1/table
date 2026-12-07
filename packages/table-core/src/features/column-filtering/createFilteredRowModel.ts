@@ -63,7 +63,7 @@ type NarrowEntry = readonly [string, Array<number> | undefined]
 /** Module-private narrowing cache tuple: `[contextKey, entries]`. */
 type NarrowCache = readonly [ReadonlyArray<unknown>, Array<NarrowEntry>]
 
-const NUM_QUERY_RE = /^[\d.+einafty-]+$/i
+const NUM_QUERY_RE = /^[\d.+e-]+$/i
 
 function makeDictStrChecker(
   cs: boolean,
@@ -76,7 +76,7 @@ function makeDictStrChecker(
   if (cs && eq) {
     return (raw: unknown): boolean =>
       raw != null &&
-      !(skipNum && typeof raw === 'number') &&
+      !(skipNum && typeof raw === 'number' && raw - raw === 0) &&
       (typeof raw === 'string' ? raw : String(raw)) === query
   }
   const dicts = useDict
@@ -101,7 +101,12 @@ function makeDictStrChecker(
 
   // Keep fast hit path tiny so V8 TurboFan inlines all 4 unrolled column slots
   return (raw: unknown, c: number): boolean => {
-    if (raw == null || (skipNum && typeof raw === 'number')) return false
+    if (
+      raw == null ||
+      (skipNum && typeof raw === 'number' && raw - raw === 0)
+    ) {
+      return false
+    }
     const norm = typeof raw === 'string' ? raw : String(raw)
     if (norm.length < qLen) return false
     const d = dicts?.[c]
@@ -582,6 +587,7 @@ export function createFilteredRowModel<
           target.columnFiltersMeta![activeFilterId] = filterMeta
         }
 
+        let allStockGetValue = true
         if (isExactHit) {
           if (!prevMatched) {
             filterBits!.fill(1)
@@ -629,11 +635,11 @@ export function createFilteredRowModel<
               activeRowHasFreshMeta = canReuseColumnFiltersMeta
             }
 
+            const stockGetValue = allRowsPlain || row.getValue === protoGetValue
+            if (!stockGetValue) allStockGetValue = false
             const orig =
               allRowsPlain ||
-              (canHoistOrig &&
-                row.getValue === protoGetValue &&
-                !hasOwn(row, '_valuesCache'))
+              (canHoistOrig && stockGetValue && !hasOwn(row, '_valuesCache'))
                 ? (row.original as Record<string, unknown> | null | undefined)
                 : undefined
             let rowPasses = true
@@ -704,7 +710,7 @@ export function createFilteredRowModel<
         }
 
         if (canFuseFlat) {
-          if (trackNarrowing) {
+          if (trackNarrowing && allStockGetValue) {
             const nextEntries: Array<NarrowEntry> =
               sameNarrowCtx && filterBits ? prevCache[1] : []
             if (!isExactHit) {

@@ -1370,4 +1370,29 @@ describe('PR-3b hardening: partial pinning state, group priority, unregistered v
       'toString',
     ])
   })
+
+  it('P1-audit: keeps cell.position synced across cached getStartVisibleCells and getEndVisibleCells hits', () => {
+    const startArr = ['firstName']
+    const table = makeTable(1, {
+      initialState: {
+        columnPinning: { start: startArr, end: [] },
+      },
+    })
+    const row = table.getRowModel().rows[0]!
+    const posOf = (cell: unknown) =>
+      (cell as { position?: string }).position
+
+    expect(posOf(row.getStartVisibleCells()[0])).toBe('start')
+    table.setColumnPinning({ start: [], end: ['firstName'] })
+    expect(posOf(row.getEndVisibleCells()[0])).toBe('end')
+    // Restoring the exact previous start array hits slot 's' in getCachedRowCells
+    table.setColumnPinning({ start: startArr, end: [] })
+    expect(posOf(row.getStartVisibleCells()[0])).toBe('start')
+
+    // Overlapping start & end on the same column must also re-sync position
+    table.setColumnPinning({ start: ['firstName'], end: ['firstName'] })
+    expect(posOf(row.getStartVisibleCells()[0])).toBe('start')
+    expect(posOf(row.getEndVisibleCells()[0])).toBe('end')
+    expect(posOf(row.getStartVisibleCells()[0])).toBe('start')
+  })
 })

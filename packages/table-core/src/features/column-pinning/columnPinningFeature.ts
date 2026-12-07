@@ -25,6 +25,7 @@ import {
   table_getRegionVisibleLeafColumns,
 } from './columnPinningInternal'
 import { orderByColumnPinning } from './orderByColumnPinning'
+import type { ColumnPinningPosition } from './columnPinningFeature.types'
 import type { TableFeature, TableFeatures } from '../../types/TableFeatures'
 import type { Cell } from '../../types/Cell'
 import type { Row } from '../../types/Row'
@@ -36,23 +37,34 @@ function getPinnedCellsCached<
 >(row: Row<TFeatures, TData>, mode: 0 | 1 | 2) {
   const rowTable = row.table
   const pin = rowTable.atoms.columnPinning?.get()
-  const ids = mode === 1 ? pin?.end : mode === 0 ? pin?.start : undefined
-  const allCells = mode === 2 || ids?.length ? row.getAllCells() : undefined
-  return getCachedRowCells<
+  const pos = mode === 2 ? undefined : mode ? 'end' : 'start'
+  const ids = pos ? pin?.[pos] : undefined
+  const allCells = !pos || ids?.length ? row.getAllCells() : undefined
+  const res = getCachedRowCells<
     TFeatures,
     TData,
     Array<Cell<TFeatures, TData, unknown>>
   >(
     row,
-    mode === 2 ? 'cc' : mode ? 'e' : 's',
+    pos ? (mode ? 'e' : 's') : 'cc',
     allCells,
-    mode === 2 ? pin : allCells ? ids : 0,
+    !pos ? pin : allCells ? ids : 0,
     allCells ? rowTable.atoms.columnVisibility?.get() : undefined,
     () =>
-      mode === 2
-        ? row_getCenterVisibleCells(row)
-        : row_getPinnedVisibleCells(row, mode ? 'end' : 'start'),
+      pos
+        ? row_getPinnedVisibleCells(row, pos)
+        : row_getCenterVisibleCells(row),
   )
+  if (pos) {
+    for (const c of res) {
+      ;(
+        c as Cell<TFeatures, TData, unknown> & {
+          position?: ColumnPinningPosition
+        }
+      ).position = pos
+    }
+  }
+  return res
 }
 
 /**
